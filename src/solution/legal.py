@@ -37,7 +37,9 @@ RETRIEVAL_REPORT_PAGE_URL = (
 RETRIEVAL_DROP_THRESHOLD = 0.05
 RETRIEVAL_STALE_DAYS = 30
 
-DEFAULT_K8S_NAMESPACE = "law-bench"
+DEFAULT_K8S_NAMESPACE = "zhiyantai"
+DEFAULT_WORKBENCH_INTERNAL_URL = "http://zhiyantai:8010/healthz"
+DEFAULT_WORKBENCH_MCP_TARGET = "zhiyantai-mcp:80"
 K8S_SA_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 K8S_SA_CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
@@ -47,13 +49,20 @@ PIPELINE_DASHBOARD_URL = "/dashboard"
 
 #: 探针清单。``group=核心服务`` 计入核心服务健康 KPI；``group=依赖`` 单列（例如
 #: 统一模型网关 503 会让真实 LLM 验证被阻塞，但不能说良律工作台自身不可用）。
+#: 内网服务名跟随 2026-12-26 的 ``law-bench`` → ``zhiyantai`` 命名空间迁移，
+#: 同时保留环境变量覆盖，便于部署到其他命名空间/本地环境。
+_WORKBENCH_MCP_TARGET = (
+    os.environ.get("LEGAL_SOLUTION_WORKBENCH_MCP_TARGET")
+    or DEFAULT_WORKBENCH_MCP_TARGET
+)
 SERVICE_PROBES: tuple[dict[str, Any], ...] = (
     {
         "id": "law-workbench",
         "label": "良律工作台",
         "group": "核心服务",
         "kind": "http",
-        "url": "http://law-bench:8010/healthz",
+        "url": os.environ.get("LEGAL_SOLUTION_WORKBENCH_URL")
+        or DEFAULT_WORKBENCH_INTERNAL_URL,
         "ok_status": (200,),
     },
     {
@@ -61,8 +70,8 @@ SERVICE_PROBES: tuple[dict[str, Any], ...] = (
         "label": "良律 MCP",
         "group": "核心服务",
         "kind": "tcp",
-        "url": "tcp://law-bench-mcp:80",
-        "target": "law-bench-mcp:80",
+        "url": f"tcp://{_WORKBENCH_MCP_TARGET}",
+        "target": _WORKBENCH_MCP_TARGET,
     },
     {
         "id": "legal-search-mcp",
@@ -971,6 +980,7 @@ def _build_checks(
     domain_quality: dict[str, Any],
     retrieval: dict[str, Any],
     cronjobs: dict[str, Any] | None = None,
+    judge_probed: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
 
@@ -1109,14 +1119,29 @@ def _build_checks(
     token = next((h for h in health if h.get("id") == "token-gateway"), None)
     if token is None:
         llm_status, llm_detail = "unknown", "未配置统一模型网关探针"
-    elif token["status"] == "ok":
-        llm_status, llm_detail = "pass", "token.finddatatech.cloud/health 200"
     elif token.get("http_status") == 503:
         llm_status = "blocked"
         llm_detail = (
             "token.finddatatech.cloud/health HTTP 503，真实 LLM 的 "
             "review_table / batch_review 端到端验证暂不可跑"
         )
+    elif token["status"] == "ok":
+        # /health 只证明网关进程在；必须同时看一次真实 chat/completions 实探，
+        # 否则上游账号限流/排队时会把“网关活着”误报成“LLM 可用”。
+        if judge_probed is None:
+            llm_status = "unknown"
+            llm_detail = "token.finddatatech.cloud/health 200；未提供真实 chat/completions 实探结果"
+        elif judge_probed.get("ok"):
+            llm_status = "pass"
+            llm_detail = "token.finddatatech.cloud/health 200；真实 chat/completions 实探成功"
+        else:
+            probe_status = judge_probed.get("status")
+            probe_detail = str(judge_probed.get("detail") or probe_status or "")
+            llm_status = "blocked" if probe_status in (429, 502, 503) else "fail"
+            llm_detail = (
+                "token.finddatatech.cloud/health 200，但真实 chat/completions 实探失败："
+                f"HTTP {probe_status} {probe_detail}"
+            ).strip()
     else:
         llm_status, llm_detail = "fail", f"统一模型网关不可用：{token.get('note') or token.get('http_status')}"
     checks.append(
@@ -1154,7 +1179,9 @@ def collect_legal_metrics(
     workbench = collect_workbench(conn)
     pipeline = collect_pipeline(conn)
     kpis = _build_kpis(health, workbench, pipeline, domain_quality, retrieval, cronjobs)
-    checks = _build_checks(health, workbench, domain_quality, retrieval, cronjobs)
+    checks = _build_checks(
+        health, workbench, domain_quality, retrieval, cronjobs, judge_probed
+    )
     counts = _status_counts(checks)
     if counts.get("fail"):
         overall = "attention"
@@ -1183,7 +1210,7 @@ def collect_legal_metrics(
             "retrieval_report": RETRIEVAL_REPORT_PAGE_URL,
         },
         "caveats": [
-            "K8s CronJob 状态读自集群 batch/v1 API（law-bench namespace，只读 RBAC）；本地/集群外无 SA token 时显示 unknown",
+            "K8s CronJob 状态读自集群 batch/v1 API（zhiyantai namespace，只读 RBAC）；本地/集群外无 SA token 时显示 unknown",
             "judge 健康通过一次真实 chat/completions（max_tokens=1）实探；未配置 judge 环境变量时显示 unknown，接口失败显示 fail",
             "法律域 crosswalk 覆盖率标记为不适用：法律实体外部对齐走 standard-alignment 与 corpus.doc_id，不按 50% 门判定",
             "检索评测来自 bench 公开报告快照，不替代发布前复跑；快照超过 30 天标 warn",

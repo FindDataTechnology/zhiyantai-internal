@@ -103,16 +103,16 @@ jobs:
     uses: FindDataTechnology/fd-ci/.github/workflows/image-build.yml@main
     secrets: inherit
     with:
-      image: law-template
-      namespace: law-bench
+      image: zhiyantai-law-template
+      namespace: finddata
 
   law-render:
     needs: test
     uses: FindDataTechnology/fd-ci/.github/workflows/image-build.yml@main
     secrets: inherit
     with:
-      image: law-render
-      namespace: law-bench
+      image: zhiyantai-law-render
+      namespace: finddata
       dockerfile: Dockerfile.render
 
   # The assistant runtime had NO build lane until 2026-11-24: every change to
@@ -125,8 +125,8 @@ jobs:
     uses: FindDataTechnology/fd-ci/.github/workflows/image-build.yml@main
     secrets: inherit
     with:
-      image: copilot-runtime
-      namespace: law-bench
+      image: zhiyantai-copilot-runtime
+      namespace: finddata
       # context = 子目录（Dockerfile 在那里 COPY package.json ./server.mjs）；
       # dockerfile 给**仓根相对**的完整路径。两者都写全是因为 2026-11-24 两次
       # 实测踩了两个坑：只给 context 让 file 取默认值时它去找仓根 Dockerfile

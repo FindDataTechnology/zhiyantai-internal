@@ -6,8 +6,10 @@
 
 用法::
 
-    LAWBENCH_API_KEY=lbk_xxx python scripts/verify_legal_solution.py \\
-        --base-url https://lawbench.finddatatech.cloud --out /tmp/legal-solution-verify.json
+    ZHIYANTAI_API_KEY=lbk_xxx python scripts/verify_legal_solution.py \\
+        --base-url https://zhiyantai.finddatatech.cloud --out /tmp/legal-solution-verify.json
+
+兼容旧环境变量 ``LAWBENCH_API_KEY`` / ``LAWBENCH_BASE_URL``。
 
 退出码：0 全部验证项 pass / healthy；2 有 warn/fail/blocked（需关注）且接口正常；
 3 接口不可达 / 鉴权失败 / 快照 schema 不合法。退出码 2 是诚实的「发现待办」，不是
@@ -59,11 +61,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="法律领域解决方案验证清单")
     parser.add_argument(
         "--base-url",
-        default=os.environ.get(
-            "LAWBENCH_BASE_URL", "https://lawbench.finddatatech.cloud"
-        ),
+        default=os.environ.get("ZHIYANTAI_BASE_URL")
+        or os.environ.get("LAWBENCH_BASE_URL")
+        or "https://zhiyantai.finddatatech.cloud",
     )
-    parser.add_argument("--api-key", default=os.environ.get("LAWBENCH_API_KEY", ""))
+    parser.add_argument(
+        "--api-key",
+        default=os.environ.get("ZHIYANTAI_API_KEY")
+        or os.environ.get("LAWBENCH_API_KEY", ""),
+    )
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--out", default="", help="把完整证据 JSON 写到该路径")
     parser.add_argument("--json", action="store_true", help="stdout 只输出 JSON")

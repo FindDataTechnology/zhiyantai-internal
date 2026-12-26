@@ -302,3 +302,61 @@ def test_solution_routes_registered_and_auth_gated():
     # 匿名请求返回 401（而非 404）即证明路由已挂载且受统一鉴权保护。
     assert client.get("/solution").status_code == 401
     assert client.get("/api/solution/legal/metrics").status_code == 401
+
+
+def test_solution_probes_use_zhiyantai_internal_services():
+    from src.solution import legal
+
+    probes = {p["id"]: p for p in legal.SERVICE_PROBES}
+    assert legal.DEFAULT_K8S_NAMESPACE == "zhiyantai"
+    assert probes["law-workbench"]["url"] == "http://zhiyantai:8010/healthz"
+    assert probes["law-workbench-mcp"]["target"] == "zhiyantai-mcp:80"
+    assert probes["law-workbench-mcp"]["url"] == "tcp://zhiyantai-mcp:80"
+
+
+def test_llm_upstream_check_requires_real_chat_probe():
+    from src.solution import legal
+
+    health = [
+        {"id": "law-workbench", "label": "良律工作台", "group": "核心服务", "status": "ok"},
+        {
+            "id": "token-gateway",
+            "label": "统一模型网关",
+            "group": "依赖",
+            "status": "ok",
+            "url": "https://token/health",
+            "http_status": 200,
+            "note": "",
+        },
+    ]
+    kwargs = {
+        "workbench": {},
+        "domain_quality": {"domain": None, "metrics": []},
+        "retrieval": {},
+        "cronjobs": {},
+    }
+    failed = {
+        c["id"]: c
+        for c in legal._build_checks(
+            health,
+            judge_probed={
+                "ok": False,
+                "status": 429,
+                "detail": "HTTP 429: Upstream account queue full",
+            },
+            **kwargs,
+        )
+    }
+    assert failed["llm_upstream"]["status"] == "blocked"
+    assert "HTTP 429" in failed["llm_upstream"]["detail"]
+
+    passed = {
+        c["id"]: c
+        for c in legal._build_checks(
+            health,
+            judge_probed={"ok": True, "status": 200, "detail": ""},
+            **kwargs,
+        )
+    }
+    assert passed["llm_upstream"]["status"] == "pass"
+    assert "chat/completions" in passed["llm_upstream"]["detail"]
