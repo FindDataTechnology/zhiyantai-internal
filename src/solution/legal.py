@@ -882,6 +882,7 @@ def _build_kpis(
     core = [h for h in health if h.get("group") == "核心服务"]
     core_fail = [h for h in core if h["status"] != "ok"]
     workbench_runs = int((workbench.get("runs") or {}).get("total") or 0)
+    workbench_done = int((workbench.get("runs") or {}).get("done") or 0)
     citations_total = int((workbench.get("citations") or {}).get("total") or 0)
     dq_counts = domain_quality.get("counts") or {}
     dq_ok = int(dq_counts.get("ok") or 0)
@@ -921,9 +922,9 @@ def _build_kpis(
         {
             "id": "workbench_runs",
             "label": "工作台运行",
-            "value": workbench_runs,
-            "status": "ok" if workbench_runs > 0 else "unknown",
-            "hint": "ws_runs（审查 / 批量 / 研究 / 核验）",
+            "value": f"{workbench_done}/{workbench_runs}",
+            "status": "ok" if workbench_done > 0 else ("warn" if workbench_runs > 0 else "unknown"),
+            "hint": "成功/总运行（审查 / 批量 / 研究 / 核验）",
         },
         {
             "id": "citations",
@@ -1035,17 +1036,29 @@ def _build_checks(
 
     matters_total = int((workbench.get("matters") or {}).get("total") or 0)
     runs_total = int((workbench.get("runs") or {}).get("total") or 0)
+    runs_done = int((workbench.get("runs") or {}).get("done") or 0)
+    runs_failed = int((workbench.get("runs") or {}).get("failed") or 0)
+    runs_active = int((workbench.get("runs") or {}).get("active") or 0)
     if workbench.get("available") is False:
         wb_status, wb_detail = "fail", workbench.get("note") or "工作台库表不可读"
     elif matters_total == 0 and runs_total == 0:
         wb_status = "warn"
         wb_detail = "线上尚无真实事项/运行数据（ws_matters=0, ws_runs=0），全链路只能靠离线/临时数据验证"
-    elif matters_total > 0 and runs_total > 0:
+    elif runs_done > 0:
         wb_status = "pass"
-        wb_detail = f"事项 {matters_total} 个、运行 {runs_total} 次"
+        wb_detail = (
+            f"事项 {matters_total} 个、运行 {runs_total} 次"
+            f"（成功 {runs_done}、失败 {runs_failed}、进行中 {runs_active}）"
+        )
+    elif runs_total > 0:
+        wb_status = "warn"
+        wb_detail = (
+            f"事项 {matters_total} 个、运行 {runs_total} 次但尚无成功运行"
+            f"（失败 {runs_failed}、进行中 {runs_active}）"
+        )
     else:
         wb_status = "warn"
-        wb_detail = f"事项 {matters_total} 个、运行 {runs_total} 次（一侧为空）"
+        wb_detail = f"事项 {matters_total} 个、运行 0 次（尚无运行样本）"
     checks.append(
         {
             "id": "workbench_usage",
@@ -1137,10 +1150,13 @@ def _build_checks(
         else:
             probe_status = judge_probed.get("status")
             probe_detail = str(judge_probed.get("detail") or probe_status or "")
-            llm_status = "blocked" if probe_status in (429, 502, 503) else "fail"
+            # 429/502/503 与超时/传输失败（status=None）都是外部上游不可用，
+            # 标 blocked；只有明确的 4xx 等实探异常才标 fail，避免把限流/超时误报为产品故障。
+            llm_status = "blocked" if probe_status in (None, 429, 502, 503) else "fail"
+            status_text = f"HTTP {probe_status}" if probe_status is not None else "请求失败"
             llm_detail = (
                 "token.finddatatech.cloud/health 200，但真实 chat/completions 实探失败："
-                f"HTTP {probe_status} {probe_detail}"
+                f"{status_text} {probe_detail}"
             ).strip()
     else:
         llm_status, llm_detail = "fail", f"统一模型网关不可用：{token.get('note') or token.get('http_status')}"
@@ -1214,5 +1230,205 @@ def collect_legal_metrics(
             "judge 健康通过一次真实 chat/completions（max_tokens=1）实探；未配置 judge 环境变量时显示 unknown，接口失败显示 fail",
             "法律域 crosswalk 覆盖率标记为不适用：法律实体外部对齐走 standard-alignment 与 corpus.doc_id，不按 50% 门判定",
             "检索评测来自 bench 公开报告快照，不替代发布前复跑；快照超过 30 天标 warn",
+        ],
+    }
+
+
+LEGAL_OPS_DOMAIN = "serious-text"
+
+
+def _ops_status_from_checks(statuses: list[str]) -> str:
+    if "fail" in statuses:
+        return "fail"
+    if any(s in ("warn", "blocked", "unknown") for s in statuses):
+        return "warn"
+    if statuses and all(s == "pass" for s in statuses):
+        return "pass"
+    return "unknown"
+
+
+def collect_legal_ops(metrics: dict[str, Any]) -> dict[str, Any]:
+    """把法律域 ``legal-solution-metrics/v1`` 投影成 FACET solution-ops 上游读面。
+
+    供 FACET ``serious-text``（法律领域解决方案）领域页读取；包看板通过
+    ``/api/solutions/serious-text/ops`` 间接消费，不在看板里内嵌快照。
+
+    这个读面允许匿名读取，因此有意**不返回**内部服务地址、数据库连接、凭据或
+    原始异常堆栈；只保留判定结果、计数和面向用户的说明。
+    """
+    checks_raw = list((metrics.get("verification") or {}).get("checks") or [])
+    eval_checks: list[dict[str, Any]] = []
+    for c in checks_raw:
+        status = str(c.get("status") or "unknown")
+        eval_checks.append(
+            {
+                "id": str(c.get("id") or ""),
+                "label": str(c.get("label") or c.get("id") or ""),
+                "ok": status == "pass",
+                "status": status,
+                "detail": str(c.get("detail") or status),
+            }
+        )
+    eval_status = _ops_status_from_checks([c["status"] for c in eval_checks])
+    counts = _status_counts(checks_raw)
+    count_bits = [f"{k} {counts[k]}" for k in ("pass", "warn", "fail", "blocked", "unknown") if counts.get(k)]
+    eval_summary = (
+        f"{len(eval_checks)} 项法律域验证检查："
+        + ("、".join(count_bits) if count_bits else "暂无检查结果")
+        + "（pass 仅表示该项实测通过）"
+    )
+
+    signals: list[dict[str, Any]] = []
+    for h in metrics.get("health") or []:
+        st = str(h.get("status") or "unknown")
+        detail_parts = []
+        if h.get("http_status") is not None:
+            detail_parts.append(f"HTTP {h.get('http_status')}")
+        if h.get("latency_ms") is not None:
+            detail_parts.append(f"{h.get('latency_ms')}ms")
+        if h.get("note"):
+            detail_parts.append(str(h.get("note")))
+        detail_parts.append("可达" if st == "ok" else st)
+        signals.append(
+            {
+                "id": f"service:{h.get('id')}",
+                "label": str(h.get("label") or h.get("id") or "服务探针"),
+                "ok": st == "ok",
+                "detail": " · ".join(detail_parts),
+            }
+        )
+    domain_quality = metrics.get("domain_quality") or {}
+    for m in domain_quality.get("metrics") or []:
+        st = str(m.get("status") or "unknown")
+        signals.append(
+            {
+                "id": f"quality:{m.get('id')}",
+                "label": f"质量 · {m.get('label') or m.get('id')}",
+                "ok": st in ("ok", "na"),
+                "detail": f"{m.get('display') or m.get('value')}（{st}）",
+            }
+        )
+    mon_status = "fail" if any(not s["ok"] for s in signals) else ("pass" if signals else "unknown")
+
+    checks_by_id = {c["id"]: c for c in checks_raw}
+    health = list(metrics.get("health") or [])
+    core = [h for h in health if h.get("group") == "核心服务"]
+    core_ok = sum(1 for h in core if h.get("status") == "ok")
+    core_status = "pass" if core and core_ok == len(core) else ("fail" if core else "info")
+    dq_counts = domain_quality.get("counts") or {}
+    dq_total = sum(int(dq_counts.get(k) or 0) for k in ("ok", "warn", "fail", "unknown"))
+    dq_status = "fail" if int(dq_counts.get("fail") or 0) else (
+        "warn" if int(dq_counts.get("warn") or 0) else "pass"
+    )
+    workbench = metrics.get("workbench") or {}
+    runs = workbench.get("runs") or {}
+    matters_total = int((workbench.get("matters") or {}).get("total") or 0)
+    runs_total = int(runs.get("total") or 0)
+    runs_done = int(runs.get("done") or 0)
+    runs_failed = int(runs.get("failed") or 0)
+    citations_total = int((workbench.get("citations") or {}).get("total") or 0)
+    retrieval = metrics.get("retrieval") or {}
+    cronjobs = metrics.get("cronjobs") or {}
+    cj_items = cronjobs.get("items") or []
+    cj_ok = int((cronjobs.get("counts") or {}).get("ok") or 0)
+    ret_check = checks_by_id.get("retrieval_eval") or {}
+    cj_check = checks_by_id.get("cronjobs_health") or {}
+    llm_check = checks_by_id.get("llm_upstream") or {}
+    llm_status = str(llm_check.get("status") or "unknown")
+    ops_metrics = [
+        {
+            "id": "core_services",
+            "label": "核心服务探针",
+            "value": f"{core_ok}/{len(core)}",
+            "status": core_status,
+            "threshold": "全部核心服务可达",
+            "source": "zhiyantai:legal-solution-metrics",
+        },
+        {
+            "id": "domain_quality",
+            "label": "法律域质量达标",
+            "value": f"{int(dq_counts.get('ok') or 0)}/{dq_total}" if dq_total else "—",
+            "status": dq_status,
+            "threshold": "全部质量指标在阈值内",
+            "source": "zhiyantai:legal-solution-metrics / quality.all_metrics",
+        },
+        {
+            "id": "workbench_matters",
+            "label": "良律工作台事项",
+            "value": matters_total,
+            "status": "pass" if matters_total > 0 else "warn",
+            "threshold": "≥ 1 个线上真实事项",
+            "source": "zhiyantai:ws_matters",
+        },
+        {
+            "id": "workbench_runs",
+            "label": "良律工作台运行（成功/总）",
+            "value": f"{runs_done}/{runs_total}",
+            "status": "pass" if runs_done > 0 else ("warn" if runs_total > 0 else "info"),
+            "threshold": "≥ 1 次成功运行",
+            "source": "zhiyantai:ws_runs",
+        },
+        {
+            "id": "citations",
+            "label": "引证核验条目",
+            "value": citations_total,
+            "status": "pass" if citations_total > 0 else "info",
+            "threshold": "≥ 1 条已核验引证",
+            "source": "zhiyantai:ws_runs.citations",
+        },
+        {
+            "id": "retrieval_ndcg10",
+            "label": "检索 nDCG@10 宏平均",
+            "value": retrieval.get("macro") if retrieval.get("macro") is not None else "—",
+            "status": str(ret_check.get("status") or "unknown"),
+            "threshold": "不低于 baseline 5% 相对降幅，快照 ≤ 30 天",
+            "source": "bench.finddatatech.cloud/reports/legal-retrieval/",
+        },
+        {
+            "id": "cronjobs",
+            "label": "K8s CronJob 健康",
+            "value": f"{cj_ok}/{len(cj_items)}",
+            "status": str(cj_check.get("status") or "unknown"),
+            "threshold": "全部 CronJob 最近一次执行成功",
+            "source": "k8s batch/v1",
+        },
+        {
+            "id": "llm_upstream",
+            "label": "真实 LLM 上游实探",
+            "value": llm_status,
+            "status": llm_status if llm_status in ("pass", "fail", "warn", "blocked", "unknown") else "unknown",
+            "threshold": "真实 chat/completions 实探成功",
+            "source": "token.finddatatech.cloud + judge chat probe",
+        },
+    ]
+    if runs_failed:
+        ops_metrics[3]["label"] = f"良律工作台运行（成功/总，失败 {runs_failed}）"
+
+    return {
+        "schema": "solution-ops/v1",
+        "domain": LEGAL_OPS_DOMAIN,
+        "solution": "legal",
+        "title": "法律领域解决方案 · FACET solution ops",
+        "generated_at": metrics.get("as_of")
+        or datetime.now(CST).isoformat(timespec="seconds"),
+        "available": True,
+        "evaluation": {
+            "available": True,
+            "status": eval_status,
+            "summary": eval_summary,
+            "counts": counts,
+            "checks": eval_checks,
+        },
+        "monitoring": {
+            "available": True,
+            "status": mon_status,
+            "source": "zhiyantai:legal-solution-metrics",
+            "generated_at": metrics.get("as_of"),
+            "signals": signals,
+        },
+        "metrics": ops_metrics,
+        "honesty": [
+            "读数由法律域解决方案 metrics 快照投影；pass 仅表示该项实测通过，不推断未实探项",
+            "匿名读面已剔除内部服务地址、数据库连接与凭据；详细证据需登录知验台查看",
         ],
     }

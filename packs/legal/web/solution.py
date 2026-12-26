@@ -1,8 +1,11 @@
-"""法律领域解决方案 · 管理看板页面 + 只读指标 JSON API。
+"""法律领域解决方案 · 管理看板页面 + 只读指标 JSON API + FACET ops 上游读面。
 
 - ``GET /solution``：服务端渲染的管理看板（需 ``content:read``，与工作台同权限）。
 - ``GET /api/solution/legal/metrics``：同一份快照的 JSON，供看板自动刷新、
   脚本与客户证据复用。
+- ``GET /api/solution/legal/ops``：匿名、脱敏的 ``solution-ops/v1`` 上游读面，
+  供 FACET 领域解决方案页的 pack 看板通过
+  ``/api/solutions/serious-text/ops`` 消费；不返回内部地址与凭据。
 
 数据组装全部在 ``src.solution.legal``；这里只做薄路由，避免把口径散在 web 层。
 """
@@ -42,3 +45,10 @@ def page_legal_solution(request: Request, db: DbConn = Depends(get_db)):
 )
 def api_legal_solution_metrics(db: DbConn = Depends(get_db)):
     return JSONResponse(legal_solution.collect_legal_metrics(db))
+
+
+@router.get("/api/solution/legal/ops", include_in_schema=False)
+def api_legal_solution_ops(db: DbConn = Depends(get_db)):
+    """FACET ``serious-text`` 领域 solution-ops 上游（匿名、脱敏、只读）。"""
+    metrics = legal_solution.collect_legal_metrics(db)
+    return JSONResponse(legal_solution.collect_legal_ops(metrics))

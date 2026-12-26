@@ -290,6 +290,14 @@ def test_solution_page_and_api_route(app_client, monkeypatch):
     r2 = app_client.get("/api/solution/legal/metrics")
     assert r2.status_code == 200
     assert r2.json()["schema"] == "legal-solution-metrics/v1"
+    # FACET 的 pack 看板走匿名 ops 上游；它与 metrics 同源但已脱敏，不应 401。
+    r3 = app_client.get("/api/solution/legal/ops")
+    assert r3.status_code == 200
+    ops = r3.json()
+    assert ops["schema"] == "solution-ops/v1"
+    assert ops["domain"] == "serious-text"
+    assert ops["evaluation"]["checks"][0]["id"] == "service_health"
+    assert "http://x/healthz" not in r3.text
 
 
 def test_solution_routes_registered_and_auth_gated():
@@ -360,3 +368,123 @@ def test_llm_upstream_check_requires_real_chat_probe():
     }
     assert passed["llm_upstream"]["status"] == "pass"
     assert "chat/completions" in passed["llm_upstream"]["detail"]
+
+    timed_out = {
+        c["id"]: c
+        for c in legal._build_checks(
+            health,
+            judge_probed={"ok": False, "status": None, "detail": "TimeoutError: timed out"},
+            **kwargs,
+        )
+    }
+    assert timed_out["llm_upstream"]["status"] == "blocked"
+    assert "HTTP None" not in timed_out["llm_upstream"]["detail"]
+    assert "请求失败" in timed_out["llm_upstream"]["detail"]
+
+
+def test_workbench_usage_requires_a_completed_run():
+    from src.solution import legal
+
+    health = [
+        {"id": "law-workbench", "label": "良律工作台", "group": "核心服务", "status": "ok"},
+    ]
+    base = {
+        "available": True,
+        "matters": {"total": 1},
+        "runs": {"total": 1, "done": 0, "failed": 1, "active": 0},
+        "citations": {"total": 0},
+    }
+    kwargs = {
+        "judge_probed": {"ok": True, "status": 200, "detail": ""},
+        "domain_quality": {"metrics": []},
+        "retrieval": {},
+        "cronjobs": {},
+    }
+    failed_only = {c["id"]: c for c in legal._build_checks(health, workbench=base, **kwargs)}
+    assert failed_only["workbench_usage"]["status"] == "warn"
+    assert "尚无成功运行" in failed_only["workbench_usage"]["detail"]
+    assert "失败 1" in failed_only["workbench_usage"]["detail"]
+
+    done = {**base, "runs": {"total": 2, "done": 1, "failed": 1, "active": 0}}
+    has_done = {c["id"]: c for c in legal._build_checks(health, workbench=done, **kwargs)}
+    assert has_done["workbench_usage"]["status"] == "pass"
+    assert "成功 1" in has_done["workbench_usage"]["detail"]
+
+
+def test_collect_legal_ops_projects_metrics_and_scrubs_internal_urls():
+    from src.solution import legal
+
+    metrics = {
+        "as_of": "2026-12-27T02:30:00+08:00",
+        "overall": {"status": "attention", "checks": {"pass": 3, "fail": 1, "blocked": 1}},
+        "health": [
+            {
+                "id": "law-workbench",
+                "label": "良律工作台",
+                "group": "核心服务",
+                "status": "ok",
+                "url": "http://zhiyantai:8010/healthz",
+                "http_status": 200,
+                "latency_ms": 4,
+                "note": "",
+            },
+            {
+                "id": "token-gateway",
+                "label": "统一模型网关",
+                "group": "依赖",
+                "status": "ok",
+                "url": "https://token.finddatatech.cloud/health",
+                "http_status": 200,
+                "latency_ms": 30,
+                "note": "",
+            },
+        ],
+        "workbench": {
+            "available": True,
+            "matters": {"total": 1},
+            "runs": {"total": 1, "done": 0, "failed": 1, "active": 0},
+            "citations": {"total": 0},
+        },
+        "domain_quality": {
+            "status": "fail",
+            "counts": {"ok": 6, "warn": 0, "fail": 1, "unknown": 0},
+            "metrics": [
+                {"id": "judge", "label": "裁判可用性", "display": "0/1", "value": 0, "status": "fail"},
+                {"id": "grounding", "label": "事实落地", "display": "0.95", "value": 0.95, "status": "ok"},
+            ],
+        },
+        "retrieval": {"available": True, "status": "ok", "macro": 0.8736},
+        "cronjobs": {
+            "available": True,
+            "counts": {"ok": 2, "warn": 3, "fail": 0},
+            "items": [{"name": f"cj-{i}"} for i in range(5)],
+        },
+        "verification": {
+            "checks": [
+                {"id": "service_health", "label": "核心服务探针", "status": "pass", "detail": "5/5 ok"},
+                {"id": "domain_quality", "label": "法律域质量", "status": "fail", "detail": "judge 失败"},
+                {"id": "llm_upstream", "label": "真实 LLM 上游", "status": "blocked", "detail": "HTTP 429"},
+            ]
+        },
+    }
+    ops = legal.collect_legal_ops(metrics)
+    assert ops["schema"] == "solution-ops/v1"
+    assert ops["domain"] == "serious-text"
+    assert ops["evaluation"]["status"] == "fail"
+    assert ops["evaluation"]["counts"]["blocked"] == 1
+    assert [c["ok"] for c in ops["evaluation"]["checks"]] == [True, False, False]
+    assert ops["monitoring"]["status"] == "fail"
+    signal_ids = {s["id"] for s in ops["monitoring"]["signals"]}
+    assert "service:law-workbench" in signal_ids
+    assert "quality:judge" in signal_ids
+    by_id = {m["id"]: m for m in ops["metrics"]}
+    assert by_id["core_services"]["value"] == "1/1"
+    assert by_id["domain_quality"]["value"] == "6/7"
+    assert by_id["workbench_runs"]["value"] == "0/1"
+    assert by_id["workbench_runs"]["status"] == "warn"
+    assert by_id["cronjobs"]["value"] == "2/5"
+    assert by_id["llm_upstream"]["value"] == "blocked"
+    dumped = json.dumps(ops, ensure_ascii=False)
+    assert "http://zhiyantai:8010" not in dumped
+    assert "zhiyantai:8010" not in dumped
+    assert "token.finddatatech.cloud/health" not in dumped
