@@ -16,6 +16,7 @@ from fastapi import FastAPI
 
 from .app_core import build_web_app, logger
 from .kernel_routes import include_kernel_routers
+from .paths import STATIC_DIR, TEMPLATES_DIR  # noqa: F401 - re-export for tests/importers
 
 
 def create_app() -> FastAPI:
