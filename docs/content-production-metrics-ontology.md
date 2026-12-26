@@ -14,6 +14,10 @@
 - metric_id 前缀：`fleet-packs.content-production.`
 - 分发端点：`GET https://zhiyantai.finddatatech.cloud/api/v1/distribution/content-production-metrics/ontology`
   （需要绑定该域的 `X-Consumer-Token`）
+- 消费方（2026-12-27 生产登记）：`content-production-fleet`（machine，id 17，仅绑定
+  `content-production-metrics`）；令牌明文只在签发时保存到本机 0600 文件，库里只存 sha256 哈希。
+  带该令牌实测分发端点返回 HTTP 200，74,184 bytes，payload 与 fleet 内嵌快照逐字段一致
+  （25 entities / 27 relationships，digest `8090c477…`）。
 
 ## 结构
 
