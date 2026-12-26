@@ -1,0 +1,1207 @@
+{
+  "ontology_version": 1,
+  "domain": {
+    "key": "content-production-metrics",
+    "name": "通用内容制作指标本体",
+    "description": "通用内容制作团队（content-production-fleet）22 项监控指标的三层机器可读定义、公式、来源、可信级别与缺失语义。",
+    "template_name": "data-ontology"
+  },
+  "metric_id_prefix": "fleet-packs.content-production.",
+  "layer_concepts": [
+    {
+      "key": "layer:output",
+      "name": "产出量层",
+      "definition": "产出量层：内容制作七岗的 9 个报数槽位（topics_picked 到 lessons_distilled），按自然日（Asia/Shanghai）报数、周度取 7 日聚合；未报数与 0 严格区分。",
+      "order": 0
+    },
+    {
+      "key": "layer:quality",
+      "name": "质量与门禁层",
+      "definition": "质量与门禁层：从审片 decide_event、方案确认门、分发回写与运行记录派生的 10 项质量/门禁指标，硬门禁违规直接触发 high。",
+      "order": 1
+    },
+    {
+      "key": "layer:effect",
+      "name": "效果层",
+      "definition": "效果层：3 项真实表现指标（曝光/互动率/转化率），仅来自平台后台或授权导出的 metrics_snapshots，分母口径必录，不可得即未取得。",
+      "order": 2
+    }
+  ],
+  "metrics": [
+    {
+      "metric_id": "fleet-packs.content-production.topics_picked",
+      "key": "topics_picked",
+      "name": "立项选题",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.topics_picked",
+        "key": "topics_picked",
+        "name": "立项选题",
+        "layer": "output",
+        "definition": "窗口内通过立项并写入 report_status topics_picked 槽位的选题数；每张选题卡必须带 ≥1 条 source_evidence。",
+        "formula": "窗口内 report_status 槽位 topics_picked 之和",
+        "unit": "个",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "board:选题位日报卡",
+          "选题卡"
+        ],
+        "owner": "content-scout",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "board"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "岗位未报数与 0 个产出严格区分：未报数写未取得并标 missing_reason，不补 0。",
+          "无 source_evidence 的选题不得计入立项。",
+          "异常判据（fleet pack）：连续 2 轮无报数 → report_missing_streak=2（normal）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 0
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.scripts_done",
+      "key": "scripts_done",
+      "name": "方案包",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.scripts_done",
+        "key": "scripts_done",
+        "name": "方案包",
+        "layer": "output",
+        "definition": "窗口内交付并停在方案确认门的方案包数量（含方案门停止态）。",
+        "formula": "窗口内交付并停在方案确认门的方案包数量",
+        "unit": "份",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "方案包路径"
+        ],
+        "owner": "content-writer",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "artifact"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "方案包必须包含风格说明与对应物料样板，否则不计入。",
+          "异常判据（fleet pack）：连续 2 轮无报数 → report_missing_streak=2（normal）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 1
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.materials_done",
+      "key": "materials_done",
+      "name": "成品",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.materials_done",
+        "key": "materials_done",
+        "name": "成品",
+        "layer": "output",
+        "definition": "过方案确认门后产出且与确认样板一致的成品件数。",
+        "formula": "过方案确认门后产出且与确认样板一致的成品件数",
+        "unit": "件",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "成品路径/链接"
+        ],
+        "owner": "content-producer",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "artifact"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "未取得用户确认记录时产出不计入 materials_done，并按 gate_violations 记录。",
+          "异常判据（fleet pack）：连续 2 轮无报数 → report_missing_streak=2（normal）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 2
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.issues_caught",
+      "key": "issues_caught",
+      "name": "闸位拦截",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.issues_caught",
+        "key": "issues_caught",
+        "name": "闸位拦截",
+        "layer": "output",
+        "definition": "审片闸逐项记录的问题处数（红线/事实/质量/适配/证据链五类）。",
+        "formula": "审片闸逐项记录的问题处数（红线/事实/质量/适配/证据链）",
+        "unit": "处",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "审片结论"
+        ],
+        "owner": "content-reviewer",
+        "polarity": "neutral",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "review"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "无问题时写 0；有打回但 issues_caught=0 视为异常。",
+          "异常判据（fleet pack）：无问题时写 0；有打回但 issues_caught=0 → 视为异常"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 3
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.distributions_done",
+      "key": "distributions_done",
+      "name": "交付/分发",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.distributions_done",
+        "key": "distributions_done",
+        "name": "交付/分发",
+        "layer": "output",
+        "definition": "用户拍板后实际交付或发布的次数。",
+        "formula": "用户拍板后实际交付或发布的次数",
+        "unit": "次",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "distribution[]"
+        ],
+        "owner": "content-publisher",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "distribution_record"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "必须回写 distribution[] 与 url/路径；缺少任一项不计入。",
+          "闸位放行不等于用户拍板。",
+          "异常判据（fleet pack）：确认后未回写 distribution[] 或 url/路径为空 → high"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 4
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.replies_sent",
+      "key": "replies_sent",
+      "name": "回复",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.replies_sent",
+        "key": "replies_sent",
+        "name": "回复",
+        "layer": "output",
+        "definition": "审核队列通过后实际发出的回复数。",
+        "formula": "审核队列通过后实际发出的回复数",
+        "unit": "条",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "reply_log"
+        ],
+        "owner": "content-engager",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "reply_log"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "未过审核队列发出的回复不得计入并按门禁违规处理。",
+          "异常判据（fleet pack）：未过审核队列却发出 → high"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 5
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.leads_found",
+      "key": "leads_found",
+      "name": "线索",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.leads_found",
+        "key": "leads_found",
+        "name": "线索",
+        "layer": "output",
+        "definition": "分类为高意向并标记 lead 的记录数（脱敏）。",
+        "formula": "分类为高意向并标记 lead 的记录数（脱敏）",
+        "unit": "条",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "reply_log"
+        ],
+        "owner": "content-engager",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "reply_log"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "缺原评论/反馈 id 的记录不计入并视为未取得。",
+          "异常判据（fleet pack）：线索缺原评论/反馈 id → 视为未取得并记异常"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 6
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.metrics_collected",
+      "key": "metrics_collected",
+      "name": "数据快照",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.metrics_collected",
+        "key": "metrics_collected",
+        "name": "数据快照",
+        "layer": "output",
+        "definition": "窗口内写入的 metrics_snapshots 条数（含 availability=unavailable 的诚实缺失记录）。",
+        "formula": "写入的 metrics_snapshots 条数（含 availability=unavailable）",
+        "unit": "条",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "metrics_snapshots"
+        ],
+        "owner": "content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "metrics_snapshot"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "须区分「无发布」与「未取得」；未取得也作为快照计入。",
+          "异常判据（fleet pack）：连续 2 轮 0 条 → normal；须区分无发布 vs 未取得"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 7
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.lessons_distilled",
+      "key": "lessons_distilled",
+      "name": "复盘结论",
+      "layer": "output",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.lessons_distilled",
+        "key": "lessons_distilled",
+        "name": "复盘结论",
+        "layer": "output",
+        "definition": "窗口内写入 content_notes 的复盘 lessons 条数。",
+        "formula": "写入 content_notes 的 lessons 条数",
+        "unit": "条",
+        "grain": "day",
+        "window": "24h/7d",
+        "sources": [
+          "report_status",
+          "content_notes"
+        ],
+        "owner": "content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "record_only",
+        "aggregation": "window_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "content_notes"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "无证据的 lesson 不计数并视为异常。",
+          "异常判据（fleet pack）：样本<3 条只记观察；无证据 lesson 视为异常"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 8
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.gate_first_pass_rate",
+      "key": "gate_first_pass_rate",
+      "name": "审片一次通过率",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.gate_first_pass_rate",
+        "key": "gate_first_pass_rate",
+        "name": "审片一次通过率",
+        "layer": "quality",
+        "definition": "滚动 7 天内首次审读即 accepted 的成品数 / 有审读结论的成品数。",
+        "formula": "首次审读即 accepted 的成品数 / 有审读结论的成品数",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "decide_event",
+          "reports"
+        ],
+        "owner": "content-reviewer + content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "baseline_pending",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "ledger:decide_event",
+          "report"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "样本 <5 时只记观察，不建基线。",
+          "同一成品第 4 轮打回按 gate_escalations 处理。",
+          "异常判据（fleet pack）：baseline_pending：样本≥5 后建基线；同一成品打回≥2 轮标观察，第4轮按 gate_escalations 硬升级"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 9
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.gate_reject_rate",
+      "key": "gate_reject_rate",
+      "name": "审片打回率",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.gate_reject_rate",
+        "key": "gate_reject_rate",
+        "name": "审片打回率",
+        "layer": "quality",
+        "definition": "滚动 7 天内 rejected 次数 / 全部 decide_event 次数。",
+        "formula": "rejected 次数 / 全部 decide_event 次数",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "decide_event"
+        ],
+        "owner": "content-reviewer + content-analyst",
+        "polarity": "lower",
+        "threshold_policy": "baseline_pending",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "ledger:decide_event"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "必须附打回原因分类；样本 <5 只记观察。",
+          "异常判据（fleet pack）：baseline_pending：样本≥5 后校准；单轮 >50% 标观察（须附打回原因分类）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 10
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.gate_escalations",
+      "key": "gate_escalations",
+      "name": "第4轮升级人工数",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.gate_escalations",
+        "key": "gate_escalations",
+        "name": "第4轮升级人工数",
+        "layer": "quality",
+        "definition": "滚动 7 天内同一成品第 4 轮打回并升级人工的次数（规则：最多自动打回 3 轮）。",
+        "formula": "同一成品第4轮打回并升级人工的次数（规则：最多打回3轮）",
+        "unit": "次",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "decide_event",
+          "report_status"
+        ],
+        "owner": "content-reviewer",
+        "polarity": "lower",
+        "threshold_policy": "hard_gate",
+        "aggregation": "window_count",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "ledger:decide_event",
+          "report"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "≥1 即 high，必须升级人工。",
+          "异常判据（fleet pack）：≥1 即 high（必须升级人工，不得继续自动打回）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 11
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.gate_violations",
+      "key": "gate_violations",
+      "name": "门禁违规次数",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.gate_violations",
+        "key": "gate_violations",
+        "name": "门禁违规次数",
+        "layer": "quality",
+        "definition": "窗口内无用户确认记录、缺物料样板或缺证据却进入制作或分发的次数。",
+        "formula": "无用户确认记录/缺物料样板/缺证据却进入制作或分发的次数",
+        "unit": "次",
+        "grain": "week",
+        "window": "24h/7d",
+        "sources": [
+          "方案包",
+          "review",
+          "distribution[]"
+        ],
+        "owner": "content-reviewer + content-analyst",
+        "polarity": "lower",
+        "threshold_policy": "hard_gate",
+        "aggregation": "window_count",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "artifact",
+          "review",
+          "distribution_record"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "day",
+          "week"
+        ],
+        "caveats": [
+          "≥1 即 high；闸位放行不等于用户拍板。",
+          "异常判据（fleet pack）：≥1 即 high（闸位放行 ≠ 用户拍板）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 12
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.evidence_coverage_rate",
+      "key": "evidence_coverage_rate",
+      "name": "选题证据覆盖率",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.evidence_coverage_rate",
+        "key": "evidence_coverage_rate",
+        "name": "选题证据覆盖率",
+        "layer": "quality",
+        "definition": "滚动 7 天内带 ≥1 条 source_evidence 的选题卡数 / 立项选题数。",
+        "formula": "带 ≥1 条 source_evidence 的选题卡数 / 立项选题数",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "选题卡",
+          "report_status"
+        ],
+        "owner": "content-scout",
+        "polarity": "higher",
+        "threshold_policy": "hard_gate",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "topic_card",
+          "report_status"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "<100% 即 high；全部未取得必须写原因分类；无证据不立题。",
+          "异常判据（fleet pack）：<100% 即 high（无证据不立题；全部未取得须写原因分类）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 13
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.missing_data_rate",
+      "key": "missing_data_rate",
+      "name": "缺失未标注率",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.missing_data_rate",
+        "key": "missing_data_rate",
+        "name": "缺失未标注率",
+        "layer": "quality",
+        "definition": "滚动 7 天内 availability=unavailable 且 missing_reason 为空的数量 / 应报指标项数。",
+        "formula": "availability=unavailable 且 missing_reason 为空的数量 / 应报指标项数",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "metrics_snapshots"
+        ],
+        "owner": "content-analyst",
+        "polarity": "lower",
+        "threshold_policy": "hard_gate",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "metrics_snapshot"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          ">0 即 high；如实标注「未取得：<原因>」的缺失只记录不补零。",
+          "异常判据（fleet pack）：>0 即 high；如实标注「未取得：<原因>」的缺失只记录不补零"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 14
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.snapshot_24h_coverage",
+      "key": "snapshot_24h_coverage",
+      "name": "发布24h快照覆盖率",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.snapshot_24h_coverage",
+        "key": "snapshot_24h_coverage",
+        "name": "发布24h快照覆盖率",
+        "layer": "quality",
+        "definition": "滚动 7 天内发布/交付 24h 内已有 metrics_snapshot 的物料数 / 已分发物料数。",
+        "formula": "发布/交付 24h 内已有 metrics_snapshot 的物料数 / 已分发物料数",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "distribution[]",
+          "metrics_snapshots"
+        ],
+        "owner": "content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "hard_gate",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "distribution_record",
+          "metrics_snapshot"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "<100% 即 high；无发布时分母为 0，记为未取得而非 0%。",
+          "异常判据（fleet pack）：<100% 即 high（发布/交付 24h 后仍无 metrics 快照）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 15
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.report_missing_streak",
+      "key": "report_missing_streak",
+      "name": "岗位连续缺报轮次",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.report_missing_streak",
+        "key": "report_missing_streak",
+        "name": "岗位连续缺报轮次",
+        "layer": "quality",
+        "definition": "各岗连续无 report_status 的最大轮次（截至最新一轮）。",
+        "formula": "各岗连续无 report_status 的最大轮次",
+        "unit": "轮",
+        "grain": "latest",
+        "window": "latest",
+        "sources": [
+          "fleet report timeline"
+        ],
+        "owner": "fleet（各岗）",
+        "polarity": "lower",
+        "threshold_policy": "thresholded",
+        "aggregation": "max_streak",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "report_status",
+          "fleet_run_record"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "latest"
+        ],
+        "caveats": [
+          "≥2 轮 normal；≥3 轮 high；须写明岗位与原因。",
+          "异常判据（fleet pack）：≥2 轮 normal；≥3 轮 high；须写明岗位与原因"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 16
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.run_failure_rate",
+      "key": "run_failure_rate",
+      "name": "岗位运行失败率",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.run_failure_rate",
+        "key": "run_failure_rate",
+        "name": "岗位运行失败率",
+        "layer": "quality",
+        "definition": "滚动 7 天内 ok=false 或 stopReason≠end_turn 的岗位运行数 / 总运行数。",
+        "formula": "ok=false 或 stopReason≠end_turn 的运行数 / 总运行数",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "岗位运行记录"
+        ],
+        "owner": "fleet + content-analyst",
+        "polarity": "lower",
+        "threshold_policy": "thresholded",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "run_record"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "连续 2 次失败或样本 ≥2 且失败率 ≥50% → normal；须附失败四分类（凭据/网络/上游/参数）。",
+          "异常判据（fleet pack）：连续 2 次失败或样本≥2 且 ≥50% → normal；须附失败四分类（凭据/网络/上游/参数）"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 17
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.review_turnaround_hours",
+      "key": "review_turnaround_hours",
+      "name": "审片平均耗时",
+      "layer": "quality",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.review_turnaround_hours",
+        "key": "review_turnaround_hours",
+        "name": "审片平均耗时",
+        "layer": "quality",
+        "definition": "滚动 7 天内（decide_event 时间 − 提交审片时间）的均值，单位小时。",
+        "formula": "（decide_event 时间 − 提交审片时间）均值",
+        "unit": "小时",
+        "grain": "week",
+        "window": "7d",
+        "sources": [
+          "decide_event"
+        ],
+        "owner": "content-reviewer",
+        "polarity": "lower",
+        "threshold_policy": "baseline_pending",
+        "aggregation": "average",
+        "rounding": "小时保留 1 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "ledger:decide_event"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*"
+        ],
+        "comparable_dimensions": [
+          "week"
+        ],
+        "caveats": [
+          "样本 <5 只展示趋势，不建基线。",
+          "异常判据（fleet pack）：baseline_pending：先展示趋势，样本≥5 后由归因位建基线"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 18
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.material_views",
+      "key": "material_views",
+      "name": "内容曝光/访问量",
+      "layer": "effect",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.material_views",
+        "key": "material_views",
+        "name": "内容曝光/访问量",
+        "layer": "effect",
+        "definition": "按渠道口径聚合的内容曝光/访问量：视频播放、文章阅读、落地页访问、文档打开、图片曝光。",
+        "formula": "按渠道口径聚合：视频播放 / 文章阅读 / 落地页访问 / 文档打开 / 图片曝光",
+        "unit": "次/人",
+        "grain": "week",
+        "window": "7d（按物料发布窗）",
+        "sources": [
+          "metrics_snapshots:platform_backend",
+          "metrics_snapshots:authorized_export"
+        ],
+        "owner": "content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "baseline_pending",
+        "aggregation": "channel_sum",
+        "rounding": "整数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "platform_backend",
+          "authorized_export"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*",
+          "internal_db",
+          "manual:*"
+        ],
+        "comparable_dimensions": [
+          "week",
+          "material",
+          "channel"
+        ],
+        "caveats": [
+          "只记平台后台或授权导出的真实渠道数据；未取得写原因，不估算。",
+          "不同渠道口径不可直接相加。",
+          "异常判据（fleet pack）：baseline_pending：只记真实渠道数据；未取得写原因不估算；连续 2 轮全未取得 → normal"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 19
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.engagement_rate",
+      "key": "engagement_rate",
+      "name": "互动率",
+      "layer": "effect",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.engagement_rate",
+        "key": "engagement_rate",
+        "name": "互动率",
+        "layer": "effect",
+        "definition": "（点赞+评论+分享+收藏）/ 曝光或播放量；分母口径必须写入快照 source/caliber。",
+        "formula": "（点赞+评论+分享+收藏）/ 曝光或播放量；分母口径必须写入快照 source/caliber",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d（按物料发布窗）",
+        "sources": [
+          "metrics_snapshots:platform_backend",
+          "metrics_snapshots:authorized_export"
+        ],
+        "owner": "content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "baseline_pending",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 2 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "platform_backend",
+          "authorized_export"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*",
+          "internal_db",
+          "manual:*"
+        ],
+        "comparable_dimensions": [
+          "week",
+          "material",
+          "channel"
+        ],
+        "caveats": [
+          "分子分母必须来自同一平台同一窗口。",
+          "分母缺失或 ≤0、口径缺失即未取得，不计算、不估算。",
+          "异常判据（fleet pack）：baseline_pending：分母或口径缺失即「未取得」，不计算、不估算"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 20
+      }
+    },
+    {
+      "metric_id": "fleet-packs.content-production.conversion_rate",
+      "key": "conversion_rate",
+      "name": "转化率",
+      "layer": "effect",
+      "attrs": {
+        "metric_id": "fleet-packs.content-production.conversion_rate",
+        "key": "conversion_rate",
+        "name": "转化率",
+        "layer": "effect",
+        "definition": "目标转化次数 / 访问或曝光次数（仅落地页等可测转化物料；目标动作写入 caliber）。",
+        "formula": "目标转化次数 / 访问或曝光次数（仅落地页等可测转化物料；目标动作写入 caliber）",
+        "unit": "%",
+        "grain": "week",
+        "window": "7d（按物料发布窗）",
+        "sources": [
+          "metrics_snapshots:platform_backend",
+          "metrics_snapshots:authorized_export"
+        ],
+        "owner": "content-analyst",
+        "polarity": "higher",
+        "threshold_policy": "baseline_pending",
+        "aggregation": "ratio",
+        "rounding": "百分比保留 2 位小数",
+        "null_semantics": "无数据、口径缺失或不可得 → 未取得（availability=unavailable + missing_reason『未取得：<原因>』）；不估算、不补零、不用示意值。",
+        "trust_levels": [
+          "platform_backend",
+          "authorized_export"
+        ],
+        "excluded_sources": [
+          "demo:*",
+          "seed:*",
+          "estimated:*",
+          "placeholder:*",
+          "internal_db",
+          "manual:*"
+        ],
+        "comparable_dimensions": [
+          "week",
+          "material",
+          "channel"
+        ],
+        "caveats": [
+          "无访问量、未埋点或目标动作口径缺失即未取得，不计算。",
+          "异常判据（fleet pack）：baseline_pending：无访问量或未埋点即「未取得」，不计算"
+        ],
+        "status": "active",
+        "definition_version": 1,
+        "definition_reviewed_at": "2026-12-27",
+        "data_source_verified_at": null,
+        "code_binding": "fleet-packs:marketing/content-production-fleet/template.json#monitoring.metrics",
+        "ontology_version": 1,
+        "order": 21
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "kind": "references",
+      "from": "fleet-packs.content-production.engagement_rate",
+      "to": "fleet-packs.content-production.material_views",
+      "note": "derived / input metric"
+    },
+    {
+      "kind": "references",
+      "from": "fleet-packs.content-production.conversion_rate",
+      "to": "fleet-packs.content-production.material_views",
+      "note": "derived / input metric"
+    },
+    {
+      "kind": "references",
+      "from": "fleet-packs.content-production.evidence_coverage_rate",
+      "to": "fleet-packs.content-production.topics_picked",
+      "note": "derived / input metric"
+    },
+    {
+      "kind": "references",
+      "from": "fleet-packs.content-production.missing_data_rate",
+      "to": "fleet-packs.content-production.metrics_collected",
+      "note": "derived / input metric"
+    },
+    {
+      "kind": "references",
+      "from": "fleet-packs.content-production.snapshot_24h_coverage",
+      "to": "fleet-packs.content-production.distributions_done",
+      "note": "derived / input metric"
+    }
+  ]
+}
