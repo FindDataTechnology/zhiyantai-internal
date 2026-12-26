@@ -197,7 +197,7 @@ def test_origin_app_anonymous_unreachable(seeded_db, monkeypatch):
     """The origin workbench neither mounts the overview nor registers the
     exemption: the path is unregistered there (404 for ANY caller — anonymous
     or keyed). Fail-closed by absence: no anonymous face exists on the origin."""
-    monkeypatch.setattr("src.web.app.logto.verify_reachable", lambda: None)
+    monkeypatch.setattr("src.web.auth.logto.verify_reachable", lambda: None)
     from src.web.app import create_app
 
     app = create_app()
