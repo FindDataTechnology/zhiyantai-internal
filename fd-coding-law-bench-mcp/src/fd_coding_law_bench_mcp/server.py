@@ -14,7 +14,7 @@ from fastmcp import FastMCP
 
 from . import wellknown
 
-mcp: FastMCP = FastMCP("law-bench")
+mcp: FastMCP = FastMCP("zhiyantai")
 
 # 线自描述端点（change converge-line-identity-and-keys 1.4）：公开、免鉴权。
 # 路由挂在这里；匿名可达还需要下方 ``EXEMPT_PATHS`` 里的豁免，两处缺一不可。

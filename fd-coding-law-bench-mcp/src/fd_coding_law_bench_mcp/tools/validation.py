@@ -19,7 +19,7 @@ async def validation_list(contract_type: str) -> list[dict]:
     """List stored validation constraints for a contract type.
 
     Parameters:
-        contract_type: law-bench contract class key (e.g. ``"sale"``).
+        contract_type: zhiyantai contract class key (e.g. ``"sale"``).
 
     Returns constraint dicts (``constraint_id, kind, field, message,
     severity, law_ref``) from the ``type_validations`` table, already
@@ -50,7 +50,7 @@ async def validation_check(
     """Evaluate a drafted contract against legal hard-limit constraints.
 
     Parameters:
-        contract_type: law-bench contract class key (e.g. ``"sale"``).
+        contract_type: zhiyantai contract class key (e.g. ``"sale"``).
         draft: assembled contract markdown string (may be ``None``).
         slots: dict ``{slot_name: value}`` from the assembled contract.
 
