@@ -89,7 +89,14 @@ class User:
 # three-state token auth and never consumes ``get_current_user``.
 # Exempt routes do not declare a ``user`` parameter, so the anonymous sentinel
 # is never consumed.
-_EXEMPT_PATHS: frozenset[str] = frozenset({"/healthz"})
+# ``/api/solution/legal/ops`` is the scrubbed, read-only FACET solution-ops
+# upstream (serious-text domain); FACET's server fetches it without a user
+# credential, so the route itself returns only aggregate counts/statuses and
+# strips internal URLs/secrets (see src.solution.legal.collect_legal_ops).
+_EXEMPT_PATHS: frozenset[str] = frozenset({
+    "/healthz",
+    "/api/solution/legal/ops",
+})
 _EXEMPT_PREFIXES: tuple[str, ...] = (
     "/auth/",
     "/admin/invite/",

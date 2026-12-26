@@ -310,6 +310,11 @@ def test_solution_routes_registered_and_auth_gated():
     # 匿名请求返回 401（而非 404）即证明路由已挂载且受统一鉴权保护。
     assert client.get("/solution").status_code == 401
     assert client.get("/api/solution/legal/metrics").status_code == 401
+    # 匿名 FACET ops 上游必须绕过统一鉴权（只返回脱敏聚合读数）。
+    from src.web.auth import deps as auth_deps
+
+    assert auth_deps._is_exempt("/api/solution/legal/ops")
+    assert not auth_deps._is_exempt("/api/solution/legal/metrics")
 
 
 def test_solution_probes_use_zhiyantai_internal_services():
