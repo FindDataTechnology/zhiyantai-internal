@@ -15,6 +15,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from src.solution import bench_ontology as bench_ontology_solution
 from src.solution import legal as legal_solution
 from src.web.auth.deps import require_scope
 from src.web.deps import DbConn, get_db
@@ -52,3 +53,26 @@ def api_legal_solution_ops(db: DbConn = Depends(get_db)):
     """FACET ``serious-text`` 领域 solution-ops 上游（匿名、脱敏、只读）。"""
     metrics = legal_solution.collect_legal_metrics(db)
     return JSONResponse(legal_solution.collect_legal_ops(metrics))
+
+
+def _ops_or_unavailable(fn, db: DbConn) -> JSONResponse:
+    """Run a db-backed anonymous ops projection; never leak exception strings."""
+    try:
+        return JSONResponse(fn(db))
+    except Exception as exc:  # noqa: BLE001 - anonymous boundary: class name only
+        return JSONResponse(
+            status_code=503,
+            content={"error": "solution-ops unavailable", "reason": type(exc).__name__},
+        )
+
+
+@router.get("/api/solution/bench/ops", include_in_schema=False)
+def api_bench_solution_ops(db: DbConn = Depends(get_db)):
+    """FACET ``bench`` 领域 solution-ops 上游（匿名、脱敏、只读）。"""
+    return _ops_or_unavailable(bench_ontology_solution.collect_bench_ops, db)
+
+
+@router.get("/api/solution/data-ontology/ops", include_in_schema=False)
+def api_data_ontology_solution_ops(db: DbConn = Depends(get_db)):
+    """FACET ``data-ontology`` 领域 solution-ops 上游（匿名、脱敏、只读）。"""
+    return _ops_or_unavailable(bench_ontology_solution.collect_data_ontology_ops, db)

@@ -96,6 +96,8 @@ class User:
 _EXEMPT_PATHS: frozenset[str] = frozenset({
     "/healthz",
     "/api/solution/legal/ops",
+    "/api/solution/bench/ops",
+    "/api/solution/data-ontology/ops",
 })
 _EXEMPT_PREFIXES: tuple[str, ...] = (
     "/auth/",
