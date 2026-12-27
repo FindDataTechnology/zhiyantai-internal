@@ -1,0 +1,225 @@
+schema: bench-observation-catalog-map/v1
+version: 1
+updated: 2026-12-28
+owner: zhiyantai-internal
+contract_doc: docs/bench-observation-contract.md
+status_legend:
+  migrate_existing: 已有口径与数据，P1/P2 转为 canonical definition + collector + append-only snapshot
+  needs_definition: 有数据/字段但无权威定义，需补总体/分子分母/排除项/空值策略/owner 并走域资产发布
+  planned: 目录已声明但无稳定数据/口径，保留声明，不伪造快照
+  remote_unverified: 依赖远程 ops 端点，需先确认可观测性与脱敏边界
+  deprecate: 旧表/旧口径，迁移后停写并归档
+canonical_id_rules:
+  - facet-metric-ontology/v1 的 ID（host.* / facet.* / tide.* / retro.* / commitment.* / blueprint.* / capability.*）原样保留为 canonical ID
+  - tide-eval/v2 字段与已有 tide.* / retro.* 语义一致且公式对齐的复用原 ID，其余用 tide.eval.<field>，旧字段名登记 aliases
+  - collab-metric-catalog/v1 保留原 metric id 为 canonical ID，领域命名空间为 collab（读面显示 collab.<id>）
+  - solution-ops/v1 使用 solution.<domain>.<metric_or_check>
+  - deprecated 旧表不再产生新快照，历史只读保留至迁移期结束
+catalogs:
+  - id: facet-metric-ontology/v1
+    source: paas-tide:lib/facet-metric-ontology.js
+    current_state: 62 条指标，按 7 个前缀/实体声明，有 L0-resource..L4-outcome 层；仅声明面，未统一接入快照/健康/结论
+    target_status: migrate_existing
+    domain_id: platform
+    metric_count: 62
+    metric_ids:
+      host: [host.disk_free_pct, host.disk_used_pct, host.mem_free_pct, host.load1, host.load5, host.load15, host.rss_bytes, host.uptime_sec]
+      facet: [facet.broker_up, facet.broker_health_latency_ms, facet.broker_requests_1m, facet.broker_qps_1m, facet.broker_error_rate_5m, facet.broker_latency_p50_ms, facet.broker_latency_p95_ms, facet.broker_rss_bytes, facet.broker_uptime_sec, facet.broker_err_log_bytes, facet.broker_err_log_lines, facet.broker_err_log_error_lines]
+      tide: [tide.done_cards, tide.sessions, tide.sessions_per_done_card, tide.median_claim_to_settle_min, tide.stale_reap, tide.timeout_events, tide.forced_redo, tide.refusals, tide.refusals_max_live, tide.queued_cards, tide.ready_cards, tide.blocked_cards, tide.live_sessions]
+      retro: [retro.settled_total, retro.settled_ok, retro.settle_ok_rate, retro.rework_cards, retro.rework_rate, retro.first_pass_cards, retro.first_pass_rate, retro.gate_total, retro.gate_pass, retro.gate_pass_code, retro.closings_total, retro.timeout_events]
+      commitment: [commitment.declared_coverage, commitment.chain_completeness, commitment.evidence_reproducibility, commitment.decision_coverage, commitment.hard_gate_blocks]
+      blueprint: [blueprint.stories_total, blueprint.stories_verified, blueprint.stories_verified_rate, blueprint.stories_blocked, blueprint.stories_ready, blueprint.stories_draft]
+      capability: [capability.snapshots, capability.executions, capability.acceptance_pass_rate, capability.cost_misaligned, capability.permission_excluded, capability.proposals_draft]
+    gaps:
+      - 多数条目缺 owner/population/exclusions/null_policy/decision_use 字段
+      - host.* / facet.* 来自平台运维采集，与业务指标刷新节奏不同；需拆 collector 与 freshness
+      - 需建立 derived_from / 别名关系，避免同义字段在多目录重复口径
+  - id: tide-eval/v2
+    source: paas-tide:lib/tide-eval-v2.js
+    storage:
+      table: public.tide_eval_v2_snapshots
+      rows_observed: 13
+      observed_range: 2026-12-16..2026-12-28
+      write_pattern: INSERT ... ON CONFLICT(bucket) DO UPDATE
+      overwrite_history: true
+    current_state: 日表 42 字段（含 bucket，其中 41 个数据字段）+ payload.batch_metrics 23 字段；已有 gate_pass_code 排除 gate_infra_red、attributed 口径与 stale_reap 排除
+    target_status: migrate_existing
+    domain_id: tide
+    daily_fields: [bucket, done_cards, done_merges, done_cards_aligned, queue_wait_p50, exec_p50, gate_wait_p50, cycle_p50, cycle_cards, gate_total, gate_pass, gate_infra_red, gate_code_fail, gate_pass_raw, gate_pass_code, gate_infra_red_share, sessions, session_p50_min, stale_reap, stale_reap_pct, stale_reap_minutes, stale_reap_minutes_pct, harness_minutes, harness_min_per_done, sessions_per_done, claims, noop_claims, noop_minutes, invalid_claims, noop_pct, refusals, ci_pending_cards, forced_closed_cards, attributed_cards, attributed_session_minutes, attributed_stale_reap_minutes, slot_hours_per_card_attributed, slot_hours_per_card_attributed_effective, attributed_stale_reap_pct, slot_util_pct, slot_hours_per_card, effective_slot_hours_per_card]
+    batch_fields: [window_days, intra_change_concurrency, intra_change_parallel_share, intra_change_active_changes, landing_wait_share_p50, landing_wait_weighted_share, landing_wait_p50_min, landing_wait_p90_min, landing_wait_n, merge_backlog_cards, merge_backlog_hours, ci_collateral_wait_hours, ci_wait_ongoing_hours, ci_wait_cards, ci_skip_events, ci_skip_cards, rework_settled_ratio, rework_claim_share, rework_slot_share, forced_closed_events, forced_closed_cards, stale_reap_slot_hours, stale_reap_slot_share]
+    mapping_notes:
+      - done_cards -> tide.done_cards；sessions -> tide.sessions；sessions_per_done -> tide.sessions_per_done_card（需对齐分母口径）
+      - gate_pass_code -> retro.gate_pass_code（exclusions 必须含 infra_red 与 forced_closed 规则）
+      - stale_reap / timeout_events / forced_redo / refusals -> 对应 tide.* / retro.* 既有 ID
+      - 其余 v2 字段先以 tide.eval.<field> 建 draft，补总体/分子分母/排除项/窗口维度后发布
+      - batch_metrics 为 7d 滚动窗口派生指标，必须作为独立定义并登记 window_days，不与日桶混用
+    gaps:
+      - 表 PK 仅 bucket 且 upsert 覆盖，缺 revision/append-only；需改为 obs_metric_snapshots(revision)
+      - 公式在 JS 代码中，未作为域资产定义；不同消费者无法看到排除项与基线版本
+      - 部分字段只有派生值没有中间分子/分母/样本量，快照需补齐
+  - id: tide-retro
+    source: paas-tide 回看/结算口径及 public.tide_retro_snapshots
+    storage:
+      table: public.tide_retro_snapshots
+      rows_observed: 7
+      observed_range: 2026-12-22..2026-12-28
+    current_state: retro 指标与 gate 口径已有代码修正（review_pass_rate + gate_pass_code），但快照缺统一定义引用与 catalog digest
+    target_status: migrate_existing
+    domain_id: tide
+    metric_ids: [retro.settled_total, retro.settled_ok, retro.settle_ok_rate, retro.rework_cards, retro.rework_rate, retro.first_pass_cards, retro.first_pass_rate, retro.gate_total, retro.gate_pass, retro.gate_pass_code, retro.closings_total, retro.timeout_events]
+    gaps:
+      - 需与 tide-eval/v2 同名字段定义唯一化，禁止各自维护公式
+      - 需补快照 revision、quality gaps 与 source_reconciliation
+  - id: tide-metric-snapshots/v1-legacy
+    source: paas-tide:public.tide_metric_snapshots
+    storage:
+      table: public.tide_metric_snapshots
+      rows_observed: 13
+      write_pattern: 旧 tide-eval/v1 口径
+      last_updated_note: 2026-12-27 22:05 后停更
+    target_status: deprecate
+    gaps:
+      - 与 tide-eval/v2 双快照并存会增加口径冲突；迁移后停写，保留只读归档
+  - id: collab-metric-catalog/v1
+    source: paas-tide:docs/long-term-collaboration-metrics.yaml
+    storage:
+      table: public.facet.collab_metric_snapshots
+      rows_observed: 2170
+      latest_computed_at_observed: 2026-12-27T03:39:00+08:00
+      write_pattern: 由请求/CLI 写入；未发现 launchd 定时采集
+    current_state: catalog yaml version 7（updated 2026-12-26），35 个 metric ids；快照混存 catalog v4–v7；状态分布 available=8 / partial=18 / planned=9；文档头曾写 catalog version 3 与 yaml v7 不一致
+    target_status: needs_definition
+    domain_id: collab
+    metric_schema_version: 1
+    north_star: north_star_continuation_success_rate
+    required_dimensions: [metricSchemaVersion, generation, blueprintVersion, gitSha, profileId, profileVersion, tenantId, harness, role, windowStart, windowEnd]
+    optional_dimensions: [lane, pack]
+    cohort_rule: cohort_key 由全部必填维度哈希
+    cadence_defaults: {snapshot_cadence: daily, snapshot_window: 24h, health_window: 14d, comparison_observation_window: 14d, min_samples_for_regression: 30}
+    metrics:
+      - {id: north_star_continuation_success_rate, family: continuity, status: partial, kind: rate}
+      - {id: narrative_projection_lag_p95_seconds, family: continuity, status: partial, kind: percentile}
+      - {id: stale_narrative_ratio, family: continuity, status: planned, kind: rate}
+      - {id: auto_projection_coverage_rate, family: continuity, status: planned, kind: rate}
+      - {id: context_pack_load_rate, family: continuity, status: partial, kind: rate}
+      - {id: context_budget_compliance_rate, family: continuity, status: available, kind: rate}
+      - {id: memory_writeback_coverage_rate, family: memory_knowledge, status: partial, kind: rate}
+      - {id: memory_reuse_rate, family: memory_knowledge, status: partial, kind: rate}
+      - {id: knowledge_citation_valid_rate, family: memory_knowledge, status: partial, kind: rate}
+      - {id: memory_writeback_failure_rate, family: memory_knowledge, status: partial, kind: rate}
+      - {id: attention_queue_pending_count, family: decisions, status: available, kind: gauge}
+      - {id: pending_decision_age_p95_hours, family: decisions, status: available, kind: percentile}
+      - {id: decision_latency_p95_hours, family: decisions, status: available, kind: percentile}
+      - {id: overdue_decision_rate, family: decisions, status: available, kind: rate}
+      - {id: decision_closeout_rate, family: decisions, status: planned, kind: rate}
+      - {id: standards_catalog_coverage_rate, family: standards, status: planned, kind: rate}
+      - {id: standard_reference_resolution_rate, family: standards, status: available, kind: rate}
+      - {id: standard_drift_count, family: standards, status: available, kind: count}
+      - {id: standard_revision_lead_time_p95_hours, family: standards, status: planned, kind: percentile}
+      - {id: goal_round_verified_rate, family: self_iteration, status: partial, kind: rate}
+      - {id: change_verified_rate, family: self_iteration, status: partial, kind: rate}
+      - {id: iteration_rework_rate, family: self_iteration, status: partial, kind: rate}
+      - {id: time_to_verified_p95_hours, family: self_iteration, status: partial, kind: percentile}
+      - {id: human_intervention_rate, family: self_iteration, status: partial, kind: rate}
+      - {id: cost_per_verified_change_tokens, family: self_iteration, status: partial, kind: rate}
+      - {id: iteration_regression_rate, family: self_iteration, status: planned, kind: rate}
+      - {id: unread_age_p95_hours, family: experience, status: partial, kind: percentile}
+      - {id: notification_ack_rate, family: experience, status: partial, kind: rate}
+      - {id: notification_ack_latency_p50_minutes, family: experience, status: partial, kind: percentile}
+      - {id: noise_ratio, family: experience, status: partial, kind: rate}
+      - {id: profile_adoption_rate, family: experience, status: partial, kind: rate}
+      - {id: cross_tenant_leak_incidents, family: guardrail, status: available, kind: count}
+      - {id: unapproved_standard_effective_count, family: guardrail, status: planned, kind: count}
+      - {id: metric_snapshot_completeness, family: guardrail, status: planned, kind: rate}
+      - {id: projection_error_budget_minutes, family: guardrail, status: planned, kind: gauge}
+    gaps:
+      - 快照混存多个 catalog version，查询未强制按 catalog/definition version 过滤
+      - 18 partial / 9 planned 缺完整定义；no launchd，最新快照 12-27 后断流
+      - 需补 tenant/cohort 维度校验与质量缺口（min_samples_for_regression=30 必须在判定中生效）
+  - id: solution-ops/v1
+    source: paas-tide:server/routes/domain-ops.js
+    current_state: 5 个域请求时现算 checks/signals/metrics，无定义版本/历史快照/append-only；状态 pass|warn|fail|blocked
+    target_status: needs_definition
+    domain_id: solution-ops
+    domains:
+      - id: yizuo-platform
+        source: platform DB（zhiyu 工作区表 + 平台只读）
+        metrics_examples: [meetings_open, identity_links]
+        status: needs_definition
+      - id: serious-social
+        source: 智语 workspaces（rooms / messages / meetings）
+        metrics_examples: [message_freshness, meeting_freshness, topic_subscriptions]
+        status: needs_definition
+      - id: marketing
+        source: marketing_events（跨 cell_* schema UNION；缺 order_ref 的 cell 取 NULL）
+        metrics_examples: [marketing_events_total, marketing_events_7d, marketing_page_views, marketing_cta_clicks, marketing_bookings]
+        status: needs_definition
+        gaps: [跨 schema UNION 口径不稳定，缺 order_ref 的 cell 归因不可比]
+      - id: wanxing
+        source: remote https://wanxing.finddatatech.cloud/api/wanxing/v1/ops/overview（schema wanxing.ops-overview/v1）
+        metrics_examples: [wanxing_workloads_live, wanxing_workloads_online, wanxing_calls_total, wanxing_turns_24h, wanxing_errors_24h, wanxing_alerts]
+        status: remote_unverified
+        gaps: [远程端点不可达时无最后成功快照，需缓存+as_of]
+      - id: investment-research
+        source: remote fd-daas-mcp ops endpoint（schema solution-ops/v1）
+        status: remote_unverified
+        gaps: [需确认远程 ops 字段全量 schema 与脱敏边界]
+    gaps:
+      - 请求时现算导致无历史、无法回放/对比；需转 collector + append-only snapshot
+      - 各域 checks/metrics 命名未统一为 canonical `solution.<domain>.*`
+      - 需定义 status（pass/warn/fail/blocked）与 eval-verdict-ledger 的映射，不另造判定语义
+source_inventory:
+  observed_at: 2026-12-28
+  database: local PostgreSQL 127.0.0.1:5432（只读盘点）
+  tables:
+    - {name: tide.task_events, rows: 122156, tier: A, collector_status: needs_collector, notes: 高量事件，需按 schema 归一并保留幂等键}
+    - {name: tide.tide_session_closings, rows: 2120, tier: A, collector_status: needs_collector}
+    - {name: tide.tide_eval_v2_snapshots, rows: 13, tier: A, collector_status: migrate_output, notes: 当前 bucket 覆盖写}
+    - {name: tide.tide_retro_snapshots, rows: 7, tier: A, collector_status: migrate_output}
+    - {name: tide.tide_metric_snapshots, rows: 13, tier: A, collector_status: deprecate, notes: 12-27 22:05 后停更}
+    - {name: facet.collab_metric_snapshots, rows: 2170, tier: A, collector_status: needs_collector, notes: 无 launchd；请求/CLI 写入；混存 v4–v7}
+    - {name: facet.work_narrative_events, rows: 1300, tier: A, collector_status: needs_collector}
+    - {name: facet.work_artifacts, rows: 1, tier: A, collector_status: needs_collector}
+    - {name: facet.work_artifact_events, rows: 6, tier: A, collector_status: needs_collector}
+    - {name: facet.work_artifact_reviews, rows: 2, tier: A, collector_status: needs_collector}
+    - {name: facet.harness_runtime_turns, rows: 122, tier: B, collector_status: sampled_only}
+    - {name: facet.harness_memory_usage_events, rows: 116, tier: A, collector_status: needs_collector}
+    - {name: facet.harness_memory_reviews, rows: 183, tier: A, collector_status: needs_collector}
+    - {name: facet.harness_capability_reuse_events, rows: 77, tier: A, collector_status: needs_collector}
+    - {name: packs.billing_snapshots, rows: 24, tier: A, collector_status: needs_collector}
+    - {name: packs.supply_write_audit, rows: 1940, tier: A, collector_status: needs_collector}
+    - {name: facet_work.fleet.work_tasks, rows: 35, tier: A, collector_status: needs_collector}
+    - {name: facet_work.work_records, rows: 517, tier: A, collector_status: needs_collector}
+    - {name: facet_work.work_nodes, rows: 5, tier: A, collector_status: needs_collector}
+  empty_tables:
+    - task_flows.task_costs
+    - collab_token_ledger
+    - pack_usage_events
+    - subagent_usage_events
+    - main.marketing_events
+    - comm_metric_counters
+    - knowledge_search_events
+    - outbound_ledger
+    - notifications
+    - fleets.member_turn_events
+    - trace.trace_events（facet=0 / tide=6）
+  empty_table_implication: 成本、通知、搜索、跨租户等指标目前无稳定事实来源；P2 接入前必须补采集器或明确降级为 unavailable，不得以 0 值计入健康度
+first_domain_targets:
+  - domain: tide
+    priority: P1
+    scope: tide.done_cards / gate_pass_code / sessions_per_done_card / slot_hours_per_card_attributed / stale_reap / forced_redo / retry 口径与 30 天回填双跑对拍
+    canonical_sources: [public.task_events, public.tide_session_closings, public.tide_eval_v2_snapshots, public.tide_retro_snapshots]
+  - domain: platform
+    priority: P1/P2
+    scope: host.* / facet.* 运维指标与 broker 健康；独立 collector，与业务快照共用契约
+  - domain: collab
+    priority: P2
+    scope: 35 个 collab 指标；先修 catalog v4–v7 兼容、launchd/定时采集、tenant/cohort 维度与断流
+  - domain: solution-ops
+    priority: P2
+    scope: 5 域请求现算转快照；营销 schema UNION 与远程 ops 可用性缺口优先
+open_questions:
+  - 是否允许 P1 以 `tide-eval/v2` 现有公式为权威直接升为 canonical definition（需要 owner 复核公式与旧 `facet-metric-ontology` 条目是否完全一致）
+  - collab 的 `metric_schema_version` 是否作为 definition version 的硬约束进入快照（当前 catalog yaml 声明 metric_schema_version=1）
+  - solution-ops 的 pass|warn|fail|blocked 与 eval-verdict-ledger 的 pass|fail|inconclusive 映射：blocked 应归为 inconclusive 还是独立采集不可用状态，P2 前由域 owner 定
+  - 历史快照迁移窗口长度（建议至少 30 天，与 Tide 回填对齐）
