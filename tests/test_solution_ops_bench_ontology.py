@@ -40,7 +40,7 @@ def _bench_db():
         {
             "COUNT(*) FILTER (WHERE outcome = 'pass')": [[7, 0, 16, 5]],
             "SELECT outcome, created_at::text": [("pass", latest)],
-            "COUNT(*)::int, MAX(created_at)": [[23, latest, 1]],
+            "AS total, MAX(created_at)": [[23, latest, 1]],
             "FROM domains WHERE archived_at IS NULL": [[10]],
             "JOIN ontology_publications": [[10]],
         }
@@ -70,7 +70,7 @@ def test_bench_ops_reports_real_failure_when_no_recent_eval():
         {
             "COUNT(*) FILTER (WHERE outcome = 'pass')": [[7, 1, 15, 5]],
             "SELECT outcome, created_at::text": [("fail", old)],
-            "COUNT(*)::int, MAX(created_at)": [[23, old, 0]],
+            "AS total, MAX(created_at)": [[23, old, 0]],
             "FROM domains WHERE archived_at IS NULL": [[10]],
             "JOIN ontology_publications": [[10]],
         }
@@ -122,3 +122,65 @@ def test_solution_ops_routes_exempt_but_not_metrics():
     assert auth_deps._is_exempt("/api/solution/bench/ops")
     assert auth_deps._is_exempt("/api/solution/data-ontology/ops")
     assert not auth_deps._is_exempt("/api/solution/bench/metrics")
+
+
+class _DictCursor:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _DictDb:
+    """Mirror production psycopg row_factory=dict_row."""
+
+    def __init__(self, responses):
+        self._responses = responses
+
+    def execute(self, sql, params=None):
+        for key, rows in self._responses.items():
+            if key in sql:
+                return _DictCursor(rows)
+        raise AssertionError(f"unexpected query: {sql}")
+
+
+def test_bench_and_ontology_ops_accept_dict_rows():
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    bench = _DictDb(
+        {
+            "AS total, MAX(created_at)": [{"total": 23, "latest": now, "recent": 1}],
+            "COUNT(*) FILTER (WHERE outcome = 'pass')": [
+                {"passed": 7, "failed": 0, "unrecorded": 16, "covered_domains": 5}
+            ],
+            "SELECT outcome, created_at::text": [{"outcome": "pass", "created_at": now}],
+            "FROM domains WHERE archived_at IS NULL": [{"active_domains": 10}],
+            "JOIN ontology_publications": [{"published_domains": 10}],
+        }
+    )
+    out = bench_ontology.collect_bench_ops(bench)
+    assert out["evaluation"]["status"] == "pass"
+    assert out["monitoring"]["status"] == "pass"
+
+    ont = _DictDb(
+        {
+            "FROM domains WHERE archived_at IS NULL": [{"active_domains": 1}],
+            "DISTINCT ON (p.domain_id)": [
+                {
+                    "key": "legal",
+                    "version": 2,
+                    "published_at": now,
+                    "manifest": {"entities": [1, 2], "relationships": [1]},
+                }
+            ],
+            "FROM asset_publications": [{"asset_rows": 2, "asset_kinds": 2}],
+        }
+    )
+    out = bench_ontology.collect_data_ontology_ops(ont)
+    assert out["evaluation"]["status"] == "pass"
+    assert {m["id"]: m["value"] for m in out["metrics"]}["ontology_entities_total"] == 2

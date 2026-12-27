@@ -73,45 +73,62 @@ def _check(cid: str, label: str, ok: bool, detail: str, *, status: str | None = 
     }
 
 
+def _row_value(row: Any, key: str, index: int) -> Any:
+    """Read a column from either a dict_row (production psycopg) or a tuple (tests)."""
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        if key in row:
+            return row[key]
+        values = list(row.values())
+        return values[index] if index < len(values) else None
+    return row[index]
+
+
 def _fetch_bench_facts(db: Any) -> dict[str, Any]:
     cur = db.execute(
-        "SELECT COUNT(*)::int, MAX(created_at)::text, "
-        "COUNT(*) FILTER (WHERE created_at ~ '^[0-9]{4}-' AND created_at::timestamptz >= NOW() - (%s)::interval)::int "
+        "SELECT COUNT(*)::int AS total, MAX(created_at)::text AS latest, "
+        "COUNT(*) FILTER (WHERE created_at ~ '^[0-9]{4}-' AND created_at::timestamptz >= NOW() - (%s)::interval)::int AS recent "
         "FROM eval_runs",
         (f"{RECENT_DAYS} days",),
     )
-    total, latest_raw, recent = cur.fetchone()
-    total = int(total or 0)
-    recent = int(recent or 0)
+    row = cur.fetchone()
+    total = int(_row_value(row, "total", 0) or 0)
+    latest_raw = _row_value(row, "latest", 1)
+    recent = int(_row_value(row, "recent", 2) or 0)
     latest = _as_dt(latest_raw)
 
     cur = db.execute(
-        "SELECT COUNT(*) FILTER (WHERE outcome = 'pass')::int, "
-        "COUNT(*) FILTER (WHERE outcome = 'fail')::int, "
-        "COUNT(*) FILTER (WHERE outcome IS NULL)::int, "
-        "COUNT(DISTINCT rubric_domain_id)::int "
+        "SELECT COUNT(*) FILTER (WHERE outcome = 'pass')::int AS passed, "
+        "COUNT(*) FILTER (WHERE outcome = 'fail')::int AS failed, "
+        "COUNT(*) FILTER (WHERE outcome IS NULL)::int AS unrecorded, "
+        "COUNT(DISTINCT rubric_domain_id)::int AS covered_domains "
         "FROM eval_runs"
     )
-    passed, failed, unrecorded, covered_domains = [int(x or 0) for x in cur.fetchone()]
+    row = cur.fetchone()
+    passed = int(_row_value(row, "passed", 0) or 0)
+    failed = int(_row_value(row, "failed", 1) or 0)
+    unrecorded = int(_row_value(row, "unrecorded", 2) or 0)
+    covered_domains = int(_row_value(row, "covered_domains", 3) or 0)
 
     cur = db.execute(
         "SELECT outcome, created_at::text FROM eval_runs ORDER BY created_at::timestamptz DESC NULLS LAST LIMIT 1"
     )
     latest_row = cur.fetchone()
-    latest_outcome = latest_row[0] if latest_row else None
-    latest_outcome_at = _as_dt(latest_row[1]) if latest_row else None
+    latest_outcome = _row_value(latest_row, "outcome", 0) if latest_row else None
+    latest_outcome_at = _as_dt(_row_value(latest_row, "created_at", 1)) if latest_row else None
 
     cur = db.execute(
-        "SELECT COUNT(*)::int FROM domains WHERE archived_at IS NULL"
+        "SELECT COUNT(*)::int AS active_domains FROM domains WHERE archived_at IS NULL"
     )
-    active_domains = int((cur.fetchone() or [0])[0] or 0)
+    active_domains = int(_row_value(cur.fetchone(), "active_domains", 0) or 0)
 
     cur = db.execute(
-        "SELECT COUNT(DISTINCT d.id)::int FROM domains d "
+        "SELECT COUNT(DISTINCT d.id)::int AS published_domains FROM domains d "
         "JOIN ontology_publications p ON p.domain_id = d.id "
         "WHERE d.archived_at IS NULL"
     )
-    published_domains = int((cur.fetchone() or [0])[0] or 0)
+    published_domains = int(_row_value(cur.fetchone(), "published_domains", 0) or 0)
 
     return {
         "total": total,
@@ -130,12 +147,13 @@ def _fetch_bench_facts(db: Any) -> dict[str, Any]:
 
 def _fetch_ontology_facts(db: Any) -> dict[str, Any]:
     cur = db.execute(
-        "SELECT COUNT(*)::int FROM domains WHERE archived_at IS NULL"
+        "SELECT COUNT(*)::int AS active_domains FROM domains WHERE archived_at IS NULL"
     )
-    active_domains = int((cur.fetchone() or [0])[0] or 0)
+    active_domains = int(_row_value(cur.fetchone(), "active_domains", 0) or 0)
 
     cur = db.execute(
-        "SELECT DISTINCT ON (p.domain_id) d.key, p.version, p.published_at, p.manifest "
+        "SELECT DISTINCT ON (p.domain_id) d.key AS key, p.version AS version, "
+        "p.published_at AS published_at, p.manifest AS manifest "
         "FROM ontology_publications p JOIN domains d ON d.id = p.domain_id "
         "WHERE d.archived_at IS NULL "
         "ORDER BY p.domain_id, p.version DESC"
@@ -148,7 +166,10 @@ def _fetch_ontology_facts(db: Any) -> dict[str, Any]:
     relations = 0
     domains_with_publication = 0
     for row in rows:
-        key, _version, published_at, manifest = (list(row) + [None, None, None, None])[:4]
+        key = _row_value(row, "key", 0)
+        _version = _row_value(row, "version", 1)
+        published_at = _row_value(row, "published_at", 2)
+        manifest = _row_value(row, "manifest", 3)
         dt = _as_dt(published_at)
         if dt is None:
             continue
@@ -162,9 +183,11 @@ def _fetch_ontology_facts(db: Any) -> dict[str, Any]:
         relations += len(decoded.get("relationships") or decoded.get("relations") or [])
 
     cur = db.execute(
-        "SELECT COUNT(*)::int, COUNT(DISTINCT asset_kind)::int FROM asset_publications"
+        "SELECT COUNT(*)::int AS asset_rows, COUNT(DISTINCT asset_kind)::int AS asset_kinds FROM asset_publications"
     )
-    asset_rows, asset_kinds = [int(x or 0) for x in cur.fetchone()]
+    arow = cur.fetchone()
+    asset_rows = int(_row_value(arow, "asset_rows", 0) or 0)
+    asset_kinds = int(_row_value(arow, "asset_kinds", 1) or 0)
 
     return {
         "active_domains": active_domains,
