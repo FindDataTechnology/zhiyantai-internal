@@ -40,7 +40,7 @@ PYTHONPATH=. /Users/chengsishi/finddata/law-bench-internal/.venv/bin/python scri
 
 ## 3. 双跑对拍（bench_obs API vs Tide legacy snapshots）
 
-本地启动 kernel API：
+本地启动 kernel API（常驻方式见第 7 节）：
 
 ```bash
 cd /Users/chengsishi/finddata/zhiyantai-internal-obs-p0-wt
@@ -67,10 +67,10 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 覆盖字段：`done_cards / sessions / sessions_per_done / gate_total / gate_pass / gate_pass_code / stale_reap / slot_hours_per_card_attributed / slot_hours_per_card_attributed_effective`
 - 报告落盘：`paas-tide:docs/bench-observation-dual-run-2026-12-18_2026-12-27.json`
 
-### 3.2 完整重叠：96/108，12 处差异均为 legacy 陈旧快照
+### 3.2 完整重叠：先 96/108（12 处 legacy 陈旧快照），修复后 108/108
 
 - 范围：`2026-12-16..2026-12-27`，12 bucket × 9 = 108 点
-- 结果：`matched=96, mismatched=12, missing=0`
+- 初次对拍：`matched=96, mismatched=12, missing=0`
 - 差异只落在 `2026-12-16`、`2026-12-17` 两天（各 6 点），其余 10 天 90 点全对。
 - 原因证据：
   - legacy 快照 `taken_at`：2026-12-16 为 `2026-12-23T15:51:12Z`，2026-12-17 更早；之后源表补齐了 `at` 回填到这两天的 done/gate 事件；
@@ -79,7 +79,16 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
     - 2026-12-16：done=177、gate_total=238、attributed_cards=127、attributed_minutes=18880.4、stale_minutes=0.0；bench_obs = done 177、gate 238、attributed 127 / 18880.4 / 0.0（slot_hours=2.48、effective=2.48）
     - 2026-12-17：done=53、gate_total=82、attributed_cards=43、attributed_minutes=4117.6、stale_minutes=34.6；bench_obs = done 53、gate 82、attributed 43 / 4117.6 / 34.6（slot_hours=1.6、effective=1.58）
   - 因此 12 处差异是「legacy 历史快照陈旧 / 缺少新字段」，不是 bench_obs 计算偏差。
-- 报告落盘：`paas-tide:docs/bench-observation-dual-run-2026-12-16_2026-12-27.json`
+- 历史报告（修复前证据）保留：`paas-tide:docs/bench-observation-dual-run-2026-12-16_2026-12-27.json`
+
+### 3.3 历史 legacy 快照修复与复核：108/108
+
+- FACET 侧新增 `scripts/tide-eval-backfill.mjs`，复用 `lib/tide-eval-v2.js` 的同一套公式，从当前 Tide 源重算并 upsert 指定历史桶（PG + 本地 sqlite 镜像），不复制公式：
+  - 实跑 `node scripts/tide-eval-backfill.mjs --from 2026-12-16 --to 2026-12-17` → `written=2, mirrored=2`
+- 复核对拍（`2026-12-16..2026-12-27`）：
+  - `compared_points=108, matched_points=108, mismatched_points=0, missing_points=0, passed=true`
+  - 报告落盘：`paas-tide:docs/bench-observation-dual-run-2026-12-16_2026-12-27.reconciled.json`
+- 结论：历史陈旧快照已按当前源重算修复，完整重叠窗口 108/108 与 bench_obs 一致。
 
 ## 4. 统一读面与 MCP 实测
 
@@ -93,6 +102,12 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - `obs_snapshot(definition="tide.done_cards", from_date="2026-12-20", to_date="2026-12-20")` → `value=80.0`、`definition_version=1`、`quality.status=ok`，带 `window`/`source`
   - `obs_health(tenant="finddata")` → `status=ok`，1 collector
 - 结论：人类 API 与 Agent MCP 同源同值（共用 `src/bench/obs/query.py`）。
+- FACET 统一观测读面（独立预览，不动旧 `/api/tide/eval`）：
+  - `GET /api/tide/observation?days=7`（`facet/tide-overview-routes.js`）：复用 `bench-obs-client` 薄客户端与 `lib/bench-obs-read-switch.js`，聚合 definitions/snapshots 的 values/quality，天然日窗口昨天收口，上游异常返回 `{ok:false, available:false, gaps}`（fail-closed）。
+  - 客户端配置 env 优先，本地回退 `~/.facet/bench-obs.json`（`loadLocalBenchObsConfig` / `createBenchObsClientFromEnv`），当前指向 `http://127.0.0.1:8110`。
+  - `facet/web/public/observability.html` 新增「统一观测 · bench_obs」面板：9 个指标卡 + 按日表，`no_denominator` 显示 `—`，gap 显式展示，60s 自动刷新。
+  - 真实本机联调（FACET 工作树 + 真实 `127.0.0.1:8110`）：`200 / available=true / 7 days / 9 definitions / digest ff7829aca362… / latest 2026-12-27`，9 项值：`done_cards=3, sessions=50, sessions_per_done_card=16.7, gate_total=5, gate_pass=3, gate_pass_code=100, stale_reap=4, attributed=6.09, effective=4.53`。
+  - 自动化：`facet/tide-observation-route.test.mjs` 5 用例 + `observability-html.test.mjs` 20 用例 + `bench-obs-client.test.mjs` 5 用例通过；`openspec validate facet-bench-observation-readface --strict` 通过。
 
 ## 5. 自动化测试
 
@@ -106,7 +121,22 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 ## 6. 边界与后续
 
-- 本机已可运行完整 P1 链路（bootstrap → publish → collect → query/API/MCP → FACET client/dual-run）。
+- 本机已可运行完整 P1 链路（bootstrap → publish → collect → query/API/MCP → FACET client/dual-run/readface）。
 - 未部署集群/注册表；`bench_obs` 仅在本地 5432；`tool-surface.json` 的 observation 内部工具尚未在现网注册表重采。
-- FACET 读面开关默认 `legacy`（`BENCH_OBS_READ_GROUPS` 未设置）；按 FACET P0 spec，12 处 legacy 陈旧差异已具名落盘并阻断全量切换，未停写 legacy 快照。待团队确认「以当前 Tide 源重算为准 / 重新生成 legacy 快照」的策略后再切默认读面并停写 legacy。
+- 历史 legacy 陈旧快照已由 `scripts/tide-eval-backfill.mjs` 重算修复，完整重叠窗口现为 108/108（见 3.3）；但 FACET 读面开关默认仍是 `legacy`（`BENCH_OBS_READ_GROUPS` 未设置），旧 `/api/tide/eval` 仍走 legacy 19 字段读面，legacy snapshots 也仍在写：旧 eval 19 字段尚未全量迁入 bench_obs，直接切默认会破坏现有看板。待把旧 eval 全字段纳入 catalog 并验收后再切默认与停写。
 - 未包含：`eval-verdict-ledger` 桥接落库、域工作区 authoring UI 深度绑定、P2 collab 35 指标 / solution-ops 5 域 / 平台运维指标、P3 多租户 RLS / 保留删除 / 旧采集停用。
+
+## 7. 本机常驻服务（launchd）
+
+- 启动脚本（本仓）：
+  - `scripts/bench_obs_local_api.sh`：source `~/.facet/bench-obs.env`，默认 `AUTH_MODE=facet`，用 venv python 启动 `uvicorn src.web.kernel_app:app --host 127.0.0.1 --port 8110`。
+  - `scripts/bench_obs_local_collect.sh`：source 同一 env，执行 `scripts/bench_obs.py collect --tide-dsn "$TIDE_DSN" --days 30`（幂等增量，供每小时触发）。
+- 本机 env：`~/.facet/bench-obs.env`（0600），键：`FACET_GATEWAY_SECRET`、`BENCH_OBS_DATABASE_URL=postgresql://bench_obs@127.0.0.1:5432/bench_obs`、`BENCH_OBS_PYTHON=<venv python>`、`BENCH_OBS_API_PORT=8110`、`TIDE_DSN=postgresql://chengsishi@127.0.0.1:5432/tide`、`AUTH_MODE=facet`。仓库不保存任何 secret。
+- LaunchAgents（`~/Library/LaunchAgents/`）：
+  - `cloud.finddata.bench-obs-api.plist`：`/bin/bash <repo>/scripts/bench_obs_local_api.sh`，RunAtLoad + KeepAlive，日志 `~/.facet/logs/bench-obs-api{,.err}.log`。
+  - `cloud.finddata.bench-obs-collect.plist`：`/bin/bash <repo>/scripts/bench_obs_local_collect.sh`，RunAtLoad + StartInterval 3600，日志 `~/.facet/logs/bench-obs-collect{,.err}.log`。
+- 已实测（2026-12-28）：两个 job bootstrap 成功；API `127.0.0.1:8110` 由 launchd 进程监听，带 gateway headers 的 `GET /api/v1/obs/health` 返回 200 `status=ok`，`definitions` 9 项 / digest `ff7829aca362…`；collector 启动即跑通，输出 `facts_total_after=55954 / snapshots inserted=0 unchanged=270`，launchctl 退出码 0。
+- 注意事项：
+  - 本地 kernel 必须启用 FACET 信任鉴权：`AUTH_MODE=facet` + `FACET_GATEWAY_SECRET`，否则 `check_auth_config()` 会拒绝启动；`scripts/bench_obs_local_api.sh` 已默认补 `AUTH_MODE=facet`。
+  - launchd 不应使用 `/bin/bash -lc`（本机登录 shell 的 PATH 解析会报 `env: bash: No such file or directory`，exit 127）；直接用 `/bin/bash <script>`。
+  - 当前 plist 指向 `zhiyantai-internal-obs-p0-wt` 工作树以保证脚本与 P1 代码一致；工作树移走后需同步改 plist 或先把脚本落到稳定 checkout。启动时若宿主机高负载（Tide 18 并发 + 前端构建），uvicorn import 可能等待数十秒，健康探测需重试。
