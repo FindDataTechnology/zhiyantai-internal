@@ -1,0 +1,132 @@
+"""Unified observation read API (`/api/v1/obs/*`).
+
+Kernel-owned read surface over the separate ``bench_obs`` database. No legal or
+Tide-specific business imports; catalog definitions are loaded as data from
+``obs_catalog_releases``. Authentication uses the normal kernel scope
+dependency (``content:read``); deployment behind FACET gateway supplies the
+gateway identity headers.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+import psycopg
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from src.bench.obs import query as obs_query
+from src.bench.obs import store
+from src.bench.obs.contracts import API_SCHEMA
+from src.web.auth.deps import require_scope
+
+router = APIRouter(
+    prefix="/api/v1/obs",
+    tags=["observation"],
+    dependencies=[Depends(require_scope("content:read"))],
+)
+
+
+def get_obs_db():
+    """Yield a bench_obs connection; override in tests."""
+    try:
+        conn = store.connect()
+    except psycopg.OperationalError as exc:  # pragma: no cover - deployment failure path
+        raise HTTPException(status_code=503, detail=f"bench_obs unavailable: {exc}") from exc
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+@router.get("/definitions")
+def get_definitions(
+    domain: Optional[str] = None,
+    release_id: Optional[str] = None,
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    return obs_query.list_definitions(db, domain=domain, release_id=release_id)
+
+
+@router.get("/catalog-release")
+def get_catalog_release(
+    release_id: Optional[str] = None,
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    result = obs_query.get_catalog_release(db, release_id=release_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="catalog release not found")
+    return result
+
+
+@router.get("/snapshots")
+def get_snapshots(
+    definition: Optional[str] = None,
+    from_date: Optional[str] = Query(None, alias="from"),
+    to_date: Optional[str] = Query(None, alias="to"),
+    tenant: str = "finddata",
+    as_of: Optional[str] = None,
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    snapshots = obs_query.list_snapshots(
+        db,
+        definition_id=definition,
+        from_date=from_date,
+        to_date=to_date,
+        tenant_id=tenant,
+        as_of=as_of,
+    )
+    return {
+        "schema": API_SCHEMA,
+        "tenant_id": tenant,
+        "definition_id": definition,
+        "from_date": from_date,
+        "to_date": to_date,
+        "snapshots": snapshots,
+    }
+
+
+@router.get("/timeline")
+def get_timeline(
+    definition: str,
+    from_date: Optional[str] = Query(None, alias="from"),
+    to_date: Optional[str] = Query(None, alias="to"),
+    tenant: str = "finddata",
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    result = obs_query.timeline(
+        db,
+        definition_id=definition,
+        from_date=from_date,
+        to_date=to_date,
+        tenant_id=tenant,
+    )
+    return result
+
+
+@router.get("/compare")
+def get_compare(
+    definition: str,
+    current_from: str,
+    current_to: str,
+    baseline_from: str,
+    baseline_to: str,
+    tenant: str = "finddata",
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    return obs_query.compare(
+        db,
+        definition_id=definition,
+        current_from=current_from,
+        current_to=current_to,
+        baseline_from=baseline_from,
+        baseline_to=baseline_to,
+        tenant_id=tenant,
+    )
+
+
+@router.get("/health")
+def get_health(
+    tenant: Optional[str] = "finddata",
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    return obs_query.health(db, tenant_id=tenant)

@@ -11,6 +11,11 @@ import asyncio
 EXPECTED_TOOLS = {
     "assistant_usage_record",
     "assistant_usage_summary",
+    "obs_definitions",
+    "obs_snapshot",
+    "obs_health",
+    "obs_compare",
+    "obs_catalog",
     "domain_proposal_confirm",
     "domain_unit_promote",
     "domain_context",
@@ -94,6 +99,11 @@ EXPECTED_TOOLS = {
 EXPECTED_TAGS = {
     "assistant_usage_record": "metrics",
     "assistant_usage_summary": "metrics",
+    "obs_definitions": "observation",
+    "obs_snapshot": "observation",
+    "obs_health": "observation",
+    "obs_compare": "observation",
+    "obs_catalog": "observation",
     "domain_proposal_confirm": "domain",
     "domain_unit_promote": "domain",
     # 域面（change domain-first-mcp）：平台模型，只读
@@ -181,6 +191,7 @@ _TOOL_MODULES = (
     "fd_coding_law_bench_mcp.tools.artifacts",
     "fd_coding_law_bench_mcp.tools.agent_metrics",
     "fd_coding_law_bench_mcp.tools.validation",
+    "fd_coding_law_bench_mcp.tools.obs",
 )
 
 

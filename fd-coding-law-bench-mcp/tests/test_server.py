@@ -7,6 +7,11 @@ import asyncio
 EXPECTED_TOOLS = {
     "assistant_usage_record",
     "assistant_usage_summary",
+    "obs_definitions",
+    "obs_snapshot",
+    "obs_health",
+    "obs_compare",
+    "obs_catalog",
     "domain_proposal_confirm",
     "domain_unit_promote",
     "domain_context",

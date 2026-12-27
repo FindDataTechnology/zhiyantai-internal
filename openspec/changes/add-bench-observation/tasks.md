@@ -11,7 +11,7 @@
 
 ## 2. 后续 change（不在本 change 实现）
 
-- [ ] 2.1 P1 `bench-observation-runtime`：`bench_obs` 库/role + 幂等 DDL、契约校验器、collector runtime/health/checkpoint/rebuild、`/api/v1/obs/*` + MCP、Tide 30 天回填与实时双跑对拍、读面开关切换
+- [x] 2.1 P1 `bench-observation-runtime`：`bench_obs` 库/role + 幂等 DDL、契约校验器、collector runtime/health/checkpoint/rebuild、`/api/v1/obs/*` + MCP、Tide 30 天回填与实时双跑对拍、契约层已落 `openspec/changes/bench-observation-runtime/` 与 `docs/bench-observation-dogfood.md`（FACET 读面开关默认 legacy；线上部署/停写 legacy 见 P3 与 `paas-tide:facet-bench-observation-client`）
 - [ ] 2.2 P2 `bench-observation-expand`：collab 35 指标、solution-ops 5 域、平台 host/facet 运维指标、成本/token 与空表补齐；逐域过统一验收门
 - [ ] 2.3 P3 `bench-observation-enterprise`：多租户 RLS/保留删除、Agent Context Pack/工具面、旧采集（legacy `tide_metric_snapshots`、请求现算 ops 等）停用归档
 

@@ -94,6 +94,12 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
     "agent_run_get": dict(READ_ONLY),
     "agent_run_list": dict(READ_ONLY),
     "agent_run_store": dict(WRITE_APPEND),  # INSERT per call, no LLM
+    # --- assistant usage / observation reads ---
+    "obs_definitions": dict(READ_ONLY),
+    "obs_snapshot": dict(READ_ONLY),
+    "obs_health": dict(READ_ONLY),
+    "obs_compare": dict(READ_ONLY),
+    "obs_catalog": dict(READ_ONLY),
     # --- contract generation ---
     # Writes DOCX/PDF under out_dir. Derived, regenerable artifacts are not
     # destructive; the fixed output path makes a repeat converge.

@@ -6,7 +6,7 @@
   "hosting": [
     "shared-instance"
   ],
-  "description": "LawBench 合同智能 MCP：条款语料与装配、合同生成、法条引用、验证审查（commercial 面）；评测/rubric/对比/自愈流水线/语料治理（internal 面）。工具数口径（2026-11-10 live 实采 `tools/list` 订正）：**仓内注册测试 EXPECTED_TOOLS=54**，**现网部署镜像 sha-e411d22 实枚举 52**——差 `task_failed_items` / `task_status`（metrics 组，仓内有、未部署）；故现网 commercial 19 / internal 33。此前描述写作 52（旧口径）与随后写成 54（只看仓内）均不完整，以本条为准。分级依据 design D8（adapt-legal-skills-to-facet-presets）。",
+  "description": "LawBench 合同智能 MCP：条款语料与装配、合同生成、法条引用、验证审查（commercial 面）；评测/rubric/对比/自愈流水线/语料治理（internal 面）。工具数口径（2026-11-10 live 实采 `tools/list` 订正）：**仓内注册测试 EXPECTED_TOOLS=54**，**现网部署镜像 sha-e411d22 实枚举 52**——差 `task_failed_items` / `task_status`（metrics 组，仓内有、未部署）；故现网 commercial 19 / internal 33。此前描述写作 52（旧口径）与随后写成 54（只看仓内）均不完整，以本条为准。分级依据 design D8（adapt-legal-skills-to-facet-presets）。 2026-12-28：新增 observation 组 5 个内部只读工具（obs_definitions/obs_snapshot/obs_health/obs_compare/obs_catalog），仓内 EXPECTED_TOOLS=71；现网与注册表条目尚未重采。",
   "skills_eligible_for_packs": [
     "contract-review-cn",
     "civil-nine-step-workflow",
@@ -53,6 +53,8 @@
       "agent_run_get",
       "agent_run_list",
       "agent_run_store",
+      "assistant_usage_record",
+      "assistant_usage_summary",
       "auto_reject_pipeline_run",
       "clause_delete",
       "clause_update",
@@ -73,6 +75,11 @@
       "domain_unit_checks",
       "domain_unit_promote",
       "domain_units",
+      "obs_catalog",
+      "obs_compare",
+      "obs_definitions",
+      "obs_health",
+      "obs_snapshot",
       "pipeline_get",
       "pipeline_list",
       "prompt_create",
@@ -781,6 +788,17 @@
       "notes": "agent 运行记录（内部运维面）。"
     },
     {
+      "group": "observation",
+      "level": "internal",
+      "tools": [
+        "obs_definitions",
+        "obs_snapshot",
+        "obs_health",
+        "obs_compare",
+        "obs_catalog"
+      ]
+    },
+    {
       "group": "metrics",
       "level": "commercial",
       "tools": [
@@ -1186,12 +1204,42 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
+    },
+    "obs_definitions": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "obs_snapshot": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "obs_health": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "obs_compare": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "obs_catalog": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
     }
   },
   "registry": {
     "entry_path": "/law-bench",
     "upstream": "http://cheap6.mesh.finddata.cn:30840/mcp",
-    "expected_tool_count": 64,
+    "expected_tool_count": 71,
     "observed_tool_count": 54,
     "observed_note": "2026-11-10 现网 pod（镜像 sha-0d2f54d）内 tools/list 实枚举 54，与仓内 EXPECTED_TOOLS 一致；此前记录的 52 系 metrics 组未上线所致，现不缺件 ｜ 2026-11-25（change mcp-surface-truth-up 1.1）：expected 由 54 → 64——domain 组 10 工具于 2026-11-24（6e957b9）加入本仓，而本字段一直是 11-10 的现网实采值、从未跟着仓内声明更新，故 selfcheck 的「运行时 = manifest」自洽校验一直陈旧。observed 仍记 54：现网部署镜像未含 domain 组，滚动后须重采。",
     "commercial_tool_count": 21,

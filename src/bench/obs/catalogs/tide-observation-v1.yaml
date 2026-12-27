@@ -1,0 +1,292 @@
+schema: bench-observation-catalog/v1
+catalog_id: tide-observation
+catalog_release_id: tide-observation-v1
+version: "1"
+published_by: zhiyantai-observation
+description: >-
+  Tide first-domain observation catalog. Formulas are lifted 1:1 from
+  paas-tide lib/tide-eval-v2.js (Asia/Shanghai natural day buckets) and are
+  evaluated from bench_obs facts, not by querying Tide tables directly.
+definitions:
+  - id: tide.done_cards
+    version: 1
+    title: 完成卡数
+    description: 窗口内 task_events 中 done 事件数（task.transition，detail.to=done，排除任务名以 --merge 结尾的合并事件）。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: cards
+    population: Tide 任务事件（task.transition → done，非 --merge 任务）。
+    numerator: 窗口内 done 事件数（按事件计，不去重 task_id；与 tide-eval/v2 done_cards 一致）。
+    denominator:
+      description: 无分母（计数型指标）
+    exclusions:
+      - code: merge_cards
+        reason: task_id 以 --merge 结尾的合并事件不计入产出。
+    null_policy:
+      when: 窗口内无 done 事件
+      result: 写数值 0（样本为空，但计数为零是已知事实）
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 判断 Tide 一轮迭代的真实产出规模
+        - 与 sessions / slot-hours 组合看效率
+    aliases: [done_cards]
+  - id: tide.sessions
+    version: 1
+    title: 会话数
+    description: 窗口内 opened_at 落桶且合法（closed_at 为空或 closed_at >= opened_at）的 session_budget 会话行数。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: sessions
+    population: Tide session_budget 行（按 opened_at 落 Asia/Shanghai 自然日）。
+    numerator: 窗口内合法 session_budget 行数。
+    denominator:
+      description: 无分母（计数型指标）
+    exclusions:
+      - code: invalid_session_bounds
+        reason: closed_at 早于 opened_at 的损坏行不参与计数。
+    null_policy:
+      when: 窗口内无 session 行
+      result: 写数值 0（样本为空，但计数为零是已知事实）
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 观察 18 槽位泵的会话供给规模
+        - 计算 sessions_per_done 与归因成本
+    aliases: [sessions]
+  - id: tide.sessions_per_done_card
+    version: 1
+    title: 每完成卡会话数
+    description: sessions 除以 done_cards，保留 1 位小数；done_cards 为 0 时不可评。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: sessions/card
+    population: 同一 Asia/Shanghai 自然日桶的 sessions 与 done_cards。
+    numerator: tide.sessions 计数
+    denominator:
+      description: tide.done_cards 计数（窗口内 done 事件数，非 --merge）
+    exclusions:
+      - code: zero_done_cards
+        reason: done_cards=0 时比率无定义，按 null_policy 报 no_denominator，不写 0。
+    null_policy:
+      when: done_cards = 0
+      result: value=null，quality.status=no_denominator，并记录 gap
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 识别“会话空转/重复尝试”效率退化
+        - 与回归 gate 配合判断是否值得提高要求
+    aliases: [sessions_per_done]
+  - id: retro.gate_total
+    version: 1
+    title: Gate 结算总数
+    description: 窗口内 task.gate_settled 事件总数（含 pass / infra_red / code_fail）。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: gates
+    population: task_events 中 kind=task.gate_settled 的事件。
+    numerator: 窗口内 gate_settled 事件数。
+    denominator:
+      description: 无分母（计数型指标）
+    exclusions:
+      - code: not_gate_settled
+        reason: 其他 task event 类型不进入 gate 目录。
+    null_policy:
+      when: 窗口内无 gate_settled 事件
+      result: 写数值 0（计数为零是已知事实）
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 作为 gate_pass / gate_pass_code 的分母口径来源
+        - 判断门禁是否在真实跑
+    aliases: [gate_total]
+  - id: retro.gate_pass
+    version: 1
+    title: Gate 通过数
+    description: task.gate_settled 中 verdict=pass 的事件数。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: gates
+    population: task_events 中 kind=task.gate_settled 且 verdict=pass 的事件。
+    numerator: 窗口内 verdict=pass 的 gate_settled 事件数。
+    denominator:
+      description: 无分母（计数型指标）
+    exclusions:
+      - code: non_pass_verdict
+        reason: verdict 非 pass 的事件不计入通过数。
+    null_policy:
+      when: 窗口内无 pass 事件
+      result: 写数值 0（计数为零是已知事实）
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 观察 gate 首次通过产出
+        - 与 gate_pass_code 配合区分代码失败和基础设施红
+    aliases: [gate_pass]
+  - id: retro.gate_pass_code
+    version: 1
+    title: 代码有效 Gate 通过率
+    description: gate_pass / (gate_total - gate_infra_red) * 100，保留 1 位小数；ci check 状态为 unknown/fail 的 gate 视为基础设施红并从分母排除。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: percent
+    population: 窗口内 task.gate_settled 且 ci check 未处于 unknown/fail 的 gate。
+    numerator: gate_pass 计数
+    denominator:
+      description: gate_total - gate_infra_red；gate_infra_red 为 verdict 非 pass 且 ci check 状态为 unknown/fail 的 gate 数
+    exclusions:
+      - code: gate_infra_red
+        reason: 基础设施红（ci check unknown/fail）不计入分母，避免把环境故障当代码问题。
+      - code: no_eligible_gate
+        reason: 排除 infra_red 后分母 <= 0 时不可评，不写 0。
+    null_policy:
+      when: gate_total - gate_infra_red <= 0
+      result: value=null，quality.status=no_denominator，并记录 gap
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 指导真实迭代质量判断（排除 infra 干扰）
+        - 作为 tide-retro / gate 回归观察的主口径
+    aliases: [gate_pass_code]
+  - id: tide.stale_reap
+    version: 1
+    title: Stale Reap 会话数
+    description: 窗口内 opened_at 落桶且 close_reason=stale_reap 的合法 session_budget 行数。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: sessions
+    population: session_budget 中 close_reason=stale_reap 且 opened_at 落桶的行。
+    numerator: 窗口内 stale_reap 会话数。
+    denominator:
+      description: 无分母（计数型指标）
+    exclusions:
+      - code: other_close_reason
+        reason: 非 stale_reap 的会话闭环不计入。
+    null_policy:
+      when: 窗口内无 stale_reap
+      result: 写数值 0（计数为零是已知事实）
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 观察被 stale 回收的无效会话规模
+        - 解释归因成本与有效成本差异
+    aliases: [stale_reap]
+  - id: tide.eval.slot_hours_per_card_attributed
+    version: 1
+    title: 归因槽位小时/完成卡
+    description: 窗口内 done 的非 --merge 任务卡，按任务最早 done 事件归桶；汇总这些任务在 session_budget 的合法会话分钟（含 stale_reap）除 60 再除有会话的归因卡数，保留 2 位小数。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: hours/card
+    population: 窗口内最早 done 落桶的非 --merge 任务卡，且该 task 至少有一条 opened_at < now 的合法 session_budget 行。
+    numerator: 归因任务卡关联 session_budget 行分钟数之和（未闭会话按 now 计），/60 为小时。
+    denominator:
+      description: attributed_cards（窗口内最早 done 落桶且有会话记录的非 --merge 任务卡数）
+    exclusions:
+      - code: merge_cards
+        reason: --merge 卡不是独立交付，不参与归因。
+      - code: task_without_sessions
+        reason: 无 session_budget 记录的 done 任务不进入分母（无法归因成本）。
+      - code: zero_attributed_cards
+        reason: attributed_cards=0 时不可评，不写 0。
+    null_policy:
+      when: attributed_cards = 0
+      result: value=null，quality.status=no_denominator，并记录 gap
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 按交付结果归因的真实槽位成本
+        - 评估 18 槽位泵的单位产出成本
+    aliases: [slot_hours_per_card_attributed]
+  - id: tide.eval.slot_hours_per_card_attributed_effective
+    version: 1
+    title: 有效归因槽位小时/完成卡
+    description: 在归因分钟中扣除 close_reason=stale_reap 的会话分钟后（下限 0），除 60 再除 attributed_cards，保留 2 位小数。
+    owner:
+      domain_id: tide
+      team: tide
+    status: active
+    kind: metric
+    unit: hours/card
+    population: 与 tide.eval.slot_hours_per_card_attributed 相同的归因完成卡。
+    numerator: (归因 session_budget 分钟数 - 其中 stale_reap 分钟数) 下限 0 后 /60。
+    denominator:
+      description: attributed_cards（窗口内最早 done 落桶且有会话记录的非 --merge 任务卡数）
+    exclusions:
+      - code: merge_cards
+        reason: --merge 卡不是独立交付，不参与归因。
+      - code: task_without_sessions
+        reason: 无 session_budget 记录的 done 任务不进入分母。
+      - code: stale_reap_minutes
+        reason: stale_reap 会话分钟从分子扣除。
+      - code: zero_attributed_cards
+        reason: attributed_cards=0 时不可评，不写 0。
+    null_policy:
+      when: attributed_cards = 0
+      result: value=null，quality.status=no_denominator，并记录 gap
+    dimensions: [window_date, timezone]
+    freshness:
+      cadence: 1d
+      max_lag_minutes: 1440
+    evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+    decision_use:
+      supports:
+        - 剔除 stale 会话浪费后的有效成本
+        - 与归因成本对比判断回收机制净收益
+    aliases: [slot_hours_per_card_attributed_effective]
