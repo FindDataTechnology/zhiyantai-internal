@@ -107,6 +107,7 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - 客户端配置 env 优先，本地回退 `~/.facet/bench-obs.json`（`loadLocalBenchObsConfig` / `createBenchObsClientFromEnv`），当前指向 `http://127.0.0.1:8110`。
   - `facet/web/public/observability.html` 新增「统一观测 · bench_obs」面板：9 个指标卡 + 按日表，`no_denominator` 显示 `—`，gap 显式展示，60s 自动刷新。
   - 真实本机联调（FACET 工作树 + 真实 `127.0.0.1:8110`）：`200 / available=true / 7 days / 9 definitions / digest ff7829aca362… / latest 2026-12-27`，9 项值：`done_cards=3, sessions=50, sessions_per_done_card=16.7, gate_total=5, gate_pass=3, gate_pass_code=100, stale_reap=4, attributed=6.09, effective=4.53`。
+  - canonical 本地 FACET runtime（3155）实测：active release `7832ddc08617`（已包含 `ad1d603f1a` 的统一观测读面）下 `GET /api/tide/observation?days=7` 返回 200 / `available=true` / 9 definitions / 7 days（`2026-12-21..2026-12-27`）且最新日 9 项值与工作树联调一致；`/observability.html` 返回的 dist 页面包含「统一观测 · bench_obs」面板；`/api/packs`、`/api/dashboards`、`/sprint.html` 均 200。
   - 自动化：`facet/tide-observation-route.test.mjs` 5 用例 + `observability-html.test.mjs` 20 用例 + `bench-obs-client.test.mjs` 5 用例通过；`openspec validate facet-bench-observation-readface --strict` 通过。
 
 ## 5. 自动化测试
