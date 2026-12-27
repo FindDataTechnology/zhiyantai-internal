@@ -5,9 +5,9 @@
 - [x] 1.1 编写 `docs/bench-observation-contract.md`：归属/不变量、`bench_obs` 表边界、`obs.fact/v1` 信封、`MetricDefinition`/catalog release、`obs.snapshot/v1` append-only、`eval-verdict-ledger` 桥接、采集健康/重放/重建、分级 trace 与隐私、新域接入、P0–P3 边界
 - [x] 1.2 编写 `docs/bench-observation-catalog-map.yaml`：映射 `facet-metric-ontology/v1`（62）、`tide-eval/v2`（日/批字段）、`tide-retro`、legacy `tide_metric_snapshots`、`collab-metric-catalog/v1`（35，available/partial/planned）、`solution-ops/v1`（5 域）与源表盘点/空表缺口/P1–P2 优先级
 - [x] 1.3 编写本 change 的 `proposal.md`（frontmatter stories + P0 范围）、`design.md`（D1–D8 决策/风险/迁移/验证）与 `specs/bench-observation/spec.md`
-- [ ] 1.4 运行 `openspec validate add-bench-observation --strict` 并把结果记入交付说明
-- [ ] 1.5 YAML 解析校验 `docs/bench-observation-catalog-map.yaml` 与本 change 文件；核对 `git diff --stat` 仅 docs + openspec（无业务代码/写路径改动）
-- [ ] 1.6 与 `paas-tide:product-blueprints/bench-observation.yaml`、`paas-tide:openspec/changes/facet-bench-observation-consumer` 做跨仓 story 关系校验（推 origin/main 后复跑 `check-product-blueprint changes --strict --repo zhiyantai-internal=... --ref origin/main`）
+- [x] 1.4 运行 `openspec validate add-bench-observation --strict` 并把结果记入交付说明（结果：`Change 'add-bench-observation' is valid`）
+- [x] 1.5 YAML 解析校验 `docs/bench-observation-catalog-map.yaml` 与本 change 文件；核对 `git diff --stat` 仅 docs + openspec（无业务代码/写路径改动）
+- [x] 1.6 与 `paas-tide:product-blueprints/bench-observation.yaml`、`paas-tide:openspec/changes/facet-bench-observation-consumer` 做跨仓 story 关系校验（已推 `zhiyantai-internal` origin/main `81261ae`；`node scripts/check-product-blueprint.mjs changes --strict --repo zhiyantai-internal=...` → `✔ strict 通过`）
 
 ## 2. 后续 change（不在本 change 实现）
 
