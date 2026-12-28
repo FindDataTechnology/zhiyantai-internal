@@ -413,3 +413,27 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 当前巡检仅落本地 JSON 与 launchd 日志，未向外部推送告警；如需消息通知可基于 `alerts` 结果接入既有消息通道，但应保留确定性规则与 `effective_window` 口径。
 - 采集新鲜度目前只在读面计算；若需要自动发现 launchd collector 停摆，可进一步把 `stale_collectors`/`freshness_alerts` 纳入本地巡检或通知，而无需引入 LLM。
 - `solution_ops` 仍因 `investment-research` 上游 503 处于 `degraded`，继续由 `upstream_http_503` gap 显式记录，未伪造为正常。
+
+## 16. P8 声明维度覆盖审计与 Collab 维度修复（2026-12-29）
+
+- 代码提交 `ba963df feat(observation): audit declared dimension coverage and fix collab snapshot dimensions`，已推送 `origin/main`；部署 worktree 已 checkout 至 `ba963df`，8110 API 重启后 60s 恢复健康（pid 39113，launchd `runs=13`）。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **19 passed**（234.19s，退出码 0）；新增 API 断言覆盖 tide 维度审计、Collab 快照 `bucket/tenant` 维度与告警规则单测。
+
+### 16.1 维度覆盖读面、告警与 revision 语义
+
+- `coverage()` 每域新增 `dimensions` 块：`snapshots_checked`、`snapshots_missing_declared_dimensions`、`missing_dimension_ratio`（无快照时 null）、`missing_by_dimension`、`missing_definitions`（逐定义列出缺失维度与快照数）；声明维度来自各 catalog 最新 release 的 `definitions[].dimensions`，实际维度取自 active 快照的 `dimensions` JSONB。
+- `alerts` 新增规则 `domain_dimension_missing`（warning）：某域在请求窗口内存在缺少声明维度的 active 快照时触发，details 带缺失统计；不修改快照值、不伪造维度。
+- `store._snapshot_signature()` 纳入 `dimensions`，`insert_snapshot_if_changed()` 查询最新行时读取 `dimensions`；维度变化会产生新 revision 并保留旧 revision 历史，同时同 cell 旧 active 仍按既有规则 supersede，避免维度漂移被静默吞掉。
+- `evaluators/collab.py` 补齐 catalog 声明的必填维度：快照 `dimensions` 新增 `bucket` 与 `tenant`（保留既有 `window_date`/`source_tenant` 等字段）。
+
+### 16.2 本机真实修复过程（finddata）
+
+- 修复前 API `coverage?from=2026-12-21&to=2026-12-28` → 200：`alerts.status=warning`，命中 `domain_dimension_missing(collab)`；collab `snapshots_checked=175, snapshots_missing_declared_dimensions=175, missing_dimension_ratio=1.0, missing_by_dimension={bucket:175, tenant:175}`；其余四域缺失均为 0。
+- 本机重跑 Collab 源快照生成（`facet collab-metrics snapshot --window 14d` 与 `24h`，`--tenant default`）并执行 `scripts/bench_obs.py collect-collab --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet`：exit 0，`facts.produced=245`、`snapshots.total=1575, inserted=1575, unchanged=0`、`gaps=[]`、`health_run_id=74c4bb77-42b3-40a8-8dc6-7c29f69645ea`。因签名新增 dimensions，Collab 历史 active 快照全部生成 revision 2；active 视图仍为 245 条，同 cell 旧行被 supersede，未新增伪造数据。
+- 修复后 API `coverage?from=2026-12-21&to=2026-12-28` → 200：`alerts.status=ok, items=[]`；五域 `snapshots_missing_declared_dimensions=0`、`missing_dimension_ratio=0.0`。全库 active 快照全量审计：**1897 条全部满足声明维度（missing=0）**，其中 Collab 245 条 `with_bucket=245, with_tenant=245, max_revision=2`。
+- 本地巡检脚本重跑：`coverage-20261229-054302.json` / `latest.json`，exit 0，`alerts.status=ok, items=0`，五域维度缺失均为 0，范围 `2026-11-30..2026-12-29`、`effective_days=1`。
+
+### 16.3 后续
+
+- 维度审计已纳入 coverage 与本地每日巡检；后续新增 collector/catalog 时，若快照漏填声明维度会直接触发 `domain_dimension_missing` warning，并在下一次 collector 运行时因维度签名变化产生 revision。
+- 现有其他四域维度缺失为 0；`solution_ops` 仍因 `investment-research` 上游 503 保持存储状态 `degraded`（freshness 正常），未伪造为正常。
