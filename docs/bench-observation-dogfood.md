@@ -385,3 +385,31 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 告警当前只在 `coverage` 读面按需计算，未写库也未触发外部通知；下一步可将周期巡检（确定性、无 LLM）产生的 `alerts` 落为只读巡检记录，或在 `health` 汇总中引用，但需保留本轮的显式阈值与 `effective_window` 语义，避免把接入时间差误判为故障。
 - `solution_ops` 的 `investment-research` 仍为 `upstream_http_503`，未伪造为正常；`effective_window` 与 `alerts` 会继续如实暴露该缺口。
+
+## 15. P7 采集新鲜度与本地确定性覆盖度巡检（2026-12-29）
+
+- 代码提交 `be0c93b feat(observation): add health freshness checks and local coverage patrol`，已推送 `origin/main`；部署 worktree 已 checkout 至 `be0c93b`，8110 API 重启后 10s 恢复健康（pid 52763，launchd `runs=12`）。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **19 passed**（257.06s，退出码 0）；新增 API 集成断言覆盖 `/health` 默认新鲜度字段与 `max_age_seconds=0` 触发 stale。
+
+### 15.1 `health` 采集新鲜度检查
+
+- `query.health(conn, tenant_id, max_age_seconds=7200)` 增加：`checked_at`、`max_age_seconds`、`stale_collectors`、`freshness_alerts`，并在每个 collector 上增加 `fresh` 与 `age_seconds`（基于最新 `finished_at` 与当前时间，允许 0..2592000 秒）。
+- 判定：任一 collector `fresh=false` 时整体 `status=degraded`（即使存储状态为 ok）；`finished_at` 缺失/无法解析按 stale 处理；`freshness_alerts` 逐条记录 `collector_stale`（含 `age_seconds`、`max_age_seconds`）。
+- 入口：CLI `scripts/bench_obs.py health [--max-age-seconds 7200]`；HTTP `GET /api/v1/obs/health?max_age_seconds=7200`（越界 422）。
+- 本机 8110 实测（2026-12-28T19:42:30Z）：
+  - 默认 `max_age_seconds=7200` → 200：五个 collector `fresh=true`，age 约 1609..1645s；`stale_collectors=[]`；整体 `status=degraded` 仅因 `solution_ops` 存储状态 `degraded`（`investment-research` 503），不是陈旧。
+  - `max_age_seconds=0` → 200：`status=degraded`，`stale_collectors=['collab','facet-metrics','pack_agent','solution_ops','tide']`，每个 collector `fresh=false` 且 `freshness_alerts` 含 5 条 `collector_stale`。
+  - `max_age_seconds=-1` → 422。
+
+### 15.2 coverage `--fail-on` 与本地周期巡检
+
+- CLI `coverage` 新增 `--fail-on {none,warning,critical}`：在输出完整 JSON 后，若 `alerts.status` 达到阈值则以退出码 **3** 退出（`warning` 阈值命中 warning/critical；`critical` 仅 critical；默认 `none` 不影响人工查看）；错误参数仍 exit 2。
+- 新增 `scripts/bench_obs_local_coverage_patrol.sh`：加载 `~/.facet/bench-obs.env`，默认运行最近 30 天 coverage 且 `--fail-on warning`，输出合法 JSON 到 `~/.facet/obs-patrol/coverage-<timestamp>.json` 并更新 `latest.json`（目录可由 `BENCH_OBS_COVERAGE_PATROL_DIR` 覆盖，阈值由 `BENCH_OBS_COVERAGE_PATROL_FAIL_ON` 覆盖），无有效 JSON 时非零退出并打印 stderr。
+- 本机 CLI 实测：`coverage --from 2026-12-21 --to 2026-12-28 --fail-on warning` → exit 0；`coverage --from 2026-12-21 --to 2026-12-27 --fail-on critical` → exit **3**，stderr `coverage: alerts.status=critical reached --fail-on critical`。
+- 已注册本机 launchd `cloud.finddata.bench-obs-coverage-patrol`（plist `~/Library/LaunchAgents/cloud.finddata.bench-obs-coverage-patrol.plist`，`StartInterval=86400` 每日、RunAtLoad、日志 `~/.facet/logs/bench-obs-coverage-patrol.{log,err.log}`）；首次运行实测 `runs=1`、`last exit code=0`，输出 `~/.facet/obs-patrol/coverage-20261229-034243.json` 与 `latest.json`（15,733 bytes），范围 `2026-11-30..2026-12-29`、`alerts.status=ok`、`items=0`、`effective_days=1`。
+
+### 15.3 后续
+
+- 当前巡检仅落本地 JSON 与 launchd 日志，未向外部推送告警；如需消息通知可基于 `alerts` 结果接入既有消息通道，但应保留确定性规则与 `effective_window` 口径。
+- 采集新鲜度目前只在读面计算；若需要自动发现 launchd collector 停摆，可进一步把 `stale_collectors`/`freshness_alerts` 纳入本地巡检或通知，而无需引入 LLM。
+- `solution_ops` 仍因 `investment-research` 上游 503 处于 `degraded`，继续由 `upstream_http_503` gap 显式记录，未伪造为正常。
