@@ -168,5 +168,5 @@
 - `main.pack_usage_events` 已由 FACET `facet/agent-monitoring.js` 幂等加 8 列：`prompt_tokens/completion_tokens/total_tokens/cache_read_tokens/cache_write_tokens/model/cost_usd/cost_basis`；`facet/acp-chat.js` 的回合监控写真实 token/成本（缺 usage 或模型无价 → null + cost_basis null/partial，不写假 0）。
 - `POST /api/agent/monitoring/subagent-usage` 与 runtime `recordSubagentUsage` 已接通 `main.subagent_usage_events` 写入；读面 `subagent_turns_total/subagent_tokens_total` 复用既有口径。
 - `monitoring.anomaly_criteria` / `monitoring.rules` 支持结构化规则（metric/op/threshold/severity）；`evaluatePackMonitoringRules` 对 `/api/solution/pack-monitoring/ops` 报告自身指标求值，命中规则幂等写 `facet_monitoring.agent_alerts`，缺失指标/值记 `unavailable` + gap；存量 12 Pack 60 条自由文本保持 `executable=false`，以 `blocked` + `no_executable_rules` 明示待 owner 迁移。
-- 读面新增 `usage_cost_usd_total`、`monitoring_executable_rules_total`、`monitoring_rules_triggered`、`monitoring_rules_unavailable`（pack catalog 已由 31→35 定义并发布 digest `cb788202477a…`）；bench_obs 增补训练导出层（默认 ok/partial，显式排除 null/unavailable/stale 并写 manifest limitations）。
-- 详细验证见 `docs/bench-observation-dogfood.md` 第 10 节。
+- 读面新增 `usage_cost_usd_total`、`monitoring_executable_rules_total`、`monitoring_rules_triggered`、`monitoring_rules_unavailable`（pack catalog 已由 31→35 定义；为避免同 release/version 改写历史 digest，这 35 条已冻结到新的 `pack-observation-v2`，digest `9412259bbdd3bbf29fa652c4630a260664efbdebae08d806d17da48f1e11f85c`）；bench_obs 增补训练导出层（默认 ok/partial，显式排除 null/unavailable/stale 并写 manifest limitations）。
+- 详细验证见 `docs/bench-observation-dogfood.md` 第 10–11 节。

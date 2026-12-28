@@ -258,3 +258,42 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - `pack-observation-v1` 新 release digest `cb788202477adcda472c893c907afa14150e4af07dd66ebd3c1b3bc098d5bacc`（35 定义，新增 `pack.usage_cost_usd_total`、`pack.monitoring_executable_rules_total`、`pack.monitoring_rules_triggered`、`pack.monitoring_rules_unavailable`）；最新目录合计 **228 定义**（tide 64 + collab 35 + solution_ops 74 + pack 35 + platform 20）。
 - bench_obs API 重启于重建的 `zhiyantai-internal-obs-p0-wt`（原路径工作树被移走，launchd plist 未改；已 `git worktree add --detach ... 4a55b3c` 恢复并 kickstart）；`collect-pack-agent` 实采 35 facts / 35 snapshots，`collect-solution-ops` 74 新快照、`stale_fallbacks=[]`（current 无缓存域仍 unavailable），`collect` Tide 正常。
 - 备注：历史文档第 9.4 节写的 31 定义是本轮前状态；现行定义数/行为以本节为准。
+
+## 11. P3 企业化/数据治理切片（2026-12-29 凌晨：RLS / 保留审计 / 不可变目录 / 完整日导出）
+
+- 代码：`ef9d37a feat(observation): RLS tenant isolation, retention audit, immutable catalogs and complete-day export` + `011f991 fix(observation): raise local collector HTTP timeout for host load`，均已推送 `origin/main`（`zhiyantai-internal` 远端 `origin`）。
+- 测试：`pytest -q tests/test_bench_obs_runtime.py` **9 passed**（259.37s，高负载较慢）、`pytest -q tests/test_bench_obs_contracts.py` **7 passed**（1.66s），覆盖独立 `bench_obs` 角色数据库下的 RLS、catalog 不可变、完整日导出、retention dry-run/apply、tenant 删除审计隔离。`011f991` 仅把 collector HTTP 默认超时从 12s 调到 30s（无逻辑改动），随后由本机实采验证。
+
+### 11.1 多租户 RLS 与 tenant context
+
+- `store.py` 新增 `DEFAULT_TENANT="finddata"`、`TENANT_SETTING="bench_obs.tenant_id"`、`set_tenant/current_tenant`；`connect()` 从 `BENCH_OBS_TENANT` 或默认 `finddata` 设置 session 级 context；`insert_facts` 要求单批只允许一个 tenant。
+- `ensure_schema()` 对 `obs_fact_events` / `obs_metric_snapshots` / `obs_ingest_checkpoints` / `obs_collector_health` / `obs_retention_policies` / `obs_deletion_audit` 六表启用并 FORCE RLS，policy `obs_tenant_isolation` 对 USING/WITH CHECK 均校验 `tenant_id = current_setting('bench_obs.tenant_id', true)`；`obs_metric_snapshots_latest` 设 `security_invoker=true`。
+- 本机实测（`bench_obs` 非 superuser、无 bypassrls，`chengsishi` 仅用于验证）：六表 `relrowsecurity=t, relforcerowsecurity=t`、六条 policy 存在、view reloptions `{security_invoker=true}`；直接以 `bench_obs` 连接不设 tenant：`select count(*) from obs_fact_events` = **0**；`set_config('bench_obs.tenant_id','finddata',false)` 后可见 finddata facts 与 active snapshots。当前库 active snapshots **1897**、facts **75462**（apply retention 后）。
+- 部署顺序为先更新 worktree + 重启 8110 API 新代码，再应用 RLS，最后重启 collector；FACET 3155 经 HTTP 8110 读取，不直连库。RLS 后 `GET /api/v1/obs/health` 与 `GET /api/v1/obs/snapshots?from=2026-12-29&to=2026-12-29&tenant=finddata` 均 200（后者返回 179 条，pack 35 条）。
+
+### 11.2 不可变 catalog release 与 `pack-observation-v2`
+
+- `publish_catalog_release` 对同 `catalog_release_id` 或同 `catalog_id + version` 已有不同 digest 抛 `ObsContractError("catalog_release_immutable_conflict: ...")`；同 digest 重复发布幂等。多个 catalog 同事务发布的 `published_at` 改用 `clock_timestamp()`，避免同事务 `latest_catalogs` digest tie。
+- `scripts/export_pack_observation_catalog.py` 输出切到 `pack-observation-v2.yaml`（35 定义），release id `pack-observation-v2`、version `2`、digest `9412259bbdd3bbf29fa652c4630a260664efbdebae08d806d17da48f1e11f85c`、published_at `2026-12-28T17:04:08.218969Z`。旧 `pack-observation-v1.yaml` 保留历史；本机 DB 中历史两条同 release/version 不同 digest 行（`7009b3fa…` / `cb788202…`）未追溯删除，v2 成为最新 active。
+- 实采：手动 `collect-pack-agent --days 3 --to 2026-12-29` 35 facts / 35 snapshots、gaps `[]`；launchd collector 的 pack 步骤在本机高负载下曾 30s 超时，产生 `endpoint_unreachable` 并把 12-29 的 35 条快照写成 unavailable；随后 3155 `/api/solution/pack-monitoring/ops` 恢复 ~2s，重跑 `collect-pack-agent --days 3 --to 2026-12-29` → produced 35 / metrics_seen 35 / snapshots total 70 inserted 35 unchanged 35 / gaps `[]`，health 最新 `pack_agent ok facts 35 finished 2026-12-28T17:15:59.096318Z`。当前 70 条 active pack snapshots 全为 v2 digest，覆盖 2026-12-28/29。
+
+### 11.3 保留策略、租户删除与审计
+
+- 新增 `obs_retention_policies`（PK tenant_id，含 facts/snapshots/health/checkpoints TTL 天）与 `obs_deletion_audit`（audit_id identity、action、cutoff、deleted_count、counts、digest、metadata），后者也纳入 RLS。
+- `prune_retention` 不保存被删正文，只记 counts/cutoffs/policy/digest；默认 dry-run（action=`prune_retention_dry_run`、deleted_count=0、metadata.total 为候选数），`--apply` 才真删（action=`prune_retention`）。`delete_tenant` 要求 `--confirm` 精确等于 tenant_id，删五张表（含 policy）后写 `delete_tenant` 审计；真实 finddata 租户**未执行** `delete_tenant`，仅在临时库测试中验证。
+- 本机配置 finddata：`facts_days=365, snapshots_days=730, health_days=90, checkpoints_days=180`（updated_at `2026-12-28T17:04:33.298692Z`）。
+- dry-run：audit_id 1，counts `{facts:9, snapshots:0, health:0, checkpoints:0}`、deleted_count 0、digest `3d260494c790234aca733e55895b18a6989dea20ecd20caaeb632edae57131ec`。
+- apply：audit_id 2，counts `{facts:9, snapshots:0, health:0, checkpoints:0}`、deleted_count **9**、digest `69338ee99503cfeb566ed49b77ff38f2426e20ccad8840a27929ede8db2a3634`、created_at `2026-12-28T17:24:53.206595Z`；当前 `obs_deletion_audit` 两行（dry-run + apply），facts 由 75471 → **75462**。
+- CLI：`scripts/bench_obs.py set-retention/get-retention/prune-retention [--apply]/delete-tenant --tenant --confirm/deletion-audit`。
+
+### 11.4 训练导出完整日语义与本机真实导出
+
+- `export.py` 新增 `bucket_end_utc()` / `bucket_is_complete()`：以 `Asia/Shanghai` 日桶结束时间 <= `generated_at` 才算完整；`build_training_dataset` 默认 `include_incomplete=False` 跳过未收口桶并统计 `skipped_incomplete`，显式 `include_incomplete=True` 时纳入并保留 `time.bucket_complete=false`；manifest 增 `counts.complete_records/incomplete_records/skipped_incomplete`，dataset_id 纳入过滤条件。API `/api/v1/obs/export/training` 增 `include_incomplete`/`generated_at` 参数；CLI 增 `--include-incomplete`/`--generated-at`。
+- 本机真实导出（默认完整日）：`export-training --from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29` → dataset_id `obs-train-6a6e90d11b540a83`、generated_at `2026-12-28T17:24:37.961237Z`、**688 records**（complete_records 688 / incomplete_records 0 / skipped_incomplete **179**（12-29 进行中桶）/ skipped_by_quality 87）；by_domain `collab 153 / pack_agent 27 / platform 120 / solution_ops 66 / tide 322`；quality `ok 622 / partial 66`；watermark buckets `2026-12-21..2026-12-28`。文件：`records.jsonl` 1,395,274 bytes / 688 行 / sha256 前 16 位 `5ae916b973cec3be`，`manifest.json` 12,343 bytes。
+- API 实测 `GET /api/v1/obs/export/training?from=2026-12-28&to=2026-12-29&domain=pack_agent` → 200，27 records，全部 `time.bucket=2026-12-28`、`time.bucket_complete=true`（12-29 未收口桶被跳过）。
+
+### 11.5 本机运行态回归与遗留缺口
+
+- bench_obs API 已重启至 `011f991` worktree（pid 80173，8110）：`/api/v1/obs/health` 200、tenant=finddata；launchd collector 完整一轮 exit 0（step Tide 正常；platform produced 140 / facts_total_after 75359 / snapshots unchanged 140 + unavailable 20；collab produced 245 / snapshots inserted 70 unchanged 1155；solution-ops stale fallback 生效），但 `solution_ops` 仍为 **degraded**：`serious-social`、`yizuo-platform` 超时走 stale（as_of `2026-12-28T16:07:45.557000Z` / `...45.576000Z`），`investment-research` 上游 503，gaps 记 `endpoint_unreachable`×2 + `upstream_http_503`；不伪造 0，依赖其缓存的域仍显示 stale 而非 unavailable。
+- 3155 FACET 在本轮验证期间发生多次由本机 `facet-runtime-sync` 触发的重启（日志显示 `restarted cloud.finddata.facet-*`、健康检查失败、随后磁盘空闲 2.4 GiB < 4.0 GiB watermark 跳过 build），恢复后 `GET /api/solution/pack-monitoring/ops` 200（1.63s，available=true）。本轮未再压测重型 `GET /api/tide/eval`；FACET 读 bench_obs 的 backend=bench_obs 实证沿用第 10.4 节，RLS 后 8110 API 与 snapshot 读面均 200。
+- 遗留（下一阶段）：HTTP 层仍是网关鉴权 + 显式 `tenant` 参数切换，尚未实现“租户与用户身份强绑定/按用户解析租户”；RLS 目前守住数据库边界。solution-ops 远端域在高负载下仍超时，需后续评估提高缓存覆盖或上游超时/降级策略；`pack-observation-v1` 历史重复 digest 行保留作历史不可变记录；本机 disk free 低于 runtime-sync 4 GiB watermark 的问题属宿主环境，不在本轮代码范围。
