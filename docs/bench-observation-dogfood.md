@@ -534,3 +534,40 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - Collector 层（源维度声明/产出）已与快照层（声明维度/粒度/时间质量目录契约/定义日连续性）一起纳入确定性审计；后续新增 collector 若漏报 produced 维度或出现未声明产出，health 会直接降级并给出逐维度明细。
 - 保留缺口：`solution_ops/investment-research` `upstream_http_503`；decision/outcome 标签关联层尚未建立。
+
+## 20. P12 真实决策/结果事件采集与 decisions.jsonl 标签层导出（2026-12-29）
+
+- 代码提交 `548c5e5 feat(obs): collect real decision/outcome events and export decisions layer`，已推送 `origin/main`；部署 worktree 同步到 `548c5e5` 并重启 8110 API；`/api/v1/obs/health` 200。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **24 passed**（314.39s，退出码 0）。
+
+### 20.1 采集器与事实 schema
+
+- 新增 `collectors/decisions.py`（collector_id `decisions`，version `0.1.0`）：直接从本机真实业务表读取决策/结果行，映射为 `obs_fact_events` 的 `decision.event` v1 fact（`fact_id = decision:<decision_id>`，天然幂等；不新建表、沿用现有租户 RLS 与保留策略）。
+- 四类声明源（`declared_dimensions` 与实际产出维度一致）：
+  1. Tide `wave_reviews` → `tide.wave_reviews`：`domain=tide`、`decision_type=wave_review`、`subject=change`，`decision/outcome=verdict`，reason 为原始 reasons，context 保留 wave/cluster/round/task。
+  2. Tide `changes` → `tide.change_outcomes`：仅 `phase ∈ {archived,cancelled,landed}` 且按 `COALESCE(disposition_at, updated_at)` 落入窗口；`decision=disposition|phase`，`outcome=landed(有 landed_sha)|phase`，context 保留 phase/blueprint_id/landed_sha/superseded_by/intent。
+  3. FACET `collab_attention_items` → `facet.collab_attention_decisions`：仅 `decision_at IS NOT NULL`；`decision=decision_action|status`，`outcome=status`。
+  4. FACET `goal_rounds` → `facet.goal_round_outcomes`：仅 `finished_at IS NOT NULL`；`decision/outcome=status`，`domain=platform`。
+- `contracts.py` 的 `FACT_SCHEMAS` 新增 `decision.event` v1，必填 payload：`decision_id/domain/decision_type/subject_type/subject_id/decided_at_ms/bucket/decision/outcome`；`bucket` 为 `decided_at` 的 Asia/Shanghai 自然日；`dimensions` 含 `bucket/domain/decision_type`；`evidence_refs` 记录源系统/表/记录键。
+- 源表缺失时写 `source_table_missing` gap 并将 health 置为 `degraded`，不会静默产出 0；`source_reconciliation.source_counts` 记录各源统计。
+- CLI 新增 `scripts/bench_obs.py collect-decisions --tide-dsn --facet-dsn --tenant --days`（默认 90 天）；`scripts/bench_obs_local_collect.sh` 每小时采集增加该步骤。
+
+### 20.2 训练导出层 decisions.jsonl
+
+- `export.py` 新增 `DECISION_RECORD_SCHEMA=bench-observation-decision-label.v1` 与 `_decision_facts()`，在 `build_training_dataset` 内按同一 `from_date..to_date` 与 domain 过滤读取真实 `decision.event` facts，并沿用完整日桶语义（未完成桶默认跳过并计入 `decisions_skipped_incomplete`，`--include-incomplete` 时保留）。
+- 每条 decision 记录包含：schema、decision_id、tenant_id、domain、ability、bucket、decided_at、decision_type、subject{type,id}、decision、outcome、actor、reason、context、provenance{fact_id,event_id,source,evidence_refs}。
+- 训练数据集新增 `decisions.jsonl`、manifest `files.decisions`、`digest.decisions_jsonl`、`counts.decisions / decisions_by_domain / decisions_by_type / decisions_skipped_incomplete`、`decisions_watermark`；`dataset_seed` 纳入 decisions digest；`write_training_dataset` 落盘并返回 `decisions_path`、`decisions`。
+- manifest limitations 改为如实说明：真实 decision/outcome facts 已单独导出为 `decisions.jsonl`，但尚未按 domain/bucket 自动 join 到指标记录 label（下一层再做确定性关联）。
+
+### 20.3 本机真实采集与导出实测
+
+- 90 天窗口执行 `collect-decisions` → exit 0：`facts.produced=6861`、`source_counts={tide.wave_reviews:5308, tide.change_outcomes:1551, facet.collab_attention_decisions:1, facet.goal_round_outcomes:1}`、`health.status=ok, gaps=[]`、`facts_total_after=83352`；库内 `decision.event` facts 共 **6861** 条且 fact_id 全唯一。
+- API `/api/v1/obs/health`：`decisions` collector `status=ok`、`facts_written=6861`、`declared_dimensions=4`、`produced_dimensions=4`、`dimension_coverage.consistent=true`；全库 `dimension_consistent=true, dimension_alerts=[], stale_collectors=[]`；整体仍仅因已知 `solution_ops/investment-research` 上游 503 为 `degraded`。
+- 以 `--from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29` 重跑导出 → exit 0：`records=636` 不变；`decisions=3453`（`by_domain={tide:3451, collab:1, platform:1}`；`by_type={wave_review:1900, change_disposition:1551, attention_decision:1, goal_round_outcome:1}`），`decisions_skipped_incomplete=0`；`decisions_watermark=2026-12-21..2026-12-27`（源数据最新决策日在 12-27，未伪造到 12-28）；`dataset_id=obs-train-52d8a4c40e46d3e6`；`records.jsonl` sha256 `7e82f3abad85efc69e5496cb533f4dcfdfc2ac569c1c887906c491c57f0374bc`，`decisions.jsonl` sha256 `3ed6aa83733e0288e3ce540b30f6c2b93de76f60340d86b9ea5d58163c7b53a5`。
+- 对 `decisions.jsonl` 复核：3453 条、decision_id 唯一（重复 0）、必填字段空值 0、文件 sha256 与 manifest `digest.decisions_jsonl` 一致。
+- 单测新增 `test_collect_decisions_and_export_decision_layer`：覆盖四类源采集、幂等重跑、health 声明/产出维度一致、导出计数/摘要/落盘与限制说明。
+
+### 20.4 后续
+
+- 下一层：基于 `decisions.jsonl` 与指标记录做按 `(domain, bucket)` 的确定性 join / 聚合标签（如某日 wave review block 率、change archived/landed 分布），并保持当前“无自动关联”限制说明在未实现前不被误读。
+- 保留缺口：`solution_ops/investment-research` `upstream_http_503`；decisions 源数据最新决策日 12-27 与指标快照 12-28 的日期差在 coverage/导出中显式保留，不补零。
