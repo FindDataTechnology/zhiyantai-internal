@@ -103,12 +103,14 @@ catalogs:
     source: paas-tide:docs/long-term-collaboration-metrics.yaml
     storage:
       table: public.facet.collab_metric_snapshots
-      rows_observed: 2170
-      latest_computed_at_observed: 2026-12-27T03:39:00+08:00
-      write_pattern: 由请求/CLI 写入；未发现 launchd 定时采集
+      rows_observed: 2170+
+      latest_computed_at_observed: 2026-12-28T09:34:00+08:00
+      write_pattern: 由请求/CLI 与小时级 bench_obs_local_collect.sh（14d+24h）写入
     current_state: catalog yaml version 7（updated 2026-12-26），35 个 metric ids；快照混存 catalog v4–v7；状态分布 available=8 / partial=18 / planned=9；文档头曾写 catalog version 3 与 yaml v7 不一致
-    target_status: needs_definition
+    target_status: migrate_existing
     domain_id: collab
+    bench_obs_catalog: collab-observation-v7
+    bench_obs_definition_count: 35
     metric_schema_version: 1
     north_star: north_star_continuation_success_rate
     required_dimensions: [metricSchemaVersion, generation, blueprintVersion, gitSha, profileId, profileVersion, tenantId, harness, role, windowStart, windowEnd]
@@ -153,13 +155,15 @@ catalogs:
       - {id: projection_error_budget_minutes, family: guardrail, status: planned, kind: gauge}
     gaps:
       - 快照混存多个 catalog version，查询未强制按 catalog/definition version 过滤
-      - 18 partial / 9 planned 缺完整定义；no launchd，最新快照 12-27 后断流
-      - 需补 tenant/cohort 维度校验与质量缺口（min_samples_for_regression=30 必须在判定中生效）
+      - 18 partial / 9 planned 缺完整定义；定时采集已接入 bench_obs_local_collect.sh（14d+24h）
+      - bench_obs 已保留 quality/gaps（no_denominator 不写 0）；min_samples_for_regression=30 仍需在后续判定中生效
   - id: solution-ops/v1
     source: paas-tide:server/routes/domain-ops.js
-    current_state: 5 个域请求时现算 checks/signals/metrics，无定义版本/历史快照/append-only；状态 pass|warn|fail|blocked
-    target_status: needs_definition
-    domain_id: solution-ops
+    current_state: 6 域（facet + 5 平台域）已有 solution-ops/v1 报告；本机 3155 已挂载 domain-ops；bench_obs 转为 append-only 快照，不可达域写 unavailable+gap
+    target_status: migrate_existing
+    domain_id: solution_ops
+    bench_obs_catalog: solution-ops-observation-v1
+    bench_obs_definition_count: 74
     domains:
       - id: yizuo-platform
         source: platform DB（zhiyu 工作区表 + 平台只读）
@@ -187,6 +191,22 @@ catalogs:
       - 请求时现算导致无历史、无法回放/对比；需转 collector + append-only snapshot
       - 各域 checks/metrics 命名未统一为 canonical `solution.<domain>.*`
       - 需定义 status（pass/warn/fail/blocked）与 eval-verdict-ledger 的映射，不另造判定语义
+  - id: pack-agent-observation/v1
+    source: paas-tide:facet/pack-monitoring.js + facet/agent-monitoring.js + main.pack_usage_events / main.subagent_usage_events / task_flows.task_costs / packs.billing_snapshots
+    storage:
+      catalog_file: src/bench/obs/catalogs/pack-observation-v1.yaml
+      tables: [obs_fact_events (schema pack.metric_snapshot), obs_metric_snapshots]
+      source_tables: [facet.facet_monitoring.agent_events, facet.facet_monitoring.agent_alerts, facet.facet_monitoring.agent_snapshots, facet.main.pack_usage_events, facet.main.subagent_usage_events, facet.task_flows.task_costs, facet.packs.billing_snapshots]
+    current_state: 31 definitions（5 监控声明 + 9 使用/子 Agent + 3 成本/余额 + 14 Agent 指标/事件告警计数）；pack monitoring 声明按最新版本编译（12 个 Pack / 60 判据 / 0 无效 / 12 high）；ACP 回合真实写 pack_usage_events 与 agent_events
+    target_status: migrate_existing
+    domain_id: pack_agent
+    bench_obs_catalog: pack-observation-v1
+    bench_obs_definition_count: 31
+    gaps:
+      - anomaly_criteria 是自由文本判据，编译为 executable=false 的声明规则，不自动执行阈值
+      - task_costs 尚无行（unavailable/no_task_cost_rows）；subagent_usage_events、token 样本等缺失时保留 no_denominator
+      - memoryUsageRatio / pendingDistillCount 需要显式 gauge 上报；未上报时 unavailable
+
 source_inventory:
   observed_at: 2026-12-28
   database: local PostgreSQL 127.0.0.1:5432（只读盘点）

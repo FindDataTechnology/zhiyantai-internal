@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Local-only incremental observation collector (hourly launchd friendly).
-# 1) Tide root facts -> snapshots (defaults to last 30 complete natural days, yesterday CST).
-# 2) Reuse FACET's existing host/facet metrics snapshot store -> platform snapshots.
-# Both steps are idempotent.
-set -euo pipefail
+# Domains (all reuse existing authoritative metric layers, no recomputation of
+# formulas here):
+#   1) Tide facts -> snapshots (30 complete natural days, yesterday CST)
+#   2) FACET platform metrics snapshot store -> platform snapshots
+#   3) Collab: run `facet collab-metrics snapshot` for 14d + 24h, then ingest
+#      facet.collab_metric_snapshots -> collab snapshots
+#   4) solution-ops: ingest FACET's existing /api/solution/*/ops reports
+#   5) Pack/Agent: ingest FACET /api/solution/pack-monitoring/ops (declarations,
+#      pack usage, cost/billing tables, MonitoringAdapter snapshot)
+# Every step is idempotent; a failing step is logged and the script exits
+# non-zero after attempting the remaining steps.
+set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${BENCH_OBS_ENV_FILE:-$HOME/.facet/bench-obs.env}"
@@ -16,12 +24,43 @@ fi
 
 PYTHON_BIN="${BENCH_OBS_PYTHON:-python3}"
 TIDE_DSN="${TIDE_DSN:-postgresql://chengsishi@127.0.0.1:5432/tide}"
+FACET_DSN="${FACET_DSN:-postgresql://chengsishi@127.0.0.1:5432/facet}"
+FACET_WORK_DSN="${FACET_WORK_DSN:-postgresql://chengsishi@127.0.0.1:5432/facet_work}"
+FACET_OPS_BASE_URL="${FACET_OPS_BASE_URL:-http://127.0.0.1:3155}"
+FACET_CLI="${FACET_CLI:-$HOME/.facet/runtime/current/facet/cli/facet.js}"
 FACET_METRICS_SNAPSHOT="${FACET_METRICS_SNAPSHOT:-$HOME/.facet/metrics/snapshots.json}"
 cd "$REPO_ROOT"
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
-"$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect --tide-dsn "$TIDE_DSN" --days 30
+
+FAILED=0
+run_step() {
+  echo "== $*"
+  if ! "$@"; then
+    echo "bench_obs collect: step failed: $*" >&2
+    FAILED=1
+  fi
+}
+
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect --tide-dsn "$TIDE_DSN" --days 30
+
 if [[ -f "$FACET_METRICS_SNAPSHOT" ]]; then
-  "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-facet-metrics --snapshot "$FACET_METRICS_SNAPSHOT"
+  run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-facet-metrics --snapshot "$FACET_METRICS_SNAPSHOT"
 else
   echo "bench_obs collect: skipping FACET metrics (missing $FACET_METRICS_SNAPSHOT)" >&2
 fi
+
+if [[ -f "$FACET_CLI" ]]; then
+  for window in 14d 24h; do
+    run_step node "$FACET_CLI" collab-metrics snapshot --window "$window" --tenant default \
+      --url "$FACET_DSN" --tide-url "$TIDE_DSN" --work-url "$FACET_WORK_DSN"
+  done
+else
+  echo "bench_obs collect: skipping Collab snapshots (missing $FACET_CLI)" >&2
+  FAILED=1
+fi
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-collab --facet-dsn "$FACET_DSN"
+
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-solution-ops --base-url "$FACET_OPS_BASE_URL"
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-pack-agent --base-url "$FACET_OPS_BASE_URL"
+
+exit "$FAILED"

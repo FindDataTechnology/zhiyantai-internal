@@ -63,8 +63,11 @@ def test_validate_fact_rejects_missing_required_and_unknown_schema():
 def test_seed_catalog_validates_and_has_ratio_fields():
     payload = load_seed_catalog()
     defs = {d["id"]: d for d in payload["definitions"]}
-    assert len(defs) == 9
+    assert len(defs) == 64
+    assert sum(1 for d in defs.values() if not d["id"].startswith("tide.batch.")) == 41
+    assert sum(1 for d in defs.values() if d["id"].startswith("tide.batch.")) == 23
     assert "tide.eval.slot_hours_per_card_attributed_effective" in defs
+    assert "tide.cycle_p50" in defs and "tide.batch.landing_wait_share_p50" in defs
     assert defs["retro.gate_pass_code"]["decision_use"]["supports"]
     assert defs["tide.sessions_per_done_card"]["null_policy"]["result"].startswith("value=null")
 

@@ -66,6 +66,41 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
         "version": 1,
         "required_payload": ["metric_id", "bucket", "collector_id", "taken_at_ms"],
     },
+    "tide.task_claim": {
+        "version": 1,
+        "required_payload": ["task_id", "started_at_ms", "closed_at_ms"],
+    },
+    "tide.task_created": {
+        "version": 1,
+        "required_payload": ["task_id", "created_at_ms"],
+    },
+    "tide.session_refusal": {
+        "version": 1,
+        "required_payload": ["at_ms", "reason"],
+    },
+    "tide.batch_snapshot": {
+        "version": 1,
+        "required_payload": ["metric_id", "bucket", "taken_at_ms", "window_days"],
+    },
+    "collab.metric_snapshot": {
+        "version": 1,
+        "required_payload": [
+            "metric_id",
+            "cohort_key",
+            "window_start_ms",
+            "window_end_ms",
+            "computed_at_ms",
+            "catalog_version",
+        ],
+    },
+    "solution_ops.ops_snapshot": {
+        "version": 1,
+        "required_payload": ["domain", "generated_at_ms", "status", "metrics"],
+    },
+    "pack.metric_snapshot": {
+        "version": 1,
+        "required_payload": ["metric_id", "bucket", "taken_at_ms", "collector_id"],
+    },
 }
 
 _REQUIRED_DEFINITION_FIELDS = [

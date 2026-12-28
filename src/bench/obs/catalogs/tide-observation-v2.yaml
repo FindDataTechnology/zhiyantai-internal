@@ -1,0 +1,2169 @@
+schema: bench-observation-catalog/v1
+catalog_id: tide-observation
+catalog_release_id: tide-observation-v2
+version: '2'
+published_by: zhiyantai-observation
+description: 'Tide full observation catalog: 41 natural-day tide-eval/v2 fields from bench_obs facts + 23 rolling-7d batch_metrics
+  fields reused from tide_eval_v2_snapshots.'
+definitions:
+- id: tide.done_cards
+  version: 1
+  title: 完成卡数
+  description: 窗口内 task_events 中 done 事件数（task.transition，detail.to=done，排除任务名以 --merge 结尾的合并事件）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: Tide 任务事件（task.transition → done，非 --merge 任务）。
+  numerator: 窗口内 done 事件数（按事件计，不去重 task_id；与 tide-eval/v2 done_cards 一致）。
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: merge_cards
+    reason: task_id 以 --merge 结尾的合并事件不计入产出。
+  null_policy:
+    when: 窗口内无 done 事件
+    result: 写数值 0（样本为空，但计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断 Tide 一轮迭代的真实产出规模
+    - 与 sessions / slot-hours 组合看效率
+  aliases:
+  - done_cards
+- id: tide.sessions
+  version: 1
+  title: 会话数
+  description: 窗口内 opened_at 落桶且合法（closed_at 为空或 closed_at >= opened_at）的 session_budget 会话行数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: sessions
+  population: Tide session_budget 行（按 opened_at 落 Asia/Shanghai 自然日）。
+  numerator: 窗口内合法 session_budget 行数。
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: invalid_session_bounds
+    reason: closed_at 早于 opened_at 的损坏行不参与计数。
+  null_policy:
+    when: 窗口内无 session 行
+    result: 写数值 0（样本为空，但计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察 18 槽位泵的会话供给规模
+    - 计算 sessions_per_done 与归因成本
+  aliases:
+  - sessions
+- id: tide.sessions_per_done_card
+  version: 1
+  title: 每完成卡会话数
+  description: sessions 除以 done_cards，保留 1 位小数；done_cards 为 0 时不可评。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: sessions/card
+  population: 同一 Asia/Shanghai 自然日桶的 sessions 与 done_cards。
+  numerator: tide.sessions 计数
+  denominator:
+    description: tide.done_cards 计数（窗口内 done 事件数，非 --merge）
+  exclusions:
+  - code: zero_done_cards
+    reason: done_cards=0 时比率无定义，按 null_policy 报 no_denominator，不写 0。
+  null_policy:
+    when: done_cards = 0
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 识别“会话空转/重复尝试”效率退化
+    - 与回归 gate 配合判断是否值得提高要求
+  aliases:
+  - sessions_per_done
+- id: retro.gate_total
+  version: 1
+  title: Gate 结算总数
+  description: 窗口内 task.gate_settled 事件总数（含 pass / infra_red / code_fail）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: gates
+  population: task_events 中 kind=task.gate_settled 的事件。
+  numerator: 窗口内 gate_settled 事件数。
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: not_gate_settled
+    reason: 其他 task event 类型不进入 gate 目录。
+  null_policy:
+    when: 窗口内无 gate_settled 事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 作为 gate_pass / gate_pass_code 的分母口径来源
+    - 判断门禁是否在真实跑
+  aliases:
+  - gate_total
+- id: retro.gate_pass
+  version: 1
+  title: Gate 通过数
+  description: task.gate_settled 中 verdict=pass 的事件数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: gates
+  population: task_events 中 kind=task.gate_settled 且 verdict=pass 的事件。
+  numerator: 窗口内 verdict=pass 的 gate_settled 事件数。
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: non_pass_verdict
+    reason: verdict 非 pass 的事件不计入通过数。
+  null_policy:
+    when: 窗口内无 pass 事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察 gate 首次通过产出
+    - 与 gate_pass_code 配合区分代码失败和基础设施红
+  aliases:
+  - gate_pass
+- id: retro.gate_pass_code
+  version: 1
+  title: 代码有效 Gate 通过率
+  description: gate_pass / (gate_total - gate_infra_red) * 100，保留 1 位小数；ci check 状态为 unknown/fail 的 gate 视为基础设施红并从分母排除。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 窗口内 task.gate_settled 且 ci check 未处于 unknown/fail 的 gate。
+  numerator: gate_pass 计数
+  denominator:
+    description: gate_total - gate_infra_red；gate_infra_red 为 verdict 非 pass 且 ci check 状态为 unknown/fail 的 gate 数
+  exclusions:
+  - code: gate_infra_red
+    reason: 基础设施红（ci check unknown/fail）不计入分母，避免把环境故障当代码问题。
+  - code: no_eligible_gate
+    reason: 排除 infra_red 后分母 <= 0 时不可评，不写 0。
+  null_policy:
+    when: gate_total - gate_infra_red <= 0
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 指导真实迭代质量判断（排除 infra 干扰）
+    - 作为 tide-retro / gate 回归观察的主口径
+  aliases:
+  - gate_pass_code
+- id: tide.stale_reap
+  version: 1
+  title: Stale Reap 会话数
+  description: 窗口内 opened_at 落桶且 close_reason=stale_reap 的合法 session_budget 行数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: sessions
+  population: session_budget 中 close_reason=stale_reap 且 opened_at 落桶的行。
+  numerator: 窗口内 stale_reap 会话数。
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: other_close_reason
+    reason: 非 stale_reap 的会话闭环不计入。
+  null_policy:
+    when: 窗口内无 stale_reap
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察被 stale 回收的无效会话规模
+    - 解释归因成本与有效成本差异
+  aliases:
+  - stale_reap
+- id: tide.eval.slot_hours_per_card_attributed
+  version: 1
+  title: 归因槽位小时/完成卡
+  description: 窗口内 done 的非 --merge 任务卡，按任务最早 done 事件归桶；汇总这些任务在 session_budget 的合法会话分钟（含 stale_reap）除 60 再除有会话的归因卡数，保留 2 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours/card
+  population: 窗口内最早 done 落桶的非 --merge 任务卡，且该 task 至少有一条 opened_at < now 的合法 session_budget 行。
+  numerator: 归因任务卡关联 session_budget 行分钟数之和（未闭会话按 now 计），/60 为小时。
+  denominator:
+    description: attributed_cards（窗口内最早 done 落桶且有会话记录的非 --merge 任务卡数）
+  exclusions:
+  - code: merge_cards
+    reason: --merge 卡不是独立交付，不参与归因。
+  - code: task_without_sessions
+    reason: 无 session_budget 记录的 done 任务不进入分母（无法归因成本）。
+  - code: zero_attributed_cards
+    reason: attributed_cards=0 时不可评，不写 0。
+  null_policy:
+    when: attributed_cards = 0
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 按交付结果归因的真实槽位成本
+    - 评估 18 槽位泵的单位产出成本
+  aliases:
+  - slot_hours_per_card_attributed
+- id: tide.eval.slot_hours_per_card_attributed_effective
+  version: 1
+  title: 有效归因槽位小时/完成卡
+  description: 在归因分钟中扣除 close_reason=stale_reap 的会话分钟后（下限 0），除 60 再除 attributed_cards，保留 2 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours/card
+  population: 与 tide.eval.slot_hours_per_card_attributed 相同的归因完成卡。
+  numerator: (归因 session_budget 分钟数 - 其中 stale_reap 分钟数) 下限 0 后 /60。
+  denominator:
+    description: attributed_cards（窗口内最早 done 落桶且有会话记录的非 --merge 任务卡数）
+  exclusions:
+  - code: merge_cards
+    reason: --merge 卡不是独立交付，不参与归因。
+  - code: task_without_sessions
+    reason: 无 session_budget 记录的 done 任务不进入分母。
+  - code: stale_reap_minutes
+    reason: stale_reap 会话分钟从分子扣除。
+  - code: zero_attributed_cards
+    reason: attributed_cards=0 时不可评，不写 0。
+  null_policy:
+    when: attributed_cards = 0
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 剔除 stale 会话浪费后的有效成本
+    - 与归因成本对比判断回收机制净收益
+  aliases:
+  - slot_hours_per_card_attributed_effective
+- id: tide.done_merges
+  version: 1
+  title: Merge 完成事件数
+  description: 窗口内 task_id 以 --merge 结尾的 done 事件数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 非 merge done 事件与 merge done 事件分列，不混入真实产出。
+  numerator: done_merges 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: merge_cards
+    reason: excluded by merge_cards policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 识别合并事件是否被误计入产能
+  aliases:
+  - done_merges
+- id: tide.done_cards_aligned
+  version: 1
+  title: 同刻对齐完成卡数
+  description: 完整自然日桶内按完整日窗对齐的完成卡数（bench_obs 只收完整日，因此等于 done_cards）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 完整自然日 done 事件（非 merge）。
+  numerator: done_cards_aligned 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: partial_day
+    reason: excluded by partial_day policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 与 done_cards 对照，避免把部分日产能当完整日
+  aliases:
+  - done_cards_aligned
+- id: tide.queue_wait_p50
+  version: 1
+  title: Queue 等待中位数
+  description: 完成卡从 ledger created_at 到首次 >=60s claim 开始的中位分钟数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: 有 >=1 条 >=60s claim 且 created_at 可用的完成卡。
+  numerator: queue_wait_p50 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: invalid_timing
+    reason: excluded by invalid_timing policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无有效样本
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 定位派发前排队是否是吞吐瓶颈
+  aliases:
+  - queue_wait_p50
+- id: tide.exec_p50
+  version: 1
+  title: 执行中位数
+  description: 完成卡从首次 claim 开始到末次 claim 关闭的中位分钟数（仅 >=60s claim）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: 有 >=1 条 >=60s claim 的完成卡。
+  numerator: exec_p50 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: invalid_timing
+    reason: excluded by invalid_timing policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无有效样本
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断单卡执行耗时是否恶化
+  aliases:
+  - exec_p50
+- id: tide.gate_wait_p50
+  version: 1
+  title: Gate 等待中位数
+  description: 完成卡从末次 claim 关闭到该任务首次 gate_settled 的中位分钟数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: 有 >=60s claim 且窗口内有 gate 的完成卡。
+  numerator: gate_wait_p50 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: missing_gate
+    reason: excluded by missing_gate policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无有效样本
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 识别 CI/门禁等待是否拉长周期
+  aliases:
+  - gate_wait_p50
+- id: tide.cycle_p50
+  version: 1
+  title: Cycle 中位数
+  description: 完成卡从 ledger created_at 到 done 事件的中位分钟数（仅 >=60s claim 的卡）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: 有 >=60s claim 且 created_at <= done 的完成卡。
+  numerator: cycle_p50 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: invalid_cycle
+    reason: excluded by invalid_cycle policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无有效样本
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察端到端交付周期
+  aliases:
+  - cycle_p50
+- id: tide.cycle_cards
+  version: 1
+  title: Cycle 可评卡数
+  description: window.cycle 样本的完成卡数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 有 >=60s claim 且 created_at <= done 的完成卡。
+  numerator: cycle_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: noop_only
+    reason: excluded by noop_only policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断周期中位数样本是否足够
+  aliases:
+  - cycle_cards
+- id: tide.gate_infra_red
+  version: 1
+  title: 基础设施红 Gate 数
+  description: verdict 非 pass 且 ci check 为 unknown/fail 的 gate 事件数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: gates
+  population: window 内 gate_settled 事件。
+  numerator: gate_infra_red 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: infra_red_share
+    reason: excluded by infra_red_share policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 区分代码失败与基础设施失败
+  aliases:
+  - gate_infra_red
+- id: tide.gate_code_fail
+  version: 1
+  title: 代码失败 Gate 数
+  description: verdict 非 pass 且 ci check 非 unknown/fail 的 gate 事件数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: gates
+  population: window 内 gate_settled 事件。
+  numerator: gate_code_fail 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: infra_red_share
+    reason: excluded by infra_red_share policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 指导真实代码修复
+  aliases:
+  - gate_code_fail
+- id: tide.gate_pass_raw
+  version: 1
+  title: Gate 原始通过率
+  description: gate_pass / gate_total * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: window 内 gate_settled 事件。
+  numerator: gate_pass_raw 的分子口径见描述
+  denominator:
+    description: gate_total 计数
+  exclusions:
+  - code: infra_red_share
+    reason: excluded by infra_red_share policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 与 gate_pass_code 对照评估基础设施干扰
+  aliases:
+  - gate_pass_raw
+- id: tide.gate_infra_red_share
+  version: 1
+  title: 基础设施红 Gate 占比
+  description: gate_infra_red / gate_total * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: window 内 gate_settled 事件。
+  numerator: gate_infra_red_share 的分子口径见描述
+  denominator:
+    description: gate_total 计数
+  exclusions:
+  - code: infra_red_share
+    reason: excluded by infra_red_share policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 量化 CI 基础设施问题占比
+  aliases:
+  - gate_infra_red_share
+- id: tide.session_p50_min
+  version: 1
+  title: 会话时长中位数
+  description: 窗口内 opened 的合法会话（closed_at 为空按 now）时长中位数（分钟）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: window 内 opened 且 closed>=opened 的 session_budget。
+  numerator: session_p50_min 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: invalid_session_bounds
+    reason: excluded by invalid_session_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无有效样本
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察会话时长是否异常拉长
+  aliases:
+  - session_p50_min
+- id: tide.stale_reap_pct
+  version: 1
+  title: Stale Reap 会话占比
+  description: stale_reap / sessions * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: window 内合法 session_budget。
+  numerator: stale_reap_pct 的分子口径见描述
+  denominator:
+    description: sessions 计数
+  exclusions:
+  - code: other_close_reason
+    reason: excluded by other_close_reason policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断会话回收异常比例
+  aliases:
+  - stale_reap_pct
+- id: tide.stale_reap_minutes
+  version: 1
+  title: Stale Reap 分钟数
+  description: window 内 stale_reap 会话时长总和（分钟，保留 1 位）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: window 内 opened 且 close_reason=stale_reap 的合法会话。
+  numerator: stale_reap_minutes 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: other_close_reason
+    reason: excluded by other_close_reason policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 量化被回收会话浪费的时间
+  aliases:
+  - stale_reap_minutes
+- id: tide.stale_reap_minutes_pct
+  version: 1
+  title: Stale Reap 时长占比
+  description: stale_reap_minutes / harness_minutes * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: window 内合法 session_budget 的时长。
+  numerator: stale_reap_minutes_pct 的分子口径见描述
+  denominator:
+    description: harness_minutes
+  exclusions:
+  - code: invalid_session_bounds
+    reason: excluded by invalid_session_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 量化无效会话对槽时的占比
+  aliases:
+  - stale_reap_minutes_pct
+- id: tide.harness_minutes
+  version: 1
+  title: Harness 会话分钟数
+  description: 窗口内合法会话时长总和，四舍五入为整数分钟。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: window 内合法 session_budget。
+  numerator: harness_minutes 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: invalid_session_bounds
+    reason: excluded by invalid_session_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 作为槽位利用率分子
+  aliases:
+  - harness_minutes
+- id: tide.harness_min_per_done
+  version: 1
+  title: 每完成卡 Harness 分钟
+  description: harness_minutes / done_cards，四舍五入整数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes/card
+  population: 同一自然日的 harness_minutes 与 done_cards。
+  numerator: harness_min_per_done 的分子口径见描述
+  denominator:
+    description: harness_minutes
+  exclusions:
+  - code: done_cards=0 或 invalid_session_bounds
+    reason: excluded by done_cards=0 或 invalid_session_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断单卡槽时成本
+  aliases:
+  - harness_min_per_done
+- id: tide.claims
+  version: 1
+  title: Claim 数
+  description: 按 started_at 落桶的已关闭 claim 数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: claims
+  population: window 内 started 的 closed claim。
+  numerator: claims 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: invalid_claim_bounds
+    reason: excluded by invalid_claim_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察认领次数与 noop 占比
+  aliases:
+  - claims
+- id: tide.noop_claims
+  version: 1
+  title: No-op Claim 数
+  description: 关闭时长 < 60 秒的 claim 数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: claims
+  population: window 内 started 的合法 claim。
+  numerator: noop_claims 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: invalid_claim_bounds
+    reason: excluded by invalid_claim_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 识别无效 claim
+  aliases:
+  - noop_claims
+- id: tide.noop_minutes
+  version: 1
+  title: No-op Claim 分钟数
+  description: 关闭时长 < 60 秒 claim 的分钟总和（保留 1 位）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: window 内 started 的合法 claim。
+  numerator: noop_minutes 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: invalid_claim_bounds
+    reason: excluded by invalid_claim_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 量化无效 claim 的耗时
+  aliases:
+  - noop_minutes
+- id: tide.invalid_claims
+  version: 1
+  title: 非法 Claim 数
+  description: closed_at < started_at 的脏 claim 数（仅计数、不入时长）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: claims
+  population: window 内 started 的 claim。
+  numerator: invalid_claims 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: clean_claim_bounds
+    reason: excluded by clean_claim_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 暴露并发写覆盖等数据质量问题
+  aliases:
+  - invalid_claims
+- id: tide.noop_pct
+  version: 1
+  title: No-op Claim 占比
+  description: noop_claims / claims * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: window 内合法 claim。
+  numerator: noop_pct 的分子口径见描述
+  denominator:
+    description: claims 计数
+  exclusions:
+  - code: invalid_claim_bounds
+    reason: excluded by invalid_claim_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断认领有效率
+  aliases:
+  - noop_pct
+- id: tide.refusals
+  version: 1
+  title: 预算拒绝数
+  description: session_budget_refusals 中 at 落桶的记录数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: refusals
+  population: window 内 session_budget_refusals。
+  numerator: refusals 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: out_of_window
+    reason: excluded by out_of_window policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断会话预算是否经常拒绝
+  aliases:
+  - refusals
+- id: tide.ci_pending_cards
+  version: 1
+  title: CI 冻结卡数
+  description: 窗口内 task.skip_ci_pending 事件按 task_id 去重计数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: window 内 task.skip_ci_pending 事件。
+  numerator: ci_pending_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: duplicate_events
+    reason: excluded by duplicate_events policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 解释完成卡下降的外部阻塞
+  aliases:
+  - ci_pending_cards
+- id: tide.forced_closed_cards
+  version: 1
+  title: 强制关波卡数
+  description: 窗口内 task.wave_forced_closed 事件按 task_id 去重计数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: window 内 task.wave_forced_closed 事件。
+  numerator: forced_closed_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: duplicate_events
+    reason: excluded by duplicate_events policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 解释外部强制收口对产出的影响
+  aliases:
+  - forced_closed_cards
+- id: tide.attributed_cards
+  version: 1
+  title: 归因完成卡数
+  description: 当天完成且存在合法会话的卡数（按任务全部会话归因）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: window 内完成的非 merge 卡。
+  numerator: attributed_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: no_sessions
+    reason: excluded by no_sessions policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断归因成本样本是否足够
+  aliases:
+  - attributed_cards
+- id: tide.attributed_session_minutes
+  version: 1
+  title: 归因会话分钟数
+  description: 当天完成卡对应的全部合法会话分钟（保留 1 位）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: window 内完成且存在合法会话的卡。
+  numerator: attributed_session_minutes 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: no_sessions
+    reason: excluded by no_sessions policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 按完成卡归因真实槽时
+  aliases:
+  - attributed_session_minutes
+- id: tide.attributed_stale_reap_minutes
+  version: 1
+  title: 归因 Stale 分钟数
+  description: 归因会话中 stale_reap 的分钟数（保留 1 位）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: window 内完成卡归因会话。
+  numerator: attributed_stale_reap_minutes 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: other_close_reason
+    reason: excluded by other_close_reason policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口内无样本/事件
+    result: 写数值 0（计数为零是已知事实）
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 按完成卡归因无效槽时
+  aliases:
+  - attributed_stale_reap_minutes
+- id: tide.attributed_stale_reap_pct
+  version: 1
+  title: 归因 Stale 占比
+  description: attributed_stale_reap_minutes / attributed_session_minutes * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: window 内完成卡归因会话。
+  numerator: attributed_stale_reap_pct 的分子口径见描述
+  denominator:
+    description: attributed_session_minutes
+  exclusions:
+  - code: no_sessions
+    reason: excluded by no_sessions policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 判断归因成本中无效占比
+  aliases:
+  - attributed_stale_reap_pct
+- id: tide.slot_util_pct
+  version: 1
+  title: 槽位利用率
+  description: harness_minutes / (18 * 1440) * 100，保留 1 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 完整自然日 18 槽位目标与合法会话。
+  numerator: slot_util_pct 的分子口径见描述
+  denominator:
+    description: 18 * 1440 槽位分钟
+  exclusions:
+  - code: invalid_session_bounds
+    reason: excluded by invalid_session_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察 18 槽位泵利用率
+  aliases:
+  - slot_util_pct
+- id: tide.slot_hours_per_card
+  version: 1
+  title: 槽位小时/完成卡
+  description: harness_minutes / 60 / done_cards，保留 2 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours/card
+  population: 同一自然日的 harness_minutes 与 done_cards。
+  numerator: slot_hours_per_card 的分子口径见描述
+  denominator:
+    description: done_cards 计数
+  exclusions:
+  - code: zero_done_cards
+    reason: excluded by zero_done_cards policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 观察总槽时成本
+  aliases:
+  - slot_hours_per_card
+- id: tide.effective_slot_hours_per_card
+  version: 1
+  title: 有效槽位小时/完成卡
+  description: max(0, harness_minutes - stale_reap_minutes) / 60 / done_cards，保留 2 位小数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours/card
+  population: 同一自然日的 harness_minutes、stale_reap_minutes 与 done_cards。
+  numerator: effective_slot_hours_per_card 的分子口径见描述
+  denominator:
+    description: done_cards 计数
+  exclusions:
+  - code: zero_done_cards
+    reason: excluded by zero_done_cards policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 分母 <= 0 或不可用
+    result: value=null，quality.status=no_denominator，并记录 gap
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_snapshots
+  decision_use:
+    supports:
+    - 剔除 stale 回收后的有效成本
+  aliases:
+  - effective_slot_hours_per_card
+- id: tide.batch.window_days
+  version: 1
+  title: 批指标窗口天数
+  description: 滚动窗口天数（Tide eval v2 batch_metrics.window_days，通常 7）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: days
+  population: Tide eval v2 滚动批指标窗口。
+  numerator: window_days 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: rolling_window
+    reason: excluded by rolling_window policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: 窗口配置缺失
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 确认批指标的滚动窗口口径
+  aliases:
+  - window_days
+- id: tide.batch.intra_change_concurrency
+  version: 1
+  title: 批内并发度
+  description: 同一 change 内非 merge 卡 claim 区间的时间加权并发（Σ n·dt / ∪dt）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: concurrency
+  population: 7d 滚动窗口内 change 作用域卡 claim。
+  numerator: intra_change_concurrency 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: fixture_task
+    reason: excluded by fixture_task policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察 change 内并行程度
+  aliases:
+  - intra_change_concurrency
+- id: tide.batch.intra_change_parallel_share
+  version: 1
+  title: 批内并行时间占比
+  description: 同一 change 内并发 >=2 的时间占活跃时间比例（%）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 7d 滚动窗口内 change 作用域卡 claim。
+  numerator: intra_change_parallel_share 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: fixture_task
+    reason: excluded by fixture_task policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察批内并行时间占比
+  aliases:
+  - intra_change_parallel_share
+- id: tide.batch.intra_change_active_changes
+  version: 1
+  title: 批内活跃 Change 数
+  description: 窗口内有非 merge 卡 claim 的 change 数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: changes
+  population: 7d 滚动窗口内 change 作用域卡 claim。
+  numerator: intra_change_active_changes 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: fixture_task
+    reason: excluded by fixture_task policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 判断批内活跃 change 样本量
+  aliases:
+  - intra_change_active_changes
+- id: tide.batch.landing_wait_share_p50
+  version: 1
+  title: 落地等待占比 P50
+  description: merge 卡等待最后一张非 merge 卡 done 的时长 / change cycle 的中位数（%）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 7d 滚动窗口内有 merge done 的 change。
+  numerator: landing_wait_share_p50 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: no_merge_done
+    reason: excluded by no_merge_done policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 定位落地等待是否拖慢交付
+  aliases:
+  - landing_wait_share_p50
+- id: tide.batch.landing_wait_weighted_share
+  version: 1
+  title: 加权落地等待占比
+  description: Σ落地等待时长 / Σchange cycle（%）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 7d 滚动窗口内有 merge done 的 change。
+  numerator: landing_wait_weighted_share 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: no_merge_done
+    reason: excluded by no_merge_done policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 评估落地等待总体占比
+  aliases:
+  - landing_wait_weighted_share
+- id: tide.batch.landing_wait_p50_min
+  version: 1
+  title: 落地等待 P50（分钟）
+  description: merge 卡落地等待时长中位数（分钟）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: 7d 滚动窗口内有 merge done 的 change。
+  numerator: landing_wait_p50_min 的分子口径见描述
+  denominator:
+    description: 无分母（中位数）
+  exclusions:
+  - code: no_merge_done
+    reason: excluded by no_merge_done policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察落地等待绝对时长
+  aliases:
+  - landing_wait_p50_min
+- id: tide.batch.landing_wait_p90_min
+  version: 1
+  title: 落地等待 P90（分钟）
+  description: merge 卡落地等待时长 P90（分钟）。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: minutes
+  population: 7d 滚动窗口内有 merge done 的 change。
+  numerator: landing_wait_p90_min 的分子口径见描述
+  denominator:
+    description: 无分母（分位数）
+  exclusions:
+  - code: no_merge_done
+    reason: excluded by no_merge_done policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察长尾落地等待
+  aliases:
+  - landing_wait_p90_min
+- id: tide.batch.landing_wait_n
+  version: 1
+  title: 落地等待样本数
+  description: 可评估落地等待的 change 数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: changes
+  population: 7d 滚动窗口内有 merge done 的 change。
+  numerator: landing_wait_n 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: no_merge_done
+    reason: excluded by no_merge_done policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 判断落地等待样本是否足够
+  aliases:
+  - landing_wait_n
+- id: tide.batch.merge_backlog_cards
+  version: 1
+  title: 积压 Merge 卡数
+  description: 窗口内未完成且在等待 merge 的卡数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 7d 滚动窗口内未 done 的 merge 卡。
+  numerator: merge_backlog_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: done_merge_cards
+    reason: excluded by done_merge_cards policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 识别 merge 积压
+  aliases:
+  - merge_backlog_cards
+- id: tide.batch.merge_backlog_hours
+  version: 1
+  title: 积压 Merge 小时数
+  description: 未完成 merge 卡等待小时数总和。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours
+  population: 7d 滚动窗口内未 done 的 merge 卡。
+  numerator: merge_backlog_hours 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: done_merge_cards
+    reason: excluded by done_merge_cards policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 量化 merge 积压时长
+  aliases:
+  - merge_backlog_hours
+- id: tide.batch.ci_collateral_wait_hours
+  version: 1
+  title: CI 连带冻结小时数
+  description: CI 冻结卡导致的等待小时数总和。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours
+  population: 7d 滚动窗口内 CI 冻结卡。
+  numerator: ci_collateral_wait_hours 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: no_ci_skip
+    reason: excluded by no_ci_skip policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 量化 CI 冻结影响
+  aliases:
+  - ci_collateral_wait_hours
+- id: tide.batch.ci_wait_ongoing_hours
+  version: 1
+  title: 进行中 CI 等待小时数
+  description: 当前仍处于 CI 等待状态的卡等待小时数总和。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours
+  population: 7d 滚动窗口内 CI 等待卡。
+  numerator: ci_wait_ongoing_hours 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: no_ci_skip
+    reason: excluded by no_ci_skip policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察仍在等待的 CI 阻塞
+  aliases:
+  - ci_wait_ongoing_hours
+- id: tide.batch.ci_wait_cards
+  version: 1
+  title: CI 等待卡数
+  description: 窗口内经历 CI 等待的卡数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 7d 滚动窗口内 CI 等待卡。
+  numerator: ci_wait_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: no_ci_skip
+    reason: excluded by no_ci_skip policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察 CI 阻塞规模
+  aliases:
+  - ci_wait_cards
+- id: tide.batch.ci_skip_events
+  version: 1
+  title: CI 跳过事件数
+  description: 窗口内 task.skip_ci_pending 事件数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: events
+  population: 7d 滚动窗口内 task.skip_ci_pending 事件。
+  numerator: ci_skip_events 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: out_of_window
+    reason: excluded by out_of_window policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察 CI 冻结频率
+  aliases:
+  - ci_skip_events
+- id: tide.batch.ci_skip_cards
+  version: 1
+  title: CI 跳过卡数
+  description: 窗口内 task.skip_ci_pending 事件按 task_id 去重计数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 7d 滚动窗口内 task.skip_ci_pending 事件。
+  numerator: ci_skip_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: duplicate_events
+    reason: excluded by duplicate_events policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察受影响卡数
+  aliases:
+  - ci_skip_cards
+- id: tide.batch.rework_settled_ratio
+  version: 1
+  title: 返工结算比例
+  description: 窗口内 rework 结算与总结算的比例。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: ratio
+  population: 7d 滚动窗口内 task_events 结算事件。
+  numerator: rework_settled_ratio 的分子口径见描述
+  denominator:
+    description: 总结算事件数
+  exclusions:
+  - code: no_settled_events
+    reason: excluded by no_settled_events policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察返工占比
+  aliases:
+  - rework_settled_ratio
+- id: tide.batch.rework_claim_share
+  version: 1
+  title: 返工 Claim 占比
+  description: claimed.mode=rework 的 claim 占全部 claim 比例。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 7d 滚动窗口内 task_claims。
+  numerator: rework_claim_share 的分子口径见描述
+  denominator:
+    description: claim 总数
+  exclusions:
+  - code: no_claims
+    reason: excluded by no_claims policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察返工认领占比
+  aliases:
+  - rework_claim_share
+- id: tide.batch.rework_slot_share
+  version: 1
+  title: 返工槽位占比
+  description: pull-slots 日志中 rework 模式运行时长占全部运行时长比例。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 7d 滚动窗口内 pull-slots 运行记录。
+  numerator: rework_slot_share 的分子口径见描述
+  denominator:
+    description: 全部运行时长
+  exclusions:
+  - code: no_pull_slots
+    reason: excluded by no_pull_slots policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察返工占用槽位比例
+  aliases:
+  - rework_slot_share
+- id: tide.batch.forced_closed_events
+  version: 1
+  title: 强制关波事件数
+  description: 窗口内 task.wave_forced_closed 事件数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: events
+  population: 7d 滚动窗口内 task.wave_forced_closed 事件。
+  numerator: forced_closed_events 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: out_of_window
+    reason: excluded by out_of_window policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察强制关波频率
+  aliases:
+  - forced_closed_events
+- id: tide.batch.forced_closed_cards
+  version: 1
+  title: 强制关波卡数
+  description: 窗口内 task.wave_forced_closed 事件按 task_id 去重计数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: cards
+  population: 7d 滚动窗口内 task.wave_forced_closed 事件。
+  numerator: forced_closed_cards 的分子口径见描述
+  denominator:
+    description: 无分母（计数型指标）
+  exclusions:
+  - code: duplicate_events
+    reason: excluded by duplicate_events policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察强制关波影响卡数
+  aliases:
+  - forced_closed_cards
+- id: tide.batch.stale_reap_slot_hours
+  version: 1
+  title: Stale 回收槽位小时
+  description: 窗口内 stale_reap 会话占用的槽位小时数。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: hours
+  population: 7d 滚动窗口内 stale_reap 会话。
+  numerator: stale_reap_slot_hours 的分子口径见描述
+  denominator:
+    description: 无分母（读数型指标）
+  exclusions:
+  - code: other_close_reason
+    reason: excluded by other_close_reason policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 量化无效槽位浪费
+  aliases:
+  - stale_reap_slot_hours
+- id: tide.batch.stale_reap_slot_share
+  version: 1
+  title: Stale 回收槽位占比
+  description: 窗口内 stale_reap 槽位小时占全部槽位小时比例。
+  owner:
+    domain_id: tide
+    team: tide
+  status: active
+  kind: metric
+  unit: percent
+  population: 7d 滚动窗口内合法会话。
+  numerator: stale_reap_slot_share 的分子口径见描述
+  denominator:
+    description: 全部槽位小时
+  exclusions:
+  - code: invalid_session_bounds
+    reason: excluded by invalid_session_bounds policy in Tide eval v2 / bench_obs evaluator
+  null_policy:
+    when: Tide eval v2 源快照为 null 或滚动块不可用
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - window_days
+  - window_start
+  - window_end
+  - as_of
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.tide:compute_tide_batch_snapshots
+  decision_use:
+    supports:
+    - 观察无效槽位比例
+  aliases:
+  - stale_reap_slot_share

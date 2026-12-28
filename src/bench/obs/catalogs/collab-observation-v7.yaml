@@ -1,0 +1,1358 @@
+schema: bench-observation-catalog/v1
+catalog_id: collab-observation
+catalog_release_id: collab-observation-v7
+version: '7'
+published_by: zhiyantai-observation
+description: 'Collab long-term collaboration observation catalog v7: 35 metrics adapted from paas-tide docs/long-term-collaboration-metrics.yaml
+  (facet.collab_metric_snapshots).'
+definitions:
+- id: collab.north_star_continuation_success_rate
+  version: 1
+  title: 长期任务接力成功率（北极星）
+  description: 新会话或新 harness 加载 context pack 后，在不重复询问已有目标/决策/标准的前提下产生至少一条 有效进展事件或完成交接，并且引用可回溯的接力次数占合格接力机会数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: continuity / rolling_14d'
+  numerator: 成功接力次数
+  denominator:
+    description: 合格接力机会数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: &id001
+  - bucket
+  - window_size
+  - tenant
+  - harness
+  - role
+  - profile_id
+  - profile_version
+  - generation
+  - git_sha
+  - blueprint_version
+  - window_start
+  - window_end
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 north_star_continuation_success_rate（continuity）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - north_star_continuation_success_rate
+  source_family: continuity
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.narrative_projection_lag_p95_seconds
+  version: 1
+  title: 叙事投影延迟 P95
+  description: 叙事事件从源发生到落库的延迟 P95；自动投影启用后同时记录 tick 级延迟。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: seconds
+  population: 'Collab long-term collaboration metric catalog v7: continuity / rolling_24h'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 narrative_projection_lag_p95_seconds（continuity）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - narrative_projection_lag_p95_seconds
+  source_family: continuity
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.stale_narrative_ratio
+  version: 1
+  title: 过期叙事占比
+  description: 超过新鲜度 SLO（默认 5 分钟，可按 profile 配置）仍未投影最新源变化的活跃叙事占活跃叙事总数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: continuity / window_end'
+  numerator: 过期活跃叙事数
+  denominator:
+    description: 活跃叙事总数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 stale_narrative_ratio（continuity）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - stale_narrative_ratio
+  source_family: continuity
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: planned
+  source_guardrail: false
+- id: collab.auto_projection_coverage_rate
+  version: 1
+  title: 自动投影覆盖率
+  description: 由常驻自动投影产生的事件数占全部投影事件数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: continuity / rolling_24h'
+  numerator: 自动投影产生的事件数
+  denominator:
+    description: 全部投影事件数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 auto_projection_coverage_rate（continuity）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - auto_projection_coverage_rate
+  source_family: continuity
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: planned
+  source_guardrail: false
+- id: collab.context_pack_load_rate
+  version: 1
+  title: 上行上下文包加载率
+  description: 成功加载 context pack 的合格智能体会话占全部合格智能体会话的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: continuity / rolling_24h'
+  numerator: 成功加载 context pack 的合格会话数
+  denominator:
+    description: 全部合格智能体会话数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 context_pack_load_rate（continuity）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - context_pack_load_rate
+  source_family: continuity
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.context_budget_compliance_rate
+  version: 1
+  title: 上下文预算合规率
+  description: 裁剪后不超过配置 token 预算的 context pack 请求数占全部 context pack 请求数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: continuity / rolling_24h'
+  numerator: 未超预算的 context pack 请求数
+  denominator:
+    description: 全部 context pack 请求数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 context_budget_compliance_rate（continuity）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - context_budget_compliance_rate
+  source_family: continuity
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.memory_writeback_coverage_rate
+  version: 1
+  title: 永忆/知识库回写覆盖率
+  description: 已成功回写永忆（fd-memory）或文档库的合格 digest/决策数占全部合格 digest/决策数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: memory_knowledge / rolling_7d'
+  numerator: 回写成功的合格 digest/决策数
+  denominator:
+    description: 全部合格 digest/决策数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 memory_writeback_coverage_rate（memory_knowledge）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - memory_writeback_coverage_rate
+  source_family: memory_knowledge
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.memory_reuse_rate
+  version: 1
+  title: 长期记忆复用率
+  description: 至少引用 1 条永忆/知识库条目的 context pack 数占全部已加载 context pack 数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: memory_knowledge / rolling_14d'
+  numerator: 引用至少 1 条永忆/知识库条目的 context pack 数
+  denominator:
+    description: 全部已加载 context pack 数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 memory_reuse_rate（memory_knowledge）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - memory_reuse_rate
+  source_family: memory_knowledge
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.knowledge_citation_valid_rate
+  version: 1
+  title: 知识引用有效率
+  description: 抽检中可解析、权限合法且未失效的引用数占抽检引用总数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: memory_knowledge / rolling_7d'
+  numerator: 有效引用数
+  denominator:
+    description: 抽检引用总数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 knowledge_citation_valid_rate（memory_knowledge）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - knowledge_citation_valid_rate
+  source_family: memory_knowledge
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.memory_writeback_failure_rate
+  version: 1
+  title: 记忆回写失败率
+  description: 回写失败 job 数占回写 job 总数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: memory_knowledge / rolling_24h'
+  numerator: 回写失败 job 数
+  denominator:
+    description: 回写 job 总数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 memory_writeback_failure_rate（memory_knowledge）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - memory_writeback_failure_rate
+  source_family: memory_knowledge
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.attention_queue_pending_count
+  version: 1
+  title: 待拍板项数量
+  description: 窗口结束时处于 pending 的 attention item 数。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: count
+  population: 'Collab long-term collaboration metric catalog v7: decisions / window_end'
+  numerator: pending attention item 数
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 attention_queue_pending_count（decisions）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - attention_queue_pending_count
+  source_family: decisions
+  source_kind: gauge
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.pending_decision_age_p95_hours
+  version: 1
+  title: 待拍板等待时长 P95
+  description: 窗口结束时 pending 项从创建到窗口结束的等待时长 P95。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: hours
+  population: 'Collab long-term collaboration metric catalog v7: decisions / window_end'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 pending_decision_age_p95_hours（decisions）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - pending_decision_age_p95_hours
+  source_family: decisions
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.decision_latency_p95_hours
+  version: 1
+  title: 决策延迟 P95
+  description: 窗口内已决策项从创建到拍板的时长 P95。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: hours
+  population: 'Collab long-term collaboration metric catalog v7: decisions / rolling_7d'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 decision_latency_p95_hours（decisions）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - decision_latency_p95_hours
+  source_family: decisions
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.overdue_decision_rate
+  version: 1
+  title: 逾期决策占比
+  description: 超过 deadline 的 pending 项占 pending 项总数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: decisions / window_end'
+  numerator: 超过 deadline 的 pending 项数
+  denominator:
+    description: pending 项总数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 overdue_decision_rate（decisions）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - overdue_decision_rate
+  source_family: decisions
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.decision_closeout_rate
+  version: 1
+  title: 决策闭环率
+  description: 已同时写入叙事事件、智语话题与 agent_messages 关联记录的决策数占窗口内已决策项数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: decisions / rolling_7d'
+  numerator: 三处闭环完整的决策数
+  denominator:
+    description: 窗口内已决策项数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 decision_closeout_rate（decisions）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - decision_closeout_rate
+  source_family: decisions
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: planned
+  source_guardrail: false
+- id: collab.standards_catalog_coverage_rate
+  version: 1
+  title: 标准目录覆盖率
+  description: 已编目且有 owner、版本/哈希、适用范围的生效标准数占发现的适用标准总数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: standards / window_end'
+  numerator: 已完整编目的生效标准数
+  denominator:
+    description: 发现的适用标准总数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 standards_catalog_coverage_rate（standards）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - standards_catalog_coverage_rate
+  source_family: standards
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: planned
+  source_guardrail: false
+- id: collab.standard_reference_resolution_rate
+  version: 1
+  title: 标准引用解析率
+  description: 能解析到生效版本的叙事/上下文标准引用数占全部标准引用数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: standards / rolling_24h'
+  numerator: 解析到生效版本的引用数
+  denominator:
+    description: 全部标准引用数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 standard_reference_resolution_rate（standards）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - standard_reference_resolution_rate
+  source_family: standards
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.standard_drift_count
+  version: 1
+  title: 标准漂移计数
+  description: 指向被取代或未批准版本的标准引用数，目标为 0。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: count
+  population: 'Collab long-term collaboration metric catalog v7: standards / window_end'
+  numerator: 漂移引用数
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 standard_drift_count（standards）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - standard_drift_count
+  source_family: standards
+  source_kind: count
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: available
+  source_guardrail: false
+- id: collab.standard_revision_lead_time_p95_hours
+  version: 1
+  title: 标准修订周期 P95
+  description: 窗口内已批准标准修订从提议到批准的时长 P95。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: hours
+  population: 'Collab long-term collaboration metric catalog v7: standards / rolling_30d'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 standard_revision_lead_time_p95_hours（standards）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - standard_revision_lead_time_p95_hours
+  source_family: standards
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: planned
+  source_guardrail: false
+- id: collab.goal_round_verified_rate
+  version: 1
+  title: Goal 轮次验证通过率
+  description: 以 verified（含真实证据）收口的 Goal Loop 轮次数占已关闭轮次数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_14d'
+  numerator: 以 verified 收口的轮次数
+  denominator:
+    description: 已关闭轮次数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 goal_round_verified_rate（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - goal_round_verified_rate
+  source_family: self_iteration
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.change_verified_rate
+  version: 1
+  title: Change/故事验证通过率
+  description: 通过验证并留下证据链的 change/故事数占已关闭 change/故事数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_14d'
+  numerator: 验证通过且证据链完整的 change/故事数
+  denominator:
+    description: 已关闭 change/故事数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 change_verified_rate（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - change_verified_rate
+  source_family: self_iteration
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.iteration_rework_rate
+  version: 1
+  title: 迭代返工率
+  description: 验证后被退回、重开或拒绝的迭代数占已验证迭代数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_14d'
+  numerator: 验证后被退回/重开/拒绝的迭代数
+  denominator:
+    description: 已验证迭代数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 iteration_rework_rate（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - iteration_rework_rate
+  source_family: self_iteration
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.time_to_verified_p95_hours
+  version: 1
+  title: 到验证通过时长 P95
+  description: 窗口内达到 verified 的对象从创建到验证通过的时长 P95。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: hours
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_14d'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 time_to_verified_p95_hours（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - time_to_verified_p95_hours
+  source_family: self_iteration
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.human_intervention_rate
+  version: 1
+  title: 人工介入率
+  description: 需要人工解阻或拍板才能关闭的轮次数占已关闭轮次数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_14d'
+  numerator: 需要人工解阻/拍板才能关闭的轮次数
+  denominator:
+    description: 已关闭轮次数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 human_intervention_rate（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - human_intervention_rate
+  source_family: self_iteration
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.cost_per_verified_change_tokens
+  version: 1
+  title: 单次验证通过变更 Token 成本
+  description: 已验证 change 消耗的 token 总数除以已验证 change 数；无 token 账本时值为 null。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: tokens
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_14d'
+  numerator: 已验证 change 消耗的 token 总数
+  denominator:
+    description: 已验证 change 数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 cost_per_verified_change_tokens（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - cost_per_verified_change_tokens
+  source_family: self_iteration
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.iteration_regression_rate
+  version: 1
+  title: 迭代回退率
+  description: 出现护栏或主指标回退的世代/企业对比次数占全部对比次数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: self_iteration / rolling_30d'
+  numerator: 出现回退的对比次数
+  denominator:
+    description: 全部对比次数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 iteration_regression_rate（self_iteration）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - iteration_regression_rate
+  source_family: self_iteration
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: planned
+  source_guardrail: false
+- id: collab.unread_age_p95_hours
+  version: 1
+  title: 最旧未读时长 P95
+  description: 活跃读者/叙事的最旧未读事件从发生到窗口结束的时长 P95。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: hours
+  population: 'Collab long-term collaboration metric catalog v7: experience / window_end'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 unread_age_p95_hours（experience）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - unread_age_p95_hours
+  source_family: experience
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.notification_ack_rate
+  version: 1
+  title: 通知已读/确认率
+  description: 被打开或标记已读的通知数占已送达通知数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: experience / rolling_7d'
+  numerator: 被打开/标记已读的通知数
+  denominator:
+    description: 已送达通知数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 notification_ack_rate（experience）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - notification_ack_rate
+  source_family: experience
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.notification_ack_latency_p50_minutes
+  version: 1
+  title: 通知确认延迟中位数
+  description: 已确认通知从送达到确认的中位时长。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: minutes
+  population: 'Collab long-term collaboration metric catalog v7: experience / rolling_7d'
+  numerator: 见 definition
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 notification_ack_latency_p50_minutes（experience）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - notification_ack_latency_p50_minutes
+  source_family: experience
+  source_kind: percentile
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.noise_ratio
+  version: 1
+  title: 信息噪音比
+  description: 被静音、标记无用或超出 profile 节奏的推送数占已送达推送数的比例；依赖显式反馈机制。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: experience / rolling_14d'
+  numerator: 被静音/标记无用/超出节奏的推送数
+  denominator:
+    description: 已送达推送数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 noise_ratio（experience）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - noise_ratio
+  source_family: experience
+  source_kind: rate
+  source_direction: lower_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.profile_adoption_rate
+  version: 1
+  title: 交互 Profile 采用率
+  description: 使用显式非默认 profile 的活跃视图/会话数占全部活跃视图/会话数的比例。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: experience / rolling_14d'
+  numerator: 使用显式非默认 profile 的活跃视图/会话数
+  denominator:
+    description: 全部活跃视图/会话数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 profile_adoption_rate（experience）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - profile_adoption_rate
+  source_family: experience
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold: null
+  source_status: partial
+  source_guardrail: false
+- id: collab.cross_tenant_leak_incidents
+  version: 1
+  title: 跨租户泄露事件
+  description: 被测试或审计发现的跨租户读取/引用记忆、知识或指标的事件数；必须为 0。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: count
+  population: 'Collab long-term collaboration metric catalog v7: guardrail / window_end'
+  numerator: 跨租户泄露事件数
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 cross_tenant_leak_incidents（guardrail）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - cross_tenant_leak_incidents
+  source_family: guardrail
+  source_kind: count
+  source_direction: lower_is_better
+  source_threshold:
+    op: eq
+    value: 0
+  source_status: available
+  source_guardrail: true
+- id: collab.unapproved_standard_effective_count
+  version: 1
+  title: 未批准标准生效计数
+  description: 出现在生效上下文或生效指针中的未批准标准修订数；必须为 0。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: count
+  population: 'Collab long-term collaboration metric catalog v7: guardrail / window_end'
+  numerator: 未批准却生效的标准修订数
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 unapproved_standard_effective_count（guardrail）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - unapproved_standard_effective_count
+  source_family: guardrail
+  source_kind: count
+  source_direction: lower_is_better
+  source_threshold:
+    op: eq
+    value: 0
+  source_status: planned
+  source_guardrail: true
+- id: collab.metric_snapshot_completeness
+  version: 1
+  title: 指标快照完整率
+  description: 必填维度齐全且已定义指标均有值或显式 null 的快照数占全部快照数的比例；必须为 1。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: 'Collab long-term collaboration metric catalog v7: guardrail / window_end'
+  numerator: 合格快照数
+  denominator:
+    description: 全部快照数
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 metric_snapshot_completeness（guardrail）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - metric_snapshot_completeness
+  source_family: guardrail
+  source_kind: rate
+  source_direction: higher_is_better
+  source_threshold:
+    op: eq
+    value: 1
+  source_status: planned
+  source_guardrail: true
+- id: collab.projection_error_budget_minutes
+  version: 1
+  title: 投影错误预算分钟数
+  description: 每 24 小时自动投影不可用或持续失败累计分钟数；超过 profile 配置阈值告警。
+  owner:
+    domain_id: collab
+    workspace_id: collaboration-metrics
+    owner: collab-team
+  status: active
+  kind: metric
+  unit: minutes
+  population: 'Collab long-term collaboration metric catalog v7: guardrail / rolling_24h'
+  numerator: 自动投影不可用/持续失败累计分钟
+  denominator:
+    description: 无分母 / 非比率指标
+  exclusions:
+  - code: source_missing_or_partial
+    reason: Source data_quality status is surfaces as snapshot quality partial/unavailable; values are never fabricated.
+  null_policy:
+    when: Source snapshot value is null or data_quality status is missing/error
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions: *id001
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.collab:compute_collab_snapshots
+  decision_use:
+    supports:
+    - 判断长期协作指标 projection_error_budget_minutes（guardrail）的走势与退化
+    - 与 Tide 交付/运维观测在同一天然日与 cohort 维度上对齐
+  aliases:
+  - projection_error_budget_minutes
+  source_family: guardrail
+  source_kind: gauge
+  source_direction: lower_is_better
+  source_threshold:
+    op: configured_by_profile
+    value: profile.projectionErrorBudgetMinutes
+  source_status: planned
+  source_guardrail: true

@@ -1,0 +1,244 @@
+"""Solution-ops collector: read existing facet + platform domain-ops endpoints.
+
+All metric values and statuses come verbatim from the existing solution-ops/v1
+builders exposed on facet's HTTP service. Endpoints that are unreachable/503
+are recorded as facts with available=false and explicit gaps; evaluator turns
+them into unavailable snapshots (never zeros).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .. import store
+from ..contracts import iso_utc
+from ..evaluators.solution_ops import compute_solution_ops_snapshots
+
+COLLECTOR_ID = "solution_ops"
+COLLECTOR_VERSION = "0.1.0"
+CATALOG_ID = "solution-ops-observation"
+OWNER = {"domain_id": "solution_ops", "workspace_id": "solution-ops", "owner": "platform-team"}
+SOURCE_COLLECTOR_ID = "solution_ops.http"
+SH_TZ = ZoneInfo("Asia/Shanghai")
+
+ENDPOINTS = [
+    ("facet", "/api/solution/facet/ops"),
+    ("serious-social", "/api/solution/serious-social/ops"),
+    ("yizuo-platform", "/api/solution/yizuo-platform/ops"),
+    ("marketing", "/api/solution/marketing/ops"),
+    ("wanxing", "/api/solution/wanxing/ops"),
+    ("investment-research", "/api/solution/investment-research/ops"),
+]
+
+
+def _fetch(url: str, timeout_s: float = 12.0) -> tuple[int, Any | None, str | None]:
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "bench-obs-solution-ops/0.1"})
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return resp.status, json.loads(raw), None
+            except json.JSONDecodeError as exc:
+                return resp.status, None, f"invalid JSON: {exc}"
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        return exc.code, None, f"HTTP {exc.code}: {body}".strip()
+    except Exception as exc:
+        return 0, None, f"{type(exc).__name__}: {exc}"
+
+
+def _parse_iso_ms(value: Any) -> int | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def _base_fact(*, tenant_id, fact_id, event_id, occurred_ms, payload, domain, source_url):
+    ts = iso_utc(datetime.fromtimestamp(occurred_ms / 1000, tz=timezone.utc))
+    return {
+        "fact_id": fact_id,
+        "tenant_id": tenant_id,
+        "event_id": event_id,
+        "schema_name": "solution_ops.ops_snapshot",
+        "schema_version": 1,
+        "occurred_at": ts,
+        "recorded_at": ts,
+        "owner": dict(OWNER),
+        "source": {
+            "system": "facet",
+            "table_or_endpoint": "/api/solution/*/ops",
+            "collector_id": SOURCE_COLLECTOR_ID,
+            "collector_version": COLLECTOR_VERSION,
+            "record_key": f"{domain}:{occurred_ms}",
+        },
+        "subject": {"kind": "solution_domain", "key": domain},
+        "dimensions": {},
+        "payload": payload,
+        "evidence_refs": [source_url],
+    }
+
+
+def collect_solution_ops(
+    obs_conn,
+    *,
+    tenant_id: str = "finddata",
+    base_url: str | None = None,
+    days: int = 30,
+    end_date: str | None = None,
+    metric_ids: list[str] | None = None,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    now_dt = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
+    now_sh = now_dt.astimezone(SH_TZ)
+    started_iso = iso_utc(now_dt)
+    end_day = date.fromisoformat(end_date) if end_date else now_sh.date()
+    days = max(1, min(90, int(days)))
+    start_day = end_day - timedelta(days=days - 1)
+    base = (base_url or os.environ.get("FACET_OPS_BASE_URL") or "http://127.0.0.1:3155").rstrip("/")
+
+    catalog = store.latest_catalog(obs_conn, CATALOG_ID)
+    if catalog is None:
+        raise RuntimeError("no catalog release published for solution-ops-observation; publish catalog first")
+    catalog_digest = catalog["digest"]
+
+    facts: list[dict[str, Any]] = []
+    gaps: list[dict[str, str]] = []
+    produced_domains: list[str] = []
+    reached = 0
+    for domain, path in ENDPOINTS:
+        url = f"{base}{path}"
+        http_status, body, error = _fetch(url)
+        generated_at_ms = now_ms
+        available = False
+        error_code = ""
+        error_detail = ""
+        report: dict[str, Any] | None = None
+        if http_status == 200 and isinstance(body, dict) and body.get("available") is True and body.get("schema") == "solution-ops/v1":
+            report = body
+            available = True
+            reached += 1
+            produced_domains.append(domain)
+            parsed_ms = _parse_iso_ms(body.get("generated_at"))
+            if parsed_ms is not None:
+                generated_at_ms = parsed_ms
+        else:
+            if http_status == 0:
+                error_code = "endpoint_unreachable"
+            elif http_status != 200:
+                error_code = f"upstream_http_{http_status}"
+            elif not isinstance(body, dict):
+                error_code = "invalid_response"
+            elif body.get("schema") != "solution-ops/v1":
+                error_code = "schema_mismatch"
+            elif body.get("available") is not True:
+                error_code = "upstream_unavailable"
+            else:
+                error_code = "invalid_response"
+            error_detail = error or str(body)[:300] if isinstance(body, dict) else (error or "invalid response")
+            gaps.append({"code": error_code, "dimension": domain, "detail": error_detail})
+        bucket_date = datetime.fromtimestamp(generated_at_ms / 1000, tz=timezone.utc).astimezone(SH_TZ).date()
+        if not (start_day <= bucket_date <= end_day):
+            # Historical backfill only covers existing report timestamps; an
+            # unreachable endpoint today still belongs to today's bucket.
+            bucket_date = end_day
+        bucket = bucket_date.isoformat()
+        metrics = report.get("metrics") if isinstance(report, dict) and isinstance(report.get("metrics"), list) else []
+        status = (
+            str(((report or {}).get("evaluation") or {}).get("status") or "ok")
+            if available
+            else "unavailable"
+        )
+        payload = {
+            "domain": domain,
+            "bucket": bucket,
+            "generated_at_ms": generated_at_ms,
+            "status": status,
+            "available": available,
+            "error_code": error_code,
+            "error_detail": error_detail,
+            "source_url": path,
+            "metrics": metrics,
+            "report": report if report is not None else {},
+        }
+        facts.append(
+            _base_fact(
+                tenant_id=tenant_id,
+                fact_id=f"solution_ops.ops_snapshot:{domain}:{bucket}:{generated_at_ms}",
+                event_id=f"solution_ops:{domain}:{bucket}:{generated_at_ms}",
+                occurred_ms=now_ms,
+                payload=payload,
+                domain=domain,
+                source_url=url,
+            )
+        )
+
+    if facts:
+        store.insert_facts(obs_conn, facts)
+    facts_total_after = store.count_facts(obs_conn, tenant_id)
+    snapshots = compute_solution_ops_snapshots(
+        obs_conn,
+        tenant_id=tenant_id,
+        catalog_release=catalog,
+        start_date=start_day.isoformat(),
+        end_date=end_day.isoformat(),
+        metric_ids=metric_ids,
+        now_ms=now_ms,
+    )
+    results = [store.insert_snapshot_if_changed(obs_conn, snap) for snap in snapshots]
+    inserted = sum(1 for r in results if r["inserted"])
+    health = {
+        "run_id": str(uuid.uuid4()),
+        "collector_id": COLLECTOR_ID,
+        "tenant_id": tenant_id,
+        "started_at": started_iso,
+        "finished_at": iso_utc(datetime.now(timezone.utc)),
+        "status": "ok" if reached == len(ENDPOINTS) else "degraded",
+        "facts_written": len(facts),
+        "declared_dimensions": [d for d, _ in ENDPOINTS],
+        "produced_dimensions": produced_domains,
+        "gaps": gaps,
+        "source_reconciliation": {
+            "base_url": base,
+            "endpoints_reached": reached,
+            "endpoints_total": len(ENDPOINTS),
+            "range_from": start_day.isoformat(),
+            "range_to": end_day.isoformat(),
+            "facts_total_after": facts_total_after,
+        },
+        "catalog_digest": catalog_digest,
+        "collector_version": COLLECTOR_VERSION,
+        "late_arrival_detected": False,
+    }
+    store.write_health(obs_conn, health)
+    return {
+        "tenant_id": tenant_id,
+        "base_url": base,
+        "range": {"from_date": start_day.isoformat(), "to_date": end_day.isoformat()},
+        "catalog": {"catalog_release_id": catalog["catalog_release_id"], "digest": catalog_digest},
+        "facts": {"produced": len(facts), "facts_total_after": facts_total_after},
+        "snapshots": {"total": len(results), "inserted": inserted, "unchanged": len(results) - inserted},
+        "gaps": gaps,
+        "health_run_id": health["run_id"],
+    }
+
+
+__all__ = ["COLLECTOR_ID", "COLLECTOR_VERSION", "CATALOG_ID", "ENDPOINTS", "collect_solution_ops"]

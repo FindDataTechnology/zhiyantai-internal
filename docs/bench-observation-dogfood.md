@@ -172,3 +172,44 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 本阶段只复用运维层 20 条；不把 FACET ontology 的 25 条旧 `tide.*`/`retro.*` 定义直接导入 bench_obs（与 Tide eval v2 冲突，待标 deprecated + alias）。
 - host/facet 源快照是日桶覆盖写、瞬时/近窗读数，payload 保留精确 `taken_at_ms`；后续训练需按瞬时特征/时间戳处理，不能当日均值。
 - 下一步（P1.2）：把 Tide eval v2 剩余 41 日字段 + 23 批字段迁入 catalog；之后再接 collab（先过滤 catalog v7 + 补调度）、solution-ops（先修 3155 挂载）和 pack/agent telemetry。
+## 9. 四域统一接入（2026-12-28，P2 全量）
+
+用户确认“全部做吧”后，在 P1/P1.1 基础上完成 Tide 全量、Collab、solution-ops、Pack/Agent 四个领域；均复用现有权威指标层，不重算口径、不伪造 0。
+
+### 9.1 Tide 全量（catalog v2，64 定义）
+
+- 新增 `scripts/export_tide_catalog_v2.py` 生成 `src/bench/obs/catalogs/tide-observation-v2.yaml`：41 个自然日定义（保留旧 9 个 ID）+ 23 个 batch 定义 = 64；`catalog.py` seed 切到 v2；已发布 `tide-observation-v2`，digest `8d2c561c0bb878da7c5a6f99d74b41384b68f08020ac24e5229181223e22d466`。
+- 重写 `evaluators/tide.py` 与 `collectors/tide.py`，对齐 `paas-tide/lib/tide-eval-v2.js` 的关键细节：百分比字段 ×100、hours/card 先 `/60`、`done_cards_aligned` 按当前上海 minute-of-day 截断、claims cutoff、session/task 事实全历史加载、batch fact_id 含 `taken_at_ms`、`tide_eval_v2_snapshots.payload` 按 `payload::jsonb ? 'batch_metrics'` 解析；`store.insert_snapshot_if_changed` 对同单元格新快照使旧 active 失效。
+- 回填实测：`collect --days 30 --to 2026-12-27` 后 Tide active cells = 41×30 日 + 23 batch = 1253；与 live `node scripts/tide-eval-report.mjs --days 30 --json` 在同一 `now_ms=1798420034034` 对拍 11-29..12-27 共 **1189/1189 字段完全一致**。12-28 为 partial 日，不产出日字段快照，只入 batch 滚动快照。
+
+### 9.2 Collab（catalog v7，35 定义）
+
+- 新增 `scripts/export_collab_catalog.py`（读取 `paas-tide/docs/long-term-collaboration-metrics.yaml`）生成 `collab-observation-v7.yaml`，35 个 `collab.<metric_id>` 定义；已发布 `collab-observation-v7`，digest `a9903a173dd4cca7f712f171711392ab52d065a42eb1fc22b7a4d5ba8f374542`。
+- 新增 `collectors/collab.py` + `evaluators/collab.py`：按最新 catalog_version、按 `(metric_id, window_size, 上海日)` 取最新 `computed_at` 源快照；`data_quality.status` 映射 `ok/partial/unavailable/no_denominator`，null 保留 gap，不写假 0；同日新 run 通过同 cohort supersede 旧 active。
+- 自动采集：`scripts/bench_obs_local_collect.sh` 每小时先执行 `facet collab-metrics snapshot --window 14d` 和 `--window 24h`，再 `collect-collab`；实测 14d/24h 快照生成成功，`collect-collab` 入库 35×窗口源行；测试覆盖 ok/no_denominator 与同单元格 supersede。
+
+### 9.3 solution-ops（catalog v1，74 定义）
+
+- 在 `paas-tide` 修复并推送 gitee main `5819b759c6`：`server/routes/domain-ops.js` 的 `withZhiyuDb`/`withMarketingDb` PG fallback，且 `facet/index.js` 挂载 `registerDomainOpsRoutes`；本机 3155 加 `ZHIYU_PG_URI` 并重载 launchd。
+- 新增 `scripts/export_solution_ops_catalog.py` 生成 `solution-ops-observation-v1.yaml`（6 域、27 个数字指标 + 8×6 checks/signals 计数 = 74 定义）；已发布 `solution-ops-observation-v1`，digest `7776cbedb8f37f9f30e7b691e815375247e2ffc779339b33bb367bbd1d596851`。
+- 新增 `collectors/solution_ops.py` + `evaluators/solution_ops.py`：复用 `/api/solution/*/ops` 的 `solution-ops/v1` 报告；实测本机 3155 facet/serious-social/yizuo-platform/marketing 200，wanxing（远程抖动）/investment-research（`fd-daas-mcp` 不可达）503 → 该域指标写 `null + unavailable + upstream_http_503`，不伪造绿。
+- 已实采 6 域 fact / 74 snapshots；测试覆盖 facet 报告数值与不可达域 gap。
+
+### 9.4 Pack/Agent（catalog v1，31 定义）
+
+- FACET 侧（paas-tide gitee main `fff516e859`，本机 3155 已激活 `fff516e85972`）：
+  - `facet/pack-monitoring.js`：把最新发布版本的 `monitoring` 声明编译为机器可读对象（`executable:false` / `requires_operator_review:true`，诚实保留自由文本判据，校验错误逐条保留）。
+  - `facet/agent-monitoring.js`：接入 `createAgentEventBus`（JSONL append）+ `createMonitoringAdapter`（12 指标 + 4 告警规则），事件/告警/快照落 `facet_monitoring.agent_events/agent_alerts/agent_snapshots` 并支持 24h 重放；ACP 回合写 `main.pack_usage_events`（真实 `outcome/duration_ms`）；读 `subagent_usage_events`、`task_costs`、`billing_snapshots` 既有台账，缺失时显式 unavailable/no_denominator。
+  - 新增读面：`GET /api/agent/monitoring`、`GET /api/solution/pack-monitoring/ops`、`GET /api/agent/monitoring/usage`；本地事件入口 `POST /api/agent/monitoring/events`（loopback 或 token）。
+- 本机实测（第一手真实数据）：
+  - 最新发布 Pack 中 **12 个**声明 monitoring、共 **60 条** anomaly_criteria、0 无效声明、12 个 `severity_default=high`；
+  - `packs.billing_snapshots` 3 个用户、最新余额合计 `$101,039,995.66`（含 1 亿 trial 余额，原文保留）；
+  - 通过 3155 ACP 新建本地会话 `acp-my6los9a-202fe9`（doubao）并跑完真实回合（`durationMs=9357`，回复 ok），产生 `agent.lifecycle.started` + `task.execution.completed` 2 条事件与 1 条 `main.pack_usage_events`（`outcome=done`, `duration_ms=9357`, `agent_id=doubao`, `user_email=owner@local`）；
+  - `/api/solution/pack-monitoring/ops` 实测：`usage_turns_total=1`、`usage_success_rate=1`、`usage_avg_duration_ms=9357`、`agent_heartbeat_seconds=16`、`agent_error_rate_5m=0`、`monitoring_declared_packs=12`；
+  - `task_flows.task_costs` 无行 → `pack.task_cost_usd_total=null, unavailable, no_task_cost_rows`；ACP 回合未返回 token usage → `pack.agent_tokens_per_turn_avg=null, no_denominator, no_agent_token_samples`（不写假 0）。
+- bench_obs 侧：新增 `scripts/export_pack_observation_catalog.py` 生成 31 条 `pack.*` 定义；已发布 `pack-observation-v1`，digest `7009b3faaf1230b2905026431e525ae1221c24e66ee60ff127f3faaf461606f8`；新增 `collectors/pack_agent.py` + `evaluators/pack_agent.py` + CLI `collect-pack-agent`；实采 31 facts / 31 snapshots，验证 `pack.usage_turns_total=1`、`pack.usage_avg_duration_ms=9357`、`pack.agent_heartbeat_seconds=21`、`pack.agent_tokens_per_turn_avg=null/no_denominator/no_agent_token_samples`、`pack.task_cost_usd_total=null/unavailable/no_task_cost_rows`。
+
+### 9.5 自动化与测试
+
+- `scripts/bench_obs_local_collect.sh` 已扩为五步：Tide → platform → Collab（snapshot 14d/24h + collect）→ solution-ops → Pack/Agent；单步失败记录日志并继续其余步骤，最后非零退出。
+- 测试：`pytest tests/test_bench_obs_contracts.py tests/test_bench_obs_runtime.py -q` → **13 passed**（新增 Collab、solution-ops、Pack/Agent 三组集成测试）；paas-tide `node --test facet/agent-monitoring.test.mjs facet/pack-monitoring.test.mjs test/domain-ops.test.mjs test/solution-ops.test.mjs` → 9 passed，`facet/acp-chat.test.mjs` → 13 passed，biome 通过。

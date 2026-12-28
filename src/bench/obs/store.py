@@ -377,6 +377,28 @@ def insert_snapshot_if_changed(conn: psycopg.Connection, snapshot: dict[str, Any
                 "bucket": snapshot["bucket"],
             }
         revision = (latest["revision"] + 1) if latest else 1
+        # A new catalog digest / definition version creates a new snapshot_id
+        # for the same logical cell; keep one active series, never expose both.
+        cur.execute(
+            """
+            UPDATE obs_metric_snapshots
+               SET invalidated_at = now(),
+                   invalidation_reason = 'superseded_by_same_cell_snapshot'
+             WHERE tenant_id = %s
+               AND definition_id = %s
+               AND bucket = %s
+               AND cohort_key = %s
+               AND snapshot_id <> %s
+               AND invalidated_at IS NULL
+            """,
+            (
+                snapshot["tenant_id"],
+                snapshot["definition_id"],
+                snapshot["bucket"],
+                snapshot["cohort_key"],
+                snapshot["snapshot_id"],
+            ),
+        )
         stored = dict(snapshot)
         stored["revision"] = revision
         cur.execute(

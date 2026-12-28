@@ -8,7 +8,7 @@ from typing import Any
 from . import store
 from .contracts import digest_of, load_catalog_file, validate_catalog
 
-SEED_CATALOG = Path(__file__).resolve().parent / "catalogs" / "tide-observation-v1.yaml"
+SEED_CATALOG = Path(__file__).resolve().parent / "catalogs" / "tide-observation-v2.yaml"
 
 
 def load_seed_catalog(path: str | Path | None = None) -> dict[str, Any]:

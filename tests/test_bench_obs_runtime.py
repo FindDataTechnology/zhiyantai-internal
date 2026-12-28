@@ -138,7 +138,9 @@ def _seed_source(dsn: str, day: date = date(2026, 12, 20)):
 
 def _collect(temp_db, *, days=2, end_date="2026-12-20", now_ms=None):
     start = day_start_ms(date.fromisoformat(end_date))
-    now_ms = now_ms if now_ms is not None else start + 2 * DAY_MS
+    # Next day 09:00 SH: complete days are evaluated with a realistic same-clock
+    # alignment (today_minute=540), matching tide-eval/v2's done_cards_aligned.
+    now_ms = now_ms if now_ms is not None else start + DAY_MS + 9 * 3_600_000
     with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
         with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
             result = collect_tide(
@@ -160,23 +162,51 @@ def test_collect_tide_is_accurate_idempotent_and_handles_zero_denominator(temp_d
     assert result["facts"]["source_rows_seen"]["task_events"] == 5
     assert result["facts"]["source_rows_seen"]["sessions_opened"] == 4
     assert result["facts"]["source_rows_seen"]["sessions_closed"] == 4
-    assert result["snapshots"]["total"] == 27
-    assert result["snapshots"]["inserted"] == 27
+    assert result["snapshots"]["total"] == 123
+    assert result["snapshots"]["inserted"] == 123
 
     conn = temp_db["conn"]
     conn.commit()
     day = "2026-12-20"
     expected = {
         "tide.done_cards": 1,
+        "tide.done_merges": 1,
+        "tide.done_cards_aligned": 1,
         "tide.sessions": 2,
         "tide.sessions_per_done_card": 2.0,
         "retro.gate_total": 2,
         "retro.gate_pass": 1,
+    }
+    expected.update({
+        "tide.gate_infra_red": 1,
+        "tide.gate_code_fail": 0,
+        "tide.gate_pass_raw": 50.0,
         "retro.gate_pass_code": 100.0,
+        "tide.gate_infra_red_share": 50.0,
         "tide.stale_reap": 1,
+        "tide.stale_reap_pct": 50.0,
+        "tide.stale_reap_minutes": 1.0,
+        "tide.harness_minutes": 61,
+        "tide.stale_reap_minutes_pct": 1.6,
+        "tide.harness_min_per_done": 61,
+        "tide.session_p50_min": 30.5,
+        "tide.cycle_cards": 0,
+        "tide.claims": 0,
+        "tide.noop_claims": 0,
+        "tide.invalid_claims": 0,
+        "tide.refusals": 0,
+        "tide.ci_pending_cards": 1,
+        "tide.forced_closed_cards": 0,
+        "tide.attributed_cards": 1,
+        "tide.attributed_session_minutes": 90.0,
+        "tide.attributed_stale_reap_minutes": 30.0,
+        "tide.attributed_stale_reap_pct": 33.3,
         "tide.eval.slot_hours_per_card_attributed": 1.5,
         "tide.eval.slot_hours_per_card_attributed_effective": 1.0,
-    }
+        "tide.slot_util_pct": 0.2,
+        "tide.slot_hours_per_card": 1.02,
+        "tide.effective_slot_hours_per_card": 1.0,
+    })
     for defn, exp in expected.items():
         rows = obs_query.list_snapshots(conn, definition_id=defn, from_date=day, to_date=day, tenant_id="finddata")
         assert len(rows) == 1, defn
@@ -191,13 +221,31 @@ def test_collect_tide_is_accurate_idempotent_and_handles_zero_denominator(temp_d
     for defn in (
         "tide.sessions_per_done_card",
         "retro.gate_pass_code",
+        "tide.gate_pass_raw",
+        "tide.gate_infra_red_share",
+        "tide.stale_reap_pct",
+        "tide.stale_reap_minutes_pct",
+        "tide.harness_min_per_done",
+        "tide.noop_pct",
+        "tide.attributed_stale_reap_pct",
         "tide.eval.slot_hours_per_card_attributed",
         "tide.eval.slot_hours_per_card_attributed_effective",
+        "tide.slot_hours_per_card",
+        "tide.effective_slot_hours_per_card",
     ):
         row = obs_query.list_snapshots(conn, definition_id=defn, from_date=empty_day, to_date=empty_day, tenant_id="finddata")[0]
         assert row["value"] is None
         assert row["quality"]["status"] == "no_denominator"
         assert row["quality"]["gaps"]
+    for defn in ("tide.queue_wait_p50", "tide.exec_p50", "tide.gate_wait_p50", "tide.cycle_p50", "tide.session_p50_min"):
+        row = obs_query.list_snapshots(conn, definition_id=defn, from_date=empty_day, to_date=empty_day, tenant_id="finddata")[0]
+        assert row["value"] is None
+        assert row["quality"]["status"] == "unavailable"
+        assert row["quality"]["gaps"][0]["code"] == "no_samples"
+    for defn in ("tide.slot_util_pct", "tide.harness_minutes", "tide.attributed_session_minutes"):
+        row = obs_query.list_snapshots(conn, definition_id=defn, from_date=empty_day, to_date=empty_day, tenant_id="finddata")[0]
+        assert row["value"] == 0
+        assert row["quality"]["status"] == "ok"
 
     health = obs_query.health(conn, tenant_id="finddata")
     assert health["status"] == "ok"
@@ -210,7 +258,7 @@ def test_collect_tide_is_accurate_idempotent_and_handles_zero_denominator(temp_d
     assert store.count_facts(conn, "finddata") == facts_before == 13
     assert result2["facts"]["produced"] == {}
     assert result2["snapshots"]["inserted"] == 0
-    assert result2["snapshots"]["unchanged"] == 27
+    assert result2["snapshots"]["unchanged"] == 123
 
 
 def test_collect_facet_metrics_reuses_platform_catalog_and_merges_catalogs(temp_db, tmp_path):
@@ -314,13 +362,13 @@ def test_collect_facet_metrics_reuses_platform_catalog_and_merges_catalogs(temp_
     assert facet_up[0]["quality"]["gaps"][0]["code"] == "collector_not_ok"
 
     tide_defs = obs_query.list_definitions(conn, domain="tide")
-    assert tide_defs["catalog_release_id"] == "tide-observation-v1"
-    assert len(tide_defs["definitions"]) == 9
+    assert tide_defs["catalog_release_id"] == "tide-observation-v2"
+    assert len(tide_defs["definitions"]) == 64
     platform_defs = obs_query.list_definitions(conn, domain="platform")
     assert platform_defs["catalog_release_id"] == "platform-observation-v1"
     assert len(platform_defs["definitions"]) == 20
     combined = obs_query.list_definitions(conn)
-    assert combined["definition_count"] == 29
+    assert combined["definition_count"] == 84
     assert len(combined["catalogs"]) == 2
 
     # Idempotent rerun: no duplicate facts, no new snapshot revisions.
@@ -366,9 +414,9 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         r = client.get("/api/v1/obs/definitions?domain=tide", headers=_HEADERS)
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["catalog_release_id"] == "tide-observation-v1"
+        assert body["catalog_release_id"] == "tide-observation-v2"
         assert body["digest"] == result["catalog"]["digest"]
-        assert len(body["definitions"]) == 9
+        assert len(body["definitions"]) == 64
 
         r = client.get("/api/v1/obs/snapshots", params={"definition": "tide.done_cards", "from": "2026-12-20", "to": "2026-12-20"}, headers=_HEADERS)
         assert r.status_code == 200, r.text
@@ -388,9 +436,373 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert r.status_code == 200, r.text
         assert r.json()["status"] == "ok"
 
-        r = client.get("/api/v1/obs/catalog-release?release_id=tide-observation-v1", headers=_HEADERS)
+        r = client.get("/api/v1/obs/catalog-release?release_id=tide-observation-v2", headers=_HEADERS)
         assert r.status_code == 200, r.text
-        assert r.json()["catalog_release_id"] == "tide-observation-v1"
+        assert r.json()["catalog_release_id"] == "tide-observation-v2"
 
         r = client.get("/api/v1/obs/definitions")
         assert r.status_code in (401, 403)
+
+def test_collect_pack_agent_reuses_report_and_marks_null_unavailable(temp_db, monkeypatch):
+    from src.bench.obs.collectors import pack_agent as pack_agent_collector
+
+    pack_catalog = (
+        Path(__file__).resolve().parents[1]
+        / "src/bench/obs/catalogs/pack-observation-v1.yaml"
+    )
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn, path=pack_catalog)
+
+    generated_at = "2026-12-28T02:00:00Z"
+    now_ms = int(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    catalog = obs_catalog.load_seed_catalog(pack_catalog)
+    metrics = []
+    for defn in catalog["definitions"]:
+        short = defn["id"].removeprefix("pack.")
+        if short == "usage_success_rate":
+            metrics.append({"id": short, "value": 1.0, "status": "ok", "threshold": ">= 0.95"})
+        elif short == "usage_error_rate":
+            metrics.append({"id": short, "value": 0.0, "status": "ok", "threshold": "<= 0.05"})
+        elif short == "agent_tokens_per_turn_avg":
+            metrics.append(
+                {
+                    "id": short,
+                    "value": None,
+                    "status": "no_denominator",
+                    "gap_code": "no_agent_token_samples",
+                    "detail": "no token samples",
+                }
+            )
+        elif short == "task_cost_usd_total":
+            metrics.append(
+                {
+                    "id": short,
+                    "value": None,
+                    "status": "unavailable",
+                    "gap_code": "no_task_cost_rows",
+                    "detail": "task_costs empty",
+                }
+            )
+        else:
+            metrics.append({"id": short, "value": 2, "status": "ok"})
+    report = {
+        "schema": "solution-ops/v1",
+        "domain": "pack-monitoring",
+        "generated_at": generated_at,
+        "available": True,
+        "source": "facet:pack-monitoring+agent-monitoring",
+        "evaluation": {"status": "warn", "counts": {"pass": 5, "warn": 1, "fail": 0, "blocked": 0}},
+        "monitoring": {"status": "pass", "counts": {"pass": 5, "warn": 0, "fail": 0, "blocked": 0}},
+        "metrics": metrics,
+    }
+    monkeypatch.setattr(pack_agent_collector, "_fetch", lambda url: (200, report, None))
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        result = pack_agent_collector.collect_pack_agent(
+            obs_conn,
+            tenant_id="finddata",
+            base_url="http://127.0.0.1:3155",
+            days=3,
+            end_date="2026-12-28",
+            now_ms=now_ms,
+        )
+    assert result["facts"]["metrics_seen"] == len(catalog["definitions"]) == 31
+    assert result["gaps"] == []
+    assert result["snapshots"]["total"] == 31
+    assert result["snapshots"]["inserted"] == 31
+
+    conn = temp_db["conn"]
+    conn.commit()
+    ok = obs_query.list_snapshots(
+        conn,
+        definition_id="pack.usage_success_rate",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert ok["value"] == 1.0
+    assert ok["quality"]["status"] == "ok"
+    nd = obs_query.list_snapshots(
+        conn,
+        definition_id="pack.agent_tokens_per_turn_avg",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert nd["value"] is None
+    assert nd["quality"]["status"] == "no_denominator"
+    assert nd["quality"]["gaps"][0]["code"] == "no_agent_token_samples"
+    unavailable = obs_query.list_snapshots(
+        conn,
+        definition_id="pack.task_cost_usd_total",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert unavailable["value"] is None
+    assert unavailable["quality"]["status"] == "unavailable"
+    assert unavailable["quality"]["gaps"][0]["code"] == "no_task_cost_rows"
+
+    # Endpoint unavailable → marker fact expands to unavailable snapshots, never zeros.
+    now_ms2 = now_ms + 60_000
+    monkeypatch.setattr(pack_agent_collector, "_fetch", lambda url: (503, None, "HTTP 503: offline"))
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        result2 = pack_agent_collector.collect_pack_agent(
+            obs_conn,
+            tenant_id="finddata",
+            base_url="http://127.0.0.1:3155",
+            days=3,
+            end_date="2026-12-28",
+            now_ms=now_ms2,
+        )
+    assert result2["facts"]["produced"] == 1
+    assert result2["gaps"][0]["code"] == "upstream_http_503"
+    conn.commit()
+    down = obs_query.list_snapshots(
+        conn,
+        definition_id="pack.usage_success_rate",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert down["value"] is None
+    assert down["quality"]["status"] == "unavailable"
+    assert down["quality"]["gaps"][0]["code"] == "upstream_http_503"
+
+
+def test_collect_collab_preserves_quality_and_supersedes_same_cell(temp_db):
+    from src.bench.obs.collectors.collab import collect_collab
+
+    collab_catalog = (
+        Path(__file__).resolve().parents[1]
+        / "src/bench/obs/catalogs/collab-observation-v7.yaml"
+    )
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn, path=collab_catalog)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE collab_metric_snapshots (
+                    metric_id TEXT, cohort_key TEXT, metric_schema_version INT,
+                    catalog_version INT, definition_version INT, generation INT,
+                    blueprint_version TEXT, git_sha TEXT, profile_id TEXT,
+                    profile_version TEXT, tenant_id TEXT, harness TEXT, role TEXT,
+                    window_start BIGINT, window_end BIGINT, window_size TEXT,
+                    value DOUBLE PRECISION, numerator DOUBLE PRECISION,
+                    denominator DOUBLE PRECISION, source_counts JSONB,
+                    data_quality JSONB, metric_meta JSONB, computed_at BIGINT,
+                    updated_at BIGINT
+                )
+                """
+            )
+            end_ms = int(datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            start_ms = end_ms - 14 * 86_400_000
+            rows = [
+                (
+                    "north_star_continuation_success_rate",
+                    "cohort-a",
+                    1,
+                    7,
+                    1,
+                    1,
+                    "v1",
+                    "deadbeef",
+                    "p1",
+                    "1",
+                    "default",
+                    "doubao",
+                    "steward",
+                    start_ms,
+                    end_ms,
+                    "14d",
+                    0.8,
+                    4.0,
+                    5.0,
+                    Jsonb({"runs": 5}),
+                    Jsonb({"status": "ok"}),
+                    Jsonb({"unit": "ratio"}),
+                    end_ms,
+                    end_ms,
+                ),
+                (
+                    "change_verified_rate",
+                    "cohort-b",
+                    1,
+                    7,
+                    1,
+                    1,
+                    "v1",
+                    "deadbeef",
+                    "p1",
+                    "1",
+                    "default",
+                    "doubao",
+                    "reviewer",
+                    start_ms,
+                    end_ms,
+                    "14d",
+                    None,
+                    None,
+                    None,
+                    Jsonb({"runs": 0}),
+                    Jsonb({"status": "no_denominator", "reason": "no_verified_runs", "note": "no eligible runs"}),
+                    Jsonb({"unit": "ratio"}),
+                    end_ms,
+                    end_ms,
+                ),
+            ]
+            for row in rows:
+                cur.execute(
+                    """
+                    INSERT INTO collab_metric_snapshots VALUES (
+                        %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                    )
+                    """,
+                    row,
+                )
+        conn.commit()
+
+    now_ms = int(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
+            result = collect_collab(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=3,
+                end_date="2026-12-28",
+                now_ms=now_ms,
+            )
+    assert result["facts"]["produced"] == 2
+    assert result["snapshots"]["total"] == 2
+    conn = temp_db["conn"]
+    conn.commit()
+    ok = obs_query.list_snapshots(
+        conn,
+        definition_id="collab.north_star_continuation_success_rate",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert ok["value"] == pytest.approx(0.8)
+    assert ok["quality"]["status"] == "ok"
+    nd = obs_query.list_snapshots(
+        conn,
+        definition_id="collab.change_verified_rate",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert nd["value"] is None
+    assert nd["quality"]["status"] == "no_denominator"
+    assert nd["quality"]["gaps"][0]["code"] == "no_verified_runs"
+
+    # Newer snapshot in the same (metric, window, Shanghai day) cell supersedes the old one.
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
+        with source_conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE collab_metric_snapshots
+                SET value = 0.9, computed_at = %s, updated_at = %s
+                WHERE metric_id = 'north_star_continuation_success_rate'
+                """,
+                (now_ms + 1000, now_ms + 1000),
+            )
+        source_conn.commit()
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
+            result2 = collect_collab(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=3,
+                end_date="2026-12-28",
+                now_ms=now_ms + 2000,
+            )
+    assert result2["facts"]["produced"] == 2
+    conn.commit()
+    latest = obs_query.list_snapshots(
+        conn,
+        definition_id="collab.north_star_continuation_success_rate",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )
+    assert len(latest) == 1
+    assert latest[0]["value"] == pytest.approx(0.9)
+
+
+def test_collect_solution_ops_reuses_reports_and_marks_unreachable_domains(temp_db, monkeypatch):
+    from src.bench.obs.collectors import solution_ops as solution_ops_collector
+
+    sol_catalog = (
+        Path(__file__).resolve().parents[1]
+        / "src/bench/obs/catalogs/solution-ops-observation-v1.yaml"
+    )
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn, path=sol_catalog)
+    catalog = obs_catalog.load_seed_catalog(sol_catalog)
+    facet_metrics = []
+    facet_counts = {"pass": 0, "warn": 0, "fail": 0, "blocked": 0}
+    for defn in catalog["definitions"]:
+        if not defn["id"].startswith("solution_ops.facet."):
+            continue
+        suffix = defn["id"].removeprefix("solution_ops.facet.")
+        if suffix.startswith("checks_") or suffix.startswith("signals_"):
+            facet_counts[suffix.split("_", 1)[1]] += 1
+        else:
+            facet_metrics.append({"id": suffix, "value": 7, "status": "ok"})
+    generated_at = "2026-12-28T02:00:00Z"
+    facet_report = {
+        "schema": "solution-ops/v1",
+        "domain": "facet",
+        "generated_at": generated_at,
+        "available": True,
+        "source": "facet:packs-db",
+        "evaluation": {"available": True, "status": "pass", "counts": facet_counts, "summary": "ok"},
+        "monitoring": {"available": True, "status": "pass", "counts": facet_counts, "summary": "ok"},
+        "metrics": facet_metrics,
+    }
+
+    def fake_fetch(url):
+        if url.endswith("/api/solution/facet/ops"):
+            return 200, facet_report, None
+        return 503, None, f"HTTP 503: unreachable {url.rsplit('/', 2)[-2]}"
+
+    monkeypatch.setattr(solution_ops_collector, "_fetch", fake_fetch)
+    now_ms = int(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        result = solution_ops_collector.collect_solution_ops(
+            obs_conn,
+            tenant_id="finddata",
+            base_url="http://127.0.0.1:3155",
+            days=3,
+            end_date="2026-12-28",
+            now_ms=now_ms,
+        )
+    assert result["facts"]["produced"] == 6
+    assert result["snapshots"]["total"] == len(catalog["definitions"])
+    assert len(result["gaps"]) == 5
+    conn = temp_db["conn"]
+    conn.commit()
+    ok = obs_query.list_snapshots(
+        conn,
+        definition_id="solution_ops.facet.facet_packs",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert ok["value"] == 7
+    assert ok["quality"]["status"] == "ok"
+    down_def = next(
+        d["id"] for d in catalog["definitions"] if d["id"].startswith("solution_ops.serious-social.")
+    )
+    down = obs_query.list_snapshots(
+        conn,
+        definition_id=down_def,
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert down["value"] is None
+    assert down["quality"]["status"] == "unavailable"
+    assert down["quality"]["gaps"][0]["code"] == "upstream_http_503"

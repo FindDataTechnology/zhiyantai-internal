@@ -32,10 +32,14 @@ from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
     DEFAULT_SNAPSHOT_PATH,
     collect_facet_metrics,
 )
+from src.bench.obs.collectors.collab import collect_collab  # noqa: E402
+from src.bench.obs.collectors.solution_ops import collect_solution_ops  # noqa: E402
+from src.bench.obs.collectors.pack_agent import collect_pack_agent  # noqa: E402
 from src.bench.obs.collectors.tide import collect_tide, rebuild_snapshots  # noqa: E402
 from src.bench.obs.contracts import validate_catalog  # noqa: E402
 
 DEFAULT_TIDE_DSN = "postgresql://chengsishi@127.0.0.1:5432/tide"
+DEFAULT_FACET_DSN = "postgresql://chengsishi@127.0.0.1:5432/facet"
 
 
 def _print(payload) -> None:
@@ -82,6 +86,55 @@ def cmd_collect_facet_metrics(args) -> int:
             snapshot_path=args.snapshot or None,
             tenant_id=args.tenant,
             include_partial=args.include_partial,
+        )
+    _print(result)
+    return 0
+
+
+def cmd_collect_collab(args) -> int:
+    facet_dsn = (
+        args.facet_dsn
+        or os.environ.get("FACET_DSN")
+        or os.environ.get("FACET_DATABASE_URL")
+        or DEFAULT_FACET_DSN
+    )
+    with store.connect(args.dsn or None) as obs_conn:
+        with psycopg.connect(facet_dsn, row_factory=dict_row) as source_conn:
+            result = collect_collab(
+                obs_conn,
+                source_conn,
+                tenant_id=args.tenant,
+                days=args.days,
+                end_date=args.to,
+                metric_ids=args.metric or None,
+            )
+    _print(result)
+    return 0
+
+
+def cmd_collect_solution_ops(args) -> int:
+    with store.connect(args.dsn or None) as obs_conn:
+        result = collect_solution_ops(
+            obs_conn,
+            tenant_id=args.tenant,
+            base_url=args.base_url,
+            days=args.days,
+            end_date=args.to,
+            metric_ids=args.metric or None,
+        )
+    _print(result)
+    return 0
+
+
+def cmd_collect_pack_agent(args) -> int:
+    with store.connect(args.dsn or None) as obs_conn:
+        result = collect_pack_agent(
+            obs_conn,
+            tenant_id=args.tenant,
+            base_url=args.base_url,
+            days=args.days,
+            end_date=args.to,
+            metric_ids=args.metric or None,
         )
     _print(result)
     return 0
@@ -171,6 +224,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="also ingest today's (still overwritten) Asia/Shanghai bucket",
     )
     p.set_defaults(func=cmd_collect_facet_metrics)
+
+    p = sub.add_parser("collect-collab", help="collect Collab metric snapshots into bench_obs")
+    p.add_argument("--facet-dsn", default=None)
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--to", dest="to", default=None, help="inclusive end date YYYY-MM-DD (default today SH)")
+    p.add_argument("--metric", action="append", default=None)
+    p.set_defaults(func=cmd_collect_collab)
+
+    p = sub.add_parser("collect-solution-ops", help="collect existing solution-ops/v1 domain reports")
+    p.add_argument("--base-url", default=None, help="FACET HTTP base (default http://127.0.0.1:3155)")
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--to", dest="to", default=None, help="inclusive end date YYYY-MM-DD (default today SH)")
+    p.add_argument("--metric", action="append", default=None)
+    p.set_defaults(func=cmd_collect_solution_ops)
+
+    p = sub.add_parser("collect-pack-agent", help="collect FACET pack/agent monitoring report")
+    p.add_argument("--base-url", default=None, help="FACET HTTP base (default http://127.0.0.1:3155)")
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--to", dest="to", default=None, help="inclusive end date YYYY-MM-DD (default today SH)")
+    p.add_argument("--metric", action="append", default=None)
+    p.set_defaults(func=cmd_collect_pack_agent)
 
     p = sub.add_parser("rebuild", help="recompute snapshots from facts for a date range")
     p.add_argument("--from", dest="from_date", required=True)

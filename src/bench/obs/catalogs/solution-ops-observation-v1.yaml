@@ -1,0 +1,2846 @@
+schema: bench-observation-catalog/v1
+catalog_id: solution-ops-observation
+catalog_release_id: solution-ops-observation-v1
+version: '1'
+published_by: zhiyantai-observation
+description: 'Solution-ops observation catalog: reuses existing facet self-ops + 5 platform domain solution-ops builders;
+  6 domains, numeric report metrics + evaluation/monitoring counts.'
+definitions:
+- id: solution_ops.facet.facet_packs
+  version: 1
+  title: Pack 总数
+  description: facet 既有 solution-ops/v1 报告指标 facet_packs（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.facet_pack_versions
+  version: 1
+  title: Pack 版本数
+  description: facet 既有 solution-ops/v1 报告指标 facet_pack_versions（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.facet_versions_30d
+  version: 1
+  title: 近 30 天发布版本
+  description: facet 既有 solution-ops/v1 报告指标 facet_versions_30d（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.facet_subscriptions
+  version: 1
+  title: 活跃订阅
+  description: facet 既有 solution-ops/v1 报告指标 facet_subscriptions（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.facet_mcp_servers
+  version: 1
+  title: 启用 MCP server
+  description: facet 既有 solution-ops/v1 报告指标 facet_mcp_servers（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.facet_skills
+  version: 1
+  title: 技能总数
+  description: facet 既有 solution-ops/v1 报告指标 facet_skills（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.checks_pass
+  version: 1
+  title: 检查通过数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_pass / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.checks_warn
+  version: 1
+  title: 检查告警数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_warn / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.checks_fail
+  version: 1
+  title: 检查失败数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_fail / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.checks_blocked
+  version: 1
+  title: 检查阻塞数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_blocked / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.signals_pass
+  version: 1
+  title: 信号通过数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_pass / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.signals_warn
+  version: 1
+  title: 信号告警数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_warn / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.signals_fail
+  version: 1
+  title: 信号失败数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_fail / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.facet.signals_blocked
+  version: 1
+  title: 信号阻塞数
+  description: facet 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_blocked / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: facet solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 facet 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.social_rooms
+  version: 1
+  title: 房间数
+  description: serious-social 既有 solution-ops/v1 报告指标 social_rooms（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.social_members
+  version: 1
+  title: 成员数
+  description: serious-social 既有 solution-ops/v1 报告指标 social_members（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.social_messages
+  version: 1
+  title: 消息数
+  description: serious-social 既有 solution-ops/v1 报告指标 social_messages（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.social_messages_7d
+  version: 1
+  title: 近 7 天消息
+  description: serious-social 既有 solution-ops/v1 报告指标 social_messages_7d（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.social_meetings
+  version: 1
+  title: 会议数
+  description: serious-social 既有 solution-ops/v1 报告指标 social_meetings（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.checks_pass
+  version: 1
+  title: 检查通过数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_pass / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.checks_warn
+  version: 1
+  title: 检查告警数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_warn / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.checks_fail
+  version: 1
+  title: 检查失败数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_fail / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.checks_blocked
+  version: 1
+  title: 检查阻塞数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_blocked / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.signals_pass
+  version: 1
+  title: 信号通过数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_pass / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.signals_warn
+  version: 1
+  title: 信号告警数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_warn / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.signals_fail
+  version: 1
+  title: 信号失败数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_fail / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.serious-social.signals_blocked
+  version: 1
+  title: 信号阻塞数
+  description: serious-social 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_blocked / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: serious-social solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 serious-social 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.platform_rooms
+  version: 1
+  title: 房间数
+  description: yizuo-platform 既有 solution-ops/v1 报告指标 platform_rooms（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.platform_messages
+  version: 1
+  title: 消息数
+  description: yizuo-platform 既有 solution-ops/v1 报告指标 platform_messages（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.platform_messages_7d
+  version: 1
+  title: 近 7 天消息
+  description: yizuo-platform 既有 solution-ops/v1 报告指标 platform_messages_7d（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.platform_meetings
+  version: 1
+  title: 会议数
+  description: yizuo-platform 既有 solution-ops/v1 报告指标 platform_meetings（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.checks_pass
+  version: 1
+  title: 检查通过数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_pass / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.checks_warn
+  version: 1
+  title: 检查告警数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_warn / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.checks_fail
+  version: 1
+  title: 检查失败数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_fail / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.checks_blocked
+  version: 1
+  title: 检查阻塞数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_blocked / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.signals_pass
+  version: 1
+  title: 信号通过数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_pass / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.signals_warn
+  version: 1
+  title: 信号告警数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_warn / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.signals_fail
+  version: 1
+  title: 信号失败数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_fail / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.yizuo-platform.signals_blocked
+  version: 1
+  title: 信号阻塞数
+  description: yizuo-platform 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_blocked / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: yizuo-platform solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 yizuo-platform 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.marketing_events_total
+  version: 1
+  title: 营销事件总数
+  description: marketing 既有 solution-ops/v1 报告指标 marketing_events_total（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.marketing_events_7d
+  version: 1
+  title: 近 7 天事件
+  description: marketing 既有 solution-ops/v1 报告指标 marketing_events_7d（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.marketing_page_views
+  version: 1
+  title: page_view
+  description: marketing 既有 solution-ops/v1 报告指标 marketing_page_views（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.marketing_cta_clicks
+  version: 1
+  title: cta_click
+  description: marketing 既有 solution-ops/v1 报告指标 marketing_cta_clicks（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.marketing_bookings
+  version: 1
+  title: booking_converted
+  description: marketing 既有 solution-ops/v1 报告指标 marketing_bookings（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.checks_pass
+  version: 1
+  title: 检查通过数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_pass / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.checks_warn
+  version: 1
+  title: 检查告警数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_warn / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.checks_fail
+  version: 1
+  title: 检查失败数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_fail / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.checks_blocked
+  version: 1
+  title: 检查阻塞数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_blocked / 对应状态计数；无记录时为 0（报告内部 counts 为
+    0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.signals_pass
+  version: 1
+  title: 信号通过数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_pass / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.signals_warn
+  version: 1
+  title: 信号告警数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_warn / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.signals_fail
+  version: 1
+  title: 信号失败数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_fail / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.marketing.signals_blocked
+  version: 1
+  title: 信号阻塞数
+  description: marketing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_blocked / 对应状态计数；无记录时为 0（报告内部 counts 为
+    0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: marketing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 marketing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.wanxing_workloads_live
+  version: 1
+  title: 在役工作负载
+  description: wanxing 既有 solution-ops/v1 报告指标 wanxing_workloads_live（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.wanxing_workloads_online
+  version: 1
+  title: 在线工作负载
+  description: wanxing 既有 solution-ops/v1 报告指标 wanxing_workloads_online（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.wanxing_calls_total
+  version: 1
+  title: 累计调用
+  description: wanxing 既有 solution-ops/v1 报告指标 wanxing_calls_total（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.wanxing_turns_24h
+  version: 1
+  title: 近 24h 回合
+  description: wanxing 既有 solution-ops/v1 报告指标 wanxing_turns_24h（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.wanxing_errors_24h
+  version: 1
+  title: 近 24h 错误
+  description: wanxing 既有 solution-ops/v1 报告指标 wanxing_errors_24h（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.wanxing_alerts
+  version: 1
+  title: 运行告警
+  description: wanxing 既有 solution-ops/v1 报告指标 wanxing_alerts（值来自 build*Ops / domain builder 输出）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.checks_pass
+  version: 1
+  title: 检查通过数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_pass / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.checks_warn
+  version: 1
+  title: 检查告警数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_warn / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.checks_fail
+  version: 1
+  title: 检查失败数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_fail / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.checks_blocked
+  version: 1
+  title: 检查阻塞数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_blocked / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.signals_pass
+  version: 1
+  title: 信号通过数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_pass / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.signals_warn
+  version: 1
+  title: 信号告警数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_warn / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.signals_fail
+  version: 1
+  title: 信号失败数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_fail / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.wanxing.signals_blocked
+  version: 1
+  title: 信号阻塞数
+  description: wanxing 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_blocked / 对应状态计数；无记录时为 0（报告内部 counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: wanxing solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 wanxing 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.checks_pass
+  version: 1
+  title: 检查通过数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_pass / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.checks_warn
+  version: 1
+  title: 检查告警数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_warn / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.checks_fail
+  version: 1
+  title: 检查失败数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_fail / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.checks_blocked
+  version: 1
+  title: 检查阻塞数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.checks_blocked / 对应状态计数；无记录时为 0（报告内部
+    counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.signals_pass
+  version: 1
+  title: 信号通过数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_pass / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.signals_warn
+  version: 1
+  title: 信号告警数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_warn / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.signals_fail
+  version: 1
+  title: 信号失败数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_fail / 对应状态计数；无记录时为 0（报告内部 counts
+    为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []
+- id: solution_ops.investment-research.signals_blocked
+  version: 1
+  title: 信号阻塞数
+  description: investment-research 既有 solution-ops/v1 报告 evaluation/monitoring counts.signals_blocked / 对应状态计数；无记录时为 0（报告内部
+    counts 为 0）。
+  owner:
+    domain_id: solution_ops
+    workspace_id: solution-ops
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: investment-research solution-ops/v1 报告（复用现有 domain-ops builder，不重算口径）
+  numerator: 报告中的原始数值字段（或 evaluation/monitoring counts 对应状态计数）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源端点不可达或报告 available=false
+    result: value=null，quality.status=unavailable，并记录 gap
+  dimensions:
+  - window_date
+  - domain
+  - timezone
+  - evaluation_status
+  - monitoring_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.solution_ops:compute_solution_ops_snapshots
+  decision_use:
+    supports:
+    - 观察 investment-research 域的现有 solution-ops 健康状态与趋势
+    - 把各域既有运维检查/信号接入 bench_obs 统一时间轴，而不另起一套口径
+  aliases: []

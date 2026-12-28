@@ -1,0 +1,1186 @@
+schema: bench-observation-catalog/v1
+catalog_id: pack-observation
+catalog_release_id: pack-observation-v1
+version: '1'
+published_by: zhiyantai-observation
+description: 'Pack/Agent observation catalog: reuses FACET pack monitoring declarations,
+  pack/subagent usage events, cost/billing tables and MonitoringAdapter baseline metrics.'
+definitions:
+- id: pack.monitoring_declared_packs
+  version: 1
+  title: 声明监控的 Pack 数
+  description: 最新发布版本声明 monitoring 段的 Pack 数量。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.monitoring_anomaly_criteria_total
+  version: 1
+  title: 监控异常判据总数
+  description: 所有声明监控 Pack 的 anomaly_criteria 条数合计。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.monitoring_invalid_packs
+  version: 1
+  title: 监控声明校验失败的 Pack 数
+  description: monitoring 段未通过 lib/monitoring-spec.js 校验的 Pack 数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.monitoring_validation_errors_total
+  version: 1
+  title: 监控声明校验错误数
+  description: 所有 Pack 监控声明校验错误合计。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.monitoring_high_severity_packs
+  version: 1
+  title: 默认高严重级声明的 Pack 数
+  description: escalate.severity_default=high 的 Pack 数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_turns_total
+  version: 1
+  title: 窗口内 Pack/Agent 回合数
+  description: 近 24h main.pack_usage_events 的真实 Agent 回合行数（ACP 回合写入）。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_success_rate
+  version: 1
+  title: 回合成功率
+  description: outcome 为 done/ok/success/completed 的回合占比；无回合时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_error_rate
+  version: 1
+  title: 回合失败率
+  description: outcome 为 error/failed/failure 的回合占比；无回合时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_avg_duration_ms
+  version: 1
+  title: 回合平均耗时（ms）
+  description: 近 24h pack_usage_events.duration_ms 平均值；无回合时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ms
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_active_packs
+  version: 1
+  title: 活跃 Pack 数
+  description: 近 24h 有使用记录的 distinct pack_id 数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_active_agents
+  version: 1
+  title: 活跃 Agent/Harness 数
+  description: 近 24h 有使用记录的 distinct agent_id 数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.usage_tokens_total
+  version: 1
+  title: 回合 token 总量
+  description: pack_usage_events 无 token 列时如实 unavailable，不伪造。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: token
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.subagent_turns_total
+  version: 1
+  title: 子 Agent 使用事件数
+  description: 近 24h main.subagent_usage_events 行数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.subagent_tokens_total
+  version: 1
+  title: 子 Agent token 总量
+  description: 近 24h subagent_usage_events token 合计；无事件时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: token
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.task_cost_usd_total
+  version: 1
+  title: 任务成本合计（USD）
+  description: task_flows.task_costs 合计；无行时 unavailable 并记录 gap。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: usd
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.billing_snapshot_users
+  version: 1
+  title: 有余额快照的用户数
+  description: packs.billing_snapshots 中每用户最新快照计数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.billing_balance_usd_total
+  version: 1
+  title: 当前余额合计（每用户最新快照，USD）
+  description: packs.billing_snapshots 每用户最新余额合计。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: usd
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_heartbeat_seconds
+  version: 1
+  title: Agent 心跳距今（秒）
+  description: MonitoringAdapter 输出；近 24h 无 lifecycle 事件时 unavailable。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: seconds
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_turn_duration_p50_ms
+  version: 1
+  title: 回合耗时 P50（ms）
+  description: MonitoringAdapter 回合耗时 P50；无样本时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ms
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_tokens_per_turn_avg
+  version: 1
+  title: 每回合平均 token
+  description: MonitoringAdapter 回合 token 均值；无样本时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: token
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_error_rate_5m
+  version: 1
+  title: 近 5 分钟 Agent 错误率
+  description: MonitoringAdapter 5 分钟错误率；无事件时 unavailable。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_memory_write_rate
+  version: 1
+  title: 记忆写入事件数（24h 重放窗口）
+  description: memory.operation.page_written 事件计数（24h 重放窗口）。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_memory_read_rate
+  version: 1
+  title: 记忆读取事件数（24h 重放窗口）
+  description: memory.operation.page_read 事件计数（24h 重放窗口）。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_handoff_latency_p95_s
+  version: 1
+  title: 交接延迟 P95（秒）
+  description: memory.operation.handoff_claimed 交接延迟 P95；无样本时 no_denominator。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: seconds
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_task_queue_depth
+  version: 1
+  title: 任务队列深度
+  description: MonitoringAdapter 队列深度；无 Agent 事件时 unavailable。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_task_completion_rate_5m
+  version: 1
+  title: 近 5 分钟任务完成率
+  description: MonitoringAdapter 5 分钟任务完成率。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_task_failure_rate_5m
+  version: 1
+  title: 近 5 分钟任务失败率
+  description: MonitoringAdapter 5 分钟任务失败率。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_memory_usage_ratio
+  version: 1
+  title: 记忆配额使用率
+  description: 需要显式上报 usageBytes 与配额；未配置时 unavailable，不写假 0。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 比率/均值指标使用报告给出的分子分母语义；无样本时 quality=no_denominator
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_pending_distill_count
+  version: 1
+  title: 待蒸馏条目数
+  description: 需要显式上报 pendingDistill gauge；未上报时 unavailable。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_alerts_fired_24h
+  version: 1
+  title: 近 24h 触发告警数
+  description: facet_monitoring.agent_alerts 中近 24h 记录数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []
+- id: pack.agent_events_24h
+  version: 1
+  title: 近 24h Agent 事件数
+  description: facet_monitoring.agent_events 中近 24h 记录数。
+  owner:
+    domain_id: pack_agent
+    workspace_id: pack-monitoring
+    owner: platform-team
+  status: active
+  kind: metric
+  unit: count
+  population: FACET /api/solution/pack-monitoring/ops 的 solution-ops/v1 报告（复用 facet
+    监控/用量/成本表，不重算口径）
+  numerator: 报告中的原始数值字段（null 表示源不可用或无分母，不转成 0）
+  denominator:
+    description: 无分母（读数型运维指标）
+  exclusions:
+  - code: upstream_unavailable
+    reason: 源端点返回非 200/available=false 时只写 unavailable 与 gap，不伪造 0。
+  null_policy:
+    when: 源指标值为 null（无样本/无配置/无台账）
+    result: value=null，quality.status 按源 status 映射为 no_denominator 或 unavailable，并记录
+      gap
+  dimensions:
+  - window_date
+  - timezone
+  - metric_status
+  - generated_at
+  - source
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+  evaluator: src.bench.obs.evaluators.pack_agent:compute_pack_agent_snapshots
+  decision_use:
+    supports:
+    - 观察 Pack 监控声明质量、Pack/Agent 使用量、成本台账与 Agent 运行时健康
+    - 把 FACET 本地第一手 Agent 回合与 Pack 使用数据接入 bench_obs 统一时间轴
+  aliases: []

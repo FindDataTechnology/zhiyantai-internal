@@ -21,7 +21,15 @@ from typing import Any, Iterable
 
 from .. import store
 from ..contracts import iso_utc
-from ..evaluators.tide import DAY_MS, SH_TZ, compute_tide_snapshots, day_range, day_start_ms
+from ..evaluators.tide import (
+    BATCH_FIELDS,
+    DAY_MS,
+    SH_TZ,
+    compute_tide_batch_snapshots,
+    compute_tide_snapshots,
+    day_range,
+    day_start_ms,
+)
 
 COLLECTOR_ID = "tide"
 COLLECTOR_VERSION = "0.1.0"
@@ -66,6 +74,12 @@ def _base_fact(
         "payload": payload,
         "evidence_refs": [],
     }
+
+
+def _table_exists(conn, table: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass(%s) AS reg", (f"public.{table}",))
+        return cur.fetchone()["reg"] is not None
 
 
 def _chunks(items: list[dict[str, Any]], size: int = 2000) -> Iterable[list[dict[str, Any]]]:
@@ -221,6 +235,7 @@ def collect_tide(
     # 2) Session opened facts (initial scan catches history needed for attribution)
     cp_opened = store.get_checkpoint(obs_conn, tenant_id, COLLECTOR_ID, "session_budget.opened")
     last_opened = int((cp_opened or {}).get("checkpoint_value", {}).get("last_opened_ms", 0))
+    until_ms = now_ms + 1
     with source_conn.cursor() as cur:
         cur.execute(
             """
@@ -229,7 +244,7 @@ def collect_tide(
             WHERE opened_at > %s AND opened_at < %s
             ORDER BY opened_at, session_id
             """,
-            (last_opened, end_ms),
+            (last_opened, until_ms),
         )
         opened_rows = cur.fetchall()
     max_opened = last_opened
@@ -274,7 +289,7 @@ def collect_tide(
             WHERE closed_at IS NOT NULL AND closed_at > %s AND closed_at < %s
             ORDER BY closed_at, session_id
             """,
-            (last_closed, end_ms),
+            (last_closed, until_ms),
         )
         closed_rows = cur.fetchall()
     max_closed = last_closed
@@ -313,13 +328,198 @@ def collect_tide(
             high_watermark=str(max_closed),
         )
 
+    # 3b) Task claim facts: needed for beat decomposition / noop claims. The
+    # table is small, so scan all closed claims every run; fact_id carries the
+    # closed timestamp so a changed close creates a new fact instead of losing it.
+    if _table_exists(source_conn, "task_claims"):
+        with source_conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, task_id, started_at, closed_at
+                FROM task_claims
+                WHERE closed_at IS NOT NULL
+                ORDER BY id
+                """
+            )
+            claim_rows = cur.fetchall()
+        for row in claim_rows:
+            clamp_id = int(row["id"])
+            started_ms = int(row["started_at"])
+            closed_ms = int(row["closed_at"])
+            task_id = str(row["task_id"] or "")
+            produced.append(
+                _base_fact(
+                    tenant_id=tenant_id,
+                    schema_name="tide.task_claim",
+                    fact_id=f"tide.task_claim:{clamp_id}:{started_ms}:{closed_ms}",
+                    event_id=f"task_claims:{clamp_id}:{closed_ms}",
+                    occurred_ms=closed_ms,
+                    payload={
+                        "claim_id": clamp_id,
+                        "task_id": task_id,
+                        "started_at_ms": started_ms,
+                        "closed_at_ms": closed_ms,
+                    },
+                    subject_kind="task",
+                    subject_key=f"task:{task_id}",
+                    source_table="public.task_claims",
+                    record_key=str(clamp_id),
+                )
+            )
+            counts["task_claim"] += 1
+        source_counts["task_claims"] = len(claim_rows)
+    else:
+        source_counts["task_claims_missing_table"] = 1
+
+    # 3c) Task ledger creation facts (cycle start).
+    if _table_exists(source_conn, "task_ledger"):
+        with source_conn.cursor() as cur:
+            cur.execute(
+                "SELECT task_id, created_at FROM task_ledger WHERE created_at IS NOT NULL ORDER BY task_id"
+            )
+            ledger_rows = cur.fetchall()
+        for row in ledger_rows:
+            task_id = str(row["task_id"] or "")
+            created_ms = int(row["created_at"])
+            produced.append(
+                _base_fact(
+                    tenant_id=tenant_id,
+                    schema_name="tide.task_created",
+                    fact_id=f"tide.task_created:{task_id}",
+                    event_id=f"task_ledger:{task_id}:created",
+                    occurred_ms=created_ms,
+                    payload={"task_id": task_id, "created_at_ms": created_ms},
+                    subject_kind="task",
+                    subject_key=f"task:{task_id}",
+                    source_table="public.task_ledger",
+                    record_key=task_id,
+                )
+            )
+            counts["task_created"] += 1
+        source_counts["task_ledger"] = len(ledger_rows)
+    else:
+        source_counts["task_ledger_missing_table"] = 1
+
+    # 3d) Session budget refusals (incremental by id, bounded by range).
+    if _table_exists(source_conn, "session_budget_refusals"):
+        cp_ref = store.get_checkpoint(obs_conn, tenant_id, COLLECTOR_ID, "session_budget_refusals")
+        last_ref_id = int((cp_ref or {}).get("checkpoint_value", {}).get("last_id", 0))
+        with source_conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, at, reason
+                FROM session_budget_refusals
+                WHERE id > %s AND at >= %s AND at < %s
+                ORDER BY id
+                """,
+                (last_ref_id, start_ms, end_ms),
+            )
+            refusal_rows = cur.fetchall()
+        max_ref_id = last_ref_id
+        for row in refusal_rows:
+            ref_id = int(row["id"])
+            at_ms = int(row["at"])
+            produced.append(
+                _base_fact(
+                    tenant_id=tenant_id,
+                    schema_name="tide.session_refusal",
+                    fact_id=f"tide.session_refusal:{ref_id}",
+                    event_id=f"session_budget_refusals:{ref_id}",
+                    occurred_ms=at_ms,
+                    payload={"refusal_id": ref_id, "at_ms": at_ms, "reason": str(row["reason"] or "unknown")},
+                    subject_kind="session_refusal",
+                    subject_key=f"session_refusal:{ref_id}",
+                    source_table="public.session_budget_refusals",
+                    record_key=str(ref_id),
+                )
+            )
+            counts["session_refusal"] += 1
+            max_ref_id = max(max_ref_id, ref_id)
+        source_counts["session_refusals"] = len(refusal_rows)
+        if max_ref_id > last_ref_id:
+            store.set_checkpoint(
+                obs_conn,
+                tenant_id,
+                COLLECTOR_ID,
+                "session_budget_refusals",
+                checkpoint_value={"last_id": max_ref_id},
+                high_watermark=str(max_ref_id),
+            )
+    else:
+        source_counts["session_budget_refusals_missing_table"] = 1
+
+    # 3e) Tide eval v2 rolling-7d batch metrics: reuse the existing authoritative
+    # eval layer as external snapshots (no formula duplication).
+    if _table_exists(source_conn, "tide_eval_v2_snapshots"):
+        with source_conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT bucket, taken_at, payload
+                FROM tide_eval_v2_snapshots
+                WHERE bucket >= %s AND bucket <= %s
+                  AND payload::jsonb ? 'batch_metrics'
+                ORDER BY bucket, taken_at
+                """,
+                (dates[0].isoformat(), now_sh.date().isoformat()),
+            )
+            eval_snap_rows = cur.fetchall()
+        import json
+
+        for row in eval_snap_rows:
+            bucket = str(row["bucket"])
+            taken_ms = int(row["taken_at"])
+            raw_payload = row["payload"]
+            payload_obj = json.loads(raw_payload) if isinstance(raw_payload, str) else (raw_payload or {})
+            batch = payload_obj.get("batch_metrics") or {}
+            if not isinstance(batch, dict):
+                continue
+            window_days = int(batch.get("window_days") or 7)
+            for field in BATCH_FIELDS:
+                if field not in batch:
+                    continue
+                metric_id = f"tide.batch.{field}"
+                produced.append(
+                    _base_fact(
+                        tenant_id=tenant_id,
+                        schema_name="tide.batch_snapshot",
+                        fact_id=f"tide.batch_snapshot:{bucket}:{taken_ms}:{field}",
+                        event_id=f"tide_eval_v2_snapshots:{bucket}:batch:{taken_ms}:{field}",
+                        occurred_ms=taken_ms,
+                        payload={
+                            "metric_id": metric_id,
+                            "bucket": bucket,
+                            "taken_at_ms": taken_ms,
+                            "window_days": window_days,
+                            "window_start_ms": taken_ms - window_days * DAY_MS,
+                            "window_end_ms": taken_ms,
+                            "value": batch.get(field),
+                        },
+                        subject_kind="tide_eval_v2_snapshot",
+                        subject_key=f"tide_eval_v2:{bucket}",
+                        source_table="public.tide_eval_v2_snapshots",
+                        record_key=f"{bucket}:{field}",
+                    )
+                )
+                counts["batch_snapshot"] += 1
+        source_counts["tide_eval_v2_snapshots"] = len(eval_snap_rows)
+    else:
+        source_counts["tide_eval_v2_snapshots_missing_table"] = 1
+
     # 4) Persist facts (idempotent; ON CONFLICT DO NOTHING in store)
     for chunk in _chunks(produced):
         store.insert_facts(obs_conn, chunk)
     facts_total_after = store.count_facts(obs_conn, tenant_id)
 
-    # 5) Evaluate daily snapshots from obs facts
+    # 5) Evaluate daily + batch snapshots from obs facts
     snapshots = compute_tide_snapshots(
+        obs_conn,
+        tenant_id=tenant_id,
+        catalog_release=catalog,
+        start_date=start_day,
+        end_date=end_day,
+        metric_ids=metric_ids,
+        now_ms=now_ms,
+    ) + compute_tide_batch_snapshots(
         obs_conn,
         tenant_id=tenant_id,
         catalog_release=catalog,
@@ -349,7 +549,14 @@ def collect_tide(
         "finished_at": iso_utc(datetime.now(timezone.utc)),
         "status": "ok",
         "facts_written": len(produced),
-        "declared_dimensions": ["task_events", "session_budget"],
+        "declared_dimensions": [
+            "task_events",
+            "session_budget",
+            "task_claims",
+            "task_ledger",
+            "session_budget_refusals",
+            "tide_eval_v2_batch",
+        ],
         "produced_dimensions": produced_dims,
         "gaps": gaps,
         "source_reconciliation": {
@@ -404,6 +611,14 @@ def rebuild_snapshots(
     if catalog is None:
         raise RuntimeError("no catalog release published for tide-observation")
     snapshots = compute_tide_snapshots(
+        obs_conn,
+        tenant_id=tenant_id,
+        catalog_release=catalog,
+        start_date=from_date,
+        end_date=to_date,
+        metric_ids=metric_ids,
+        now_ms=now_ms,
+    ) + compute_tide_batch_snapshots(
         obs_conn,
         tenant_id=tenant_id,
         catalog_release=catalog,

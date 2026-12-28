@@ -150,3 +150,13 @@
 - bench_obs 统一拥有信封、catalog release/digest、日桶窗口、quality/gaps、revision、checkpoint 与训练导出；既有层只做 collector/定义来源。
 - 不把旧快照原样导成 canonical；只接已定义 owner/formula/quality 的指标，冲突字段先定权威口径。
 - 任何不可达/空数据写 `null + unavailable + gap`，不写 0；不伪造训练样本。
+---
+
+## 8. Pack/Agent 接线结果（2026-12-28）
+
+- `monitoring-adapter.js` 已由 `facet/agent-monitoring.js` 在 FACET 3155 进程中正式接线：`AgentEventBus`（JSONL：`<DATA_ROOT>/agent-monitoring/events.jsonl`）+ `createMonitoringAdapter`（12 指标 + 4 告警规则）；事件、告警、快照落 `facet` 库 `facet_monitoring` schema，并在重启时重放近 24h 事件。
+- ACP 对话回合已真实接入：`facet/acp-chat.js` 在每轮 turn 开始发 `agent.lifecycle.started`，结束时按结果发 `task.execution.completed|failed`（含真实 `durationMs` 与可用 token usage），并写入 `main.pack_usage_events`（`user_email/agent_id/outcome/duration_ms/session_id`）。实测本机 doubao 真实回合 1 次 → 2 条 agent events + 1 条 pack_usage_events（duration 9357ms，outcome done）。
+- Pack `monitoring` 声明已编译：`facet/pack-monitoring.js` 从 `packs.pack_versions` 最新版本读取，实测 12 个 Pack 声明监控、60 条 anomaly_criteria、0 校验错误、12 个 high severity；自由文本判据编译为 `executable:false` / `requires_operator_review:true`，不伪装成自动阈值。
+- 既有台账复用（不另造）：`main.subagent_usage_events`（仍无行）、`task_flows.task_costs`（0 行 → 指标 `unavailable/no_task_cost_rows`，未写假 0）、`packs.billing_snapshots`（24 行、3 个用户，最新余额合计 `$101,039,995.66`，含 1 亿 trial 余额）。
+- 之前文档中“`packs.billing_snapshots=0` / `pack_usage_events=0` / `monitoring-adapter 未接线”的实查结论是 2026-12-27 状态；截至 2026-12-28：`pack_usage_events=1`（真实 ACP 回合写入）、`billing_snapshots=24`、`monitoring-adapter` 已接线并持续写入 `facet_monitoring.agent_events/agent_alerts/agent_snapshots`。
+- bench_obs 已发布 `pack-observation-v1`（31 定义）并实采 31 facts / 31 snapshots；缺失指标分别记为 `no_denominator`（无 token 样本）或 `unavailable`（无 task_costs 行），见 `docs/bench-observation-dogfood.md` 第 9.4 节。
