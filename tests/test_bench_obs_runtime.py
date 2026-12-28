@@ -481,6 +481,81 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         r = client.get("/api/v1/obs/definitions")
         assert r.status_code in (401, 403)
 
+        # Non-admin readers only see the default tenant unless a trusted
+        # obs-tenant:<id> group grants another tenant; admins may cross tenants.
+        reader_headers = {"x-cloud-gateway-secret": SECRET, "x-forwarded-email": "reader@example.com"}
+        r = client.get(
+            "/api/v1/obs/snapshots",
+            params={"from": "2026-12-20", "to": "2026-12-20", "tenant": "finddata"},
+            headers=reader_headers,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["tenant_id"] == "finddata"
+        r = client.get(
+            "/api/v1/obs/snapshots",
+            params={"from": "2026-12-20", "to": "2026-12-20", "tenant": "acme"},
+            headers=reader_headers,
+        )
+        assert r.status_code == 403, r.text
+        r = client.get(
+            "/api/v1/obs/health",
+            params={"tenant": "bad tenant"},
+            headers=reader_headers,
+        )
+        assert r.status_code == 400, r.text
+        acme_reader = {**reader_headers, "x-forwarded-groups": "obs-tenant:acme"}
+        r = client.get(
+            "/api/v1/obs/snapshots",
+            params={"from": "2026-12-20", "to": "2026-12-20", "tenant": "acme"},
+            headers=acme_reader,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["tenant_id"] == "acme"
+        assert r.json()["snapshots"] == []
+        r = client.get(
+            "/api/v1/obs/snapshots",
+            params={"from": "2026-12-20", "to": "2026-12-20"},
+            headers=acme_reader,
+        )
+        assert r.status_code == 403, r.text
+        r = client.get(
+            "/api/v1/obs/export/training",
+            params={"from": "2026-12-20", "to": "2026-12-20", "tenant": "acme"},
+            headers=reader_headers,
+        )
+        assert r.status_code == 403, r.text
+        r = client.get(
+            "/api/v1/obs/health",
+            params={"tenant": "acme"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+
+
+def test_obs_tenant_policy_unit(monkeypatch):
+    from src.web.obs_tenant import resolve_tenant_for_user, validate_tenant_id
+    from src.web.auth.deps import User
+
+    reader = User(sub="reader", scopes=["content:read"], groups=["team-a", "obs-tenant:Acme"])
+    local_reader = User(sub="local", scopes=["content:read"], groups=["team-a"])
+    admin = User(sub="admin", scopes=["*"])
+    assert resolve_tenant_for_user(local_reader) == "finddata"
+    assert resolve_tenant_for_user(reader, "acme") == "acme"
+    assert resolve_tenant_for_user(admin, "acme_2") == "acme_2"
+    with pytest.raises(PermissionError):
+        resolve_tenant_for_user(local_reader, "globex")
+    with pytest.raises(PermissionError):
+        resolve_tenant_for_user(reader)  # explicit tenant groups narrow access
+    with pytest.raises(ValueError):
+        validate_tenant_id("../etc")
+    monkeypatch.setenv("BENCH_OBS_DEFAULT_TENANT", "default_t")
+    monkeypatch.setenv("BENCH_OBS_TENANT_GROUP_PREFIX", "tenant:")
+    reader2 = User(sub="r2", scopes=["content:read"], groups=["tenant:globex"])
+    assert resolve_tenant_for_user(reader2, "globex") == "globex"
+    with pytest.raises(PermissionError):
+        resolve_tenant_for_user(reader2)
+
+
 def test_export_training_dataset_filters_quality_and_writes_manifest(temp_db, tmp_path):
     _seed_source(temp_db["dsn"])
     with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
@@ -1387,3 +1462,49 @@ def test_collect_solution_ops_reuses_reports_and_marks_unreachable_domains(temp_
     assert stale["payload"]["stale_of_generated_at_ms"] == int(
         datetime(2026, 12, 28, 2, 5, tzinfo=timezone.utc).timestamp() * 1000
     )
+
+
+def test_collect_solution_ops_fetches_domains_concurrently(temp_db, monkeypatch):
+    import threading
+
+    from src.bench.obs.collectors import solution_ops as solution_ops_collector
+
+    sol_catalog = (
+        Path(__file__).resolve().parents[1]
+        / "src/bench/obs/catalogs/solution-ops-observation-v1.yaml"
+    )
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn, path=sol_catalog)
+
+    barrier = threading.Barrier(len(solution_ops_collector.ENDPOINTS), timeout=3.0)
+    lock = threading.Lock()
+    state = {"active": 0, "max_active": 0}
+
+    def fake_fetch(url):
+        with lock:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        try:
+            barrier.wait()
+        finally:
+            with lock:
+                state["active"] -= 1
+        return 503, None, "offline"
+
+    monkeypatch.setattr(solution_ops_collector, "_fetch", fake_fetch)
+    monkeypatch.setenv("BENCH_OBS_SOLUTION_OPS_TIMEOUT_S", "7.5")
+    now_ms = int(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        result = solution_ops_collector.collect_solution_ops(
+            obs_conn,
+            tenant_id="finddata",
+            base_url="http://127.0.0.1:3155",
+            days=3,
+            end_date="2026-12-28",
+            now_ms=now_ms,
+            http_workers=len(solution_ops_collector.ENDPOINTS),
+        )
+    assert state["max_active"] == len(solution_ops_collector.ENDPOINTS)
+    assert result["facts"]["produced"] == 6
+    assert len(result["gaps"]) == 6
+    assert result["http"] == {"timeout_s": 7.5, "max_workers": 6}

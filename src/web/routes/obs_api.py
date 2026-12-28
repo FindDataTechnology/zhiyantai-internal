@@ -18,13 +18,27 @@ from src.bench.obs import export as obs_export
 from src.bench.obs import query as obs_query
 from src.bench.obs import store
 from src.bench.obs.contracts import API_SCHEMA
-from src.web.auth.deps import require_scope
+from src.web import obs_tenant
+from src.web.auth.deps import User, get_current_user, require_scope
 
 router = APIRouter(
     prefix="/api/v1/obs",
     tags=["observation"],
     dependencies=[Depends(require_scope("content:read"))],
 )
+
+
+def resolve_obs_tenant(
+    tenant: Optional[str] = Query(None, description="Tenant id (admin or granted group only)"),
+    user: User = Depends(get_current_user),
+) -> str:
+    """Resolve the explicit/default tenant and enforce cross-tenant access."""
+    try:
+        return obs_tenant.resolve_tenant_for_user(user, tenant)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 def get_obs_db():
@@ -64,7 +78,7 @@ def get_snapshots(
     definition: Optional[str] = None,
     from_date: Optional[str] = Query(None, alias="from"),
     to_date: Optional[str] = Query(None, alias="to"),
-    tenant: str = "finddata",
+    tenant: str = Depends(resolve_obs_tenant),
     as_of: Optional[str] = None,
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
@@ -91,7 +105,7 @@ def get_timeline(
     definition: str,
     from_date: Optional[str] = Query(None, alias="from"),
     to_date: Optional[str] = Query(None, alias="to"),
-    tenant: str = "finddata",
+    tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
     result = obs_query.timeline(
@@ -111,7 +125,7 @@ def get_compare(
     current_to: str,
     baseline_from: str,
     baseline_to: str,
-    tenant: str = "finddata",
+    tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
     return obs_query.compare(
@@ -127,7 +141,7 @@ def get_compare(
 
 @router.get("/health")
 def get_health(
-    tenant: Optional[str] = "finddata",
+    tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
     return obs_query.health(db, tenant_id=tenant)
@@ -144,7 +158,7 @@ def get_export_training(
     generated_at: Optional[str] = None,
     since_computed_at: Optional[str] = None,
     max_records: Optional[int] = Query(None, ge=0),
-    tenant: str = "finddata",
+    tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
     try:

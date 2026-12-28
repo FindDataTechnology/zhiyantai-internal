@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -38,8 +39,35 @@ ENDPOINTS = [
     ("investment-research", "/api/solution/investment-research/ops"),
 ]
 
+DEFAULT_HTTP_TIMEOUT_S = 30.0
+DEFAULT_HTTP_MAX_WORKERS = 3
+TIMEOUT_ENV = "BENCH_OBS_SOLUTION_OPS_TIMEOUT_S"
+MAX_WORKERS_ENV = "BENCH_OBS_SOLUTION_OPS_MAX_WORKERS"
 
-def _fetch(url: str, timeout_s: float = 30.0) -> tuple[int, Any | None, str | None]:
+
+def _http_timeout_s() -> float:
+    raw = os.environ.get(TIMEOUT_ENV, "").strip()
+    if raw:
+        try:
+            return max(0.5, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_HTTP_TIMEOUT_S
+
+
+def _http_max_workers() -> int:
+    raw = os.environ.get(MAX_WORKERS_ENV, "").strip()
+    if raw:
+        try:
+            return max(1, min(len(ENDPOINTS), int(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_HTTP_MAX_WORKERS
+
+
+def _fetch(url: str, timeout_s: float | None = None) -> tuple[int, Any | None, str | None]:
+    if timeout_s is None:
+        timeout_s = _http_timeout_s()
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "bench-obs-solution-ops/0.1"})
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
@@ -133,6 +161,7 @@ def collect_solution_ops(
     end_date: str | None = None,
     metric_ids: list[str] | None = None,
     now_ms: int | None = None,
+    http_workers: int | None = None,
 ) -> dict[str, Any]:
     store.set_tenant(obs_conn, tenant_id)
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -143,11 +172,30 @@ def collect_solution_ops(
     days = max(1, min(90, int(days)))
     start_day = end_day - timedelta(days=days - 1)
     base = (base_url or os.environ.get("FACET_OPS_BASE_URL") or "http://127.0.0.1:3155").rstrip("/")
+    timeout_s = _http_timeout_s()
+    max_workers = _http_max_workers() if http_workers is None else max(1, min(len(ENDPOINTS), int(http_workers)))
 
     catalog = store.latest_catalog(obs_conn, CATALOG_ID)
     if catalog is None:
         raise RuntimeError("no catalog release published for solution-ops-observation; publish catalog first")
     catalog_digest = catalog["digest"]
+
+    # Fetch all six domain reports concurrently (bounded workers), then do the
+    # DB fallback/evaluator work sequentially on the shared connection. This
+    # keeps a slow upstream from stretching one collector run to many minutes.
+    fetched: dict[str, tuple[int, Any | None, str | None]] = {}
+    if max_workers <= 1 or len(ENDPOINTS) <= 1:
+        for domain, path in ENDPOINTS:
+            fetched[domain] = _fetch(f"{base}{path}")
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="bench-obs-solution") as pool:
+            futures = {pool.submit(_fetch, f"{base}{path}"): domain for domain, path in ENDPOINTS}
+            for fut in as_completed(futures):
+                domain = futures[fut]
+                try:
+                    fetched[domain] = fut.result()
+                except Exception as exc:  # defensive: keep other domains' results
+                    fetched[domain] = (0, None, f"{type(exc).__name__}: {exc}")
 
     facts: list[dict[str, Any]] = []
     gaps: list[dict[str, str]] = []
@@ -156,7 +204,7 @@ def collect_solution_ops(
     reached = 0
     for domain, path in ENDPOINTS:
         url = f"{base}{path}"
-        http_status, body, error = _fetch(url)
+        http_status, body, error = fetched[domain]
         generated_at_ms = now_ms
         available = False
         stale = False
@@ -290,6 +338,8 @@ def collect_solution_ops(
             "endpoints_reached": reached,
             "endpoints_total": len(ENDPOINTS),
             "stale_fallbacks": stale_fallbacks,
+            "http_timeout_s": timeout_s,
+            "http_max_workers": max_workers,
             "range_from": start_day.isoformat(),
             "range_to": end_day.isoformat(),
             "facts_total_after": facts_total_after,
@@ -306,6 +356,7 @@ def collect_solution_ops(
         "catalog": {"catalog_release_id": catalog["catalog_release_id"], "digest": catalog_digest},
         "facts": {"produced": len(facts), "facts_total_after": facts_total_after},
         "snapshots": {"total": len(results), "inserted": inserted, "unchanged": len(results) - inserted},
+        "http": {"timeout_s": timeout_s, "max_workers": max_workers},
         "stale_fallbacks": stale_fallbacks,
         "gaps": gaps,
         "health_run_id": health["run_id"],

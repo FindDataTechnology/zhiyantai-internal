@@ -69,6 +69,18 @@ class User:
     email: str = ""
     scopes: list[str] = field(default_factory=list)
     channel: str = "anonymous"
+    groups: list[str] = field(default_factory=list)
+
+
+def _claim_groups(value: object) -> list[str]:
+    """Normalize a groups/groups-claim value to a list of non-empty strings."""
+    if isinstance(value, str):
+        parts = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        parts = list(value)
+    else:
+        return []
+    return [str(part).strip() for part in parts if str(part).strip()]
 
 
 # Paths exempt from auth. The constructor-level ``Depends(get_current_user)``
@@ -154,6 +166,7 @@ async def get_current_user(request: Request) -> User:
             email=identity.email,
             scopes=identity.scopes,
             channel=facet.TRUST_CHANNEL,
+            groups=list(identity.groups),
         )
         request.state.user = user
         return user
@@ -172,6 +185,7 @@ async def get_current_user(request: Request) -> User:
                 email=payload.get("email", ""),
                 scopes=[str(s) for s in payload.get("scopes", [])],
                 channel="cookie",
+                groups=_claim_groups(payload.get("groups")),
             )
             request.state.user = user
             return user
@@ -204,6 +218,7 @@ async def get_current_user(request: Request) -> User:
             ),
             scopes=scopes_from_claims(claims),
             channel="bearer",
+            groups=_claim_groups(claims.get("groups")),
         )
         request.state.user = user
         return user
@@ -219,6 +234,7 @@ async def get_current_user(request: Request) -> User:
                 email=resolved.get("email", ""),
                 scopes=list(resolved.get("scopes", [])),
                 channel="apikey",
+                groups=_claim_groups(resolved.get("groups")),
             )
             request.state.user = user
             return user
