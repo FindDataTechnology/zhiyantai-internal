@@ -437,3 +437,40 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 维度审计已纳入 coverage 与本地每日巡检；后续新增 collector/catalog 时，若快照漏填声明维度会直接触发 `domain_dimension_missing` warning，并在下一次 collector 运行时因维度签名变化产生 revision。
 - 现有其他四域维度缺失为 0；`solution_ops` 仍因 `investment-research` 上游 503 保持存储状态 `degraded`（freshness 正常），未伪造为正常。
+
+## 17. P9 定义/日粒度统一与重复快照清理（2026-12-29）
+
+- 代码提交 `eb909f7 feat(observation): enforce canonical definition-day snapshot grain and audit duplicates`，已推送 `origin/main`；部署 worktree checkout `eb909f7` 并重启 8110 API，带管理员身份请求 `/api/v1/obs/health` 200（`stale_collectors=[]`）。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **21 passed**（238.48s，退出码 0）。
+
+### 17.1 发现的跨域粒度不一致
+
+- 统一观测要求同一 `(definition_id, bucket)` 逻辑格只有一个 active 快照，其他四域均满足；但 Collab 源 CLI `facet collab-metrics snapshot --window X` 会用全局窗口计算全部 35 个指标，原先每小时同时跑 `14d` 与 `24h` 并全部入库，导致同一指标/上海日出现两个不同 `window_size` 的 active 快照。
+- 清理前本机实测：Collab active 245 条，覆盖 12-26..12-29 共 140 个 `(definition_id, bucket)` 逻辑格，其中 **105 个逻辑格重复、105 条多余 active 行**（12-26/12-28/12-29 各 35 格有 14d+24h 两值，12-27 仅 14d 单值）；这使得 coverage 的 snapshots 计数和训练导出同一指标/日出现两条不同值记录。
+
+### 17.2 代码修复
+
+- `evaluators/collab.py` 新增 `declared_source_window(definition)`：从 catalog definition 的 `population` 解析声明窗口（`rolling_14d`→`14d`、`rolling_7d`→`7d`、`rolling_30d`→`30d`、`rolling_24h`→`24h`、`window_end`→`24h`）；对每个 `(definition_id, bucket)` 仅选一条源快照：声明窗口存在时取精确匹配的最新源行；历史桶缺精确源时按固定优先级 `14d → 24h → 7d → 30d` 选 fallback，并将 `quality.status` 中 ok 降为 partial、追加 gap `declared_window_fallback`，同时写入 `dimensions.declared_window` 与 `dimensions.window_alignment=exact|fallback`；不再为同一逻辑格产出多个窗口的 active 值。
+- `store.py` 新增 `invalidate_other_cell_snapshots()`：在同一 `(tenant_id, definition_id, bucket)` 内保留 canonical snapshot id，将其余 active 快照置为 invalidated（reason `superseded_by_canonical_window_snapshot`）；`collectors/collab.py` 在插入后逐格调用，返回 `snapshots.superseded` 数量。
+- `scripts/bench_obs_local_collect.sh` 每小时 Collab 源快照生成窗口改为 `24h 7d 14d 30d`，保证 `rolling_7d`/`rolling_30d` 指标有精确源窗口。
+- `query.py` coverage 每域新增 `grain` 块：`definition_buckets`、`active_snapshots`、`duplicate_definition_buckets`、`duplicate_rows`、`max_snapshots_per_definition_bucket`；新增告警 `domain_duplicate_definition_bucket`（warning），duplicate cells > 0 时触发。
+
+### 17.3 本机清理与实测
+
+- 本机执行 4 个窗口源快照：`24h`/`7d`/`14d`/`30d` 均 `ok=true`、`persisted.count=35`（`summary.present` 分别为 17/34/34/34，源数据缺口如实保留）。
+- `collect-collab --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet` → exit 0：`facts.produced=315`、`facts_total_after=76129`、`snapshots={total:140, inserted:140, unchanged:0, superseded:148}`、`gaps=[]`。Collab active 从 245 条降为 **140 条（35 定义 × 4 天）**，恰好每 `(definition_id, bucket)` 一行。
+- 全库 active 快照 Audit（2026-11-30..2026-12-29）：**1710 条 active**；五域 `grain.duplicate_definition_buckets=0`、`duplicate_rows=0`、`max_snapshots_per_definition_bucket=1`；五域声明维度缺失仍为 0。
+- Collab 窗口对齐实测（4 天）：12-29 的 35 定义分别取 `14d`(17)/`24h`(10)/`7d`(6)/`30d`(2) 精确源；12-26/12-28 各有 8 个 `7d`/`30d` 定义走历史 fallback，12-27 有 18 个（`24h`/`7d`/`30d`）走 fallback，合计 **34 条 `declared_window_fallback` partial 记录**，无静默使用错窗口。
+- API `coverage?from=2026-12-21&to=2026-12-28` → 200：`alerts.status=ok, items=[]`；总快照由 775 降为 **705**（Collab 175→105，其余域不变），`ok_or_partial_ratio=0.9021`；Collab quality `ok 32 / partial 69 / unavailable 4`（partial 含 `proxy_source 42` 与 `declared_window_fallback 34` 等）。全量范围 `11-30..12-29` 同样 `alerts.status=ok, items=[]`。
+- 本地每日巡检重跑：`coverage-20261229-055315.json` / `latest.json`，exit 0，`alerts.status=ok, items=0`，五域 grain 重复与维度缺失均为 0。
+
+### 17.4 训练导出重生成（去除同指标/日重复标签）
+
+- 以清理后的 canonical 快照重跑 `export-training --tenant finddata --from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29` → exit 0。
+- 新 `dataset_id=obs-train-b58f02d093f613f2`、`records=636`（上一版 688）、`complete_records=636`、`skipped_incomplete=144`（12-29 进行中桶）、`skipped_by_quality=69`（unavailable 46 + no_denominator 23）；`by_domain={tide:322, platform:120, collab:101, solution_ops:66, pack_agent:27}`（Collab 153→101）；`by_quality={ok:567, partial:69}`；`quality_gaps={declared_window_fallback:34, proxy_source:42, run_duration_proxy:3}`；watermark `2026-12-21..2026-12-28`；`records.jsonl` sha256 `6d24107e43baf85ca9017550355eae4ad24bc84bccc71db9cc73a8a083e40155`。
+- 对导出 JSONL 复核：`(definition_id, bucket)` **重复键 0 个**；Collab 101 条记录中 `window_alignment=exact 67 / fallback 34`，与 coverage/快照一致。
+
+### 17.5 后续
+
+- 新的 definition-day 粒度已统一到 coverage、巡检与训练导出；后续新增 domain/collector 若意外产出同格多 active 快照，会被 `domain_duplicate_definition_bucket` 直接拦出告警。
+- 上游缺口继续显式保留：`solution_ops`/`investment-research` 仍 `upstream_http_503`，`solution_ops` 存储状态 `degraded`；decision/outcome 标签关联层仍未建立，训练 manifest 继续如实声明。
