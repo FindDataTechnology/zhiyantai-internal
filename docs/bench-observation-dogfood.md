@@ -353,3 +353,35 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 跨域覆盖度目前是只读报告，下一步可将其接入周期巡检/告警（例如某域连续 N 天 `ok_or_partial_ratio` 下降、`days_with_all_domains` 长期不增长时提示），但需避免把“历史接入时间差”误报成故障；可增加 `first_bucket_by_domain` 或在报告外配置各域接入起始日作为基线。
 - `investment-research` 上游 503 仍由 `upstream_http_503` gap 显式体现，未伪造为 0；待上游修复后重跑 coverage 即可看到该域恢复为 ok。
+
+## 14. P6 覆盖度基线、有效窗口与确定性告警（2026-12-29）
+
+- 代码提交 `ea5e44e feat(observation): add coverage baseline, effective window and deterministic alerts`，已推送 `origin/main`；部署 worktree 已 checkout 至 `ea5e44e`，8110 API 重启后约 80s 恢复健康（pid 6612，launchd `runs=11`）。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **19 passed**（231.23s，退出码 0）；新增 `build_coverage_alerts` 单测及 API 集成断言（基线/有效窗口、告警策略参数透传、原有租户/参数校验回归）。
+
+### 14.1 覆盖度基线：观测起点与有效重叠窗口
+
+- `coverage` 每域新增：`first_bucket / first_ok_bucket`（请求窗口内）、`observed_since / latest_observed_bucket`（基于全部 active 快照的全时段基线）、`days_without_ok_or_partial` 与 `days_without_ok_or_partial_count`（把“有快照但全为 unavailable/no_denominator”的日期与完全无快照的 `missing_days` 区分开）。
+- `cross_domain` 新增：`days_with_all_domains_ok_or_partial` 及列表、`days_missing_any_domain_ok_or_partial`、`domains_with_zero_ok_or_partial`、`observed_since_by_domain`、`latest_bucket_by_domain`，以及 `effective_window`：按各域 `observed_since` 的最大值和 `latest_bucket` 的最小值（并裁剪到请求窗口）计算“所有领域都已开始且都仍有观测”的重叠窗口，并在该窗口内单独统计 `days_with_all_domains` / `days_with_all_domains_ok_or_partial` / 缺失日期。
+- 本机真实结果（2026-12-21..2026-12-28，finddata）：请求 8 天，`days_with_all_domains=1`、`days_with_all_domains_ok_or_partial=1`（均为 2026-12-28）；`effective_window` 为 2026-12-28..2026-12-28（1 天，1/1 天全领域 ok/partial，无缺失）。各域全时段基线：tide `observed_since=2026-11-28`、platform `2026-12-22`、collab `2026-12-26`、solution_ops `2026-12-28`、pack_agent `2026-12-28`；`latest_observed_bucket` 分别为 tide/platform `2026-12-28`、collab/pack_agent/solution_ops `2026-12-29`。说明 8 天窗口内 1/8 不是数据丢失，而是后接入领域尚未覆盖历史；在共同有效窗口内一致性为 1/1。
+
+### 14.2 确定性覆盖度告警（阈值显式、无 LLM）
+
+- `query.py` 新增纯函数 `build_coverage_alerts(report, min_ok_ratio=0.5, max_stale_days=2)`，`coverage()` 结果增加 `alerts = {schema, status, as_of, policy, items}`（schema `bench-observation-coverage-alerts/v1`，状态 `ok | warning | critical`，无告警时 items 为空）；规则全部确定性：
+  - `catalog_contract_invalid`（critical）：catalog 校验失败；
+  - `domain_zero_data`（critical）：域在请求窗口内无任何 active 快照；
+  - `domain_missing_definitions`（warning）：声明定义在窗口内无数据；
+  - `domain_ok_ratio_low`（warning）：`ok_or_partial_ratio` 低于 `min_ok_ratio`；
+  - `domain_no_recent_ok`（warning）：窗口内无 ok/partial，或 `last_ok_bucket` 距 `to_date` 超过 `max_stale_days`；
+  - `cross_domain_gap`（warning）：`effective_window` 内存在某天并非所有领域都有 ok/partial 快照。
+- 入口参数：CLI `coverage --min-ok-ratio --max-stale-days`；HTTP `GET /api/v1/obs/coverage?...&min_ok_ratio=&max_stale_days=`（FastAPI 校验 0..1 / 0..30，越界 422）。
+- 本机 8110 实测：
+  - `from=2026-12-21&to=2026-12-28` → 200，`alerts.status=ok`、`items=[]`、policy 默认 `{min_ok_ratio_warn_below:0.5, max_stale_days:2}`；
+  - 故意查不完整历史 `from=2026-12-21&to=2026-12-27` → 200，`alerts.status=critical`，items 命中 `domain_zero_data(pack_agent, solution_ops)` 与 `domain_missing_definitions(tide)`，证明不是“永远绿灯”；
+  - 收紧策略 `min_ok_ratio=0.95&max_stale_days=0` → 200，`alerts.status=warning`，五个域均命中 `domain_ok_ratio_low`；
+  - 非管理员默认租户 200、非管理员 `tenant=acme` 403、`min_ok_ratio=2` 422。
+
+### 14.3 后续
+
+- 告警当前只在 `coverage` 读面按需计算，未写库也未触发外部通知；下一步可将周期巡检（确定性、无 LLM）产生的 `alerts` 落为只读巡检记录，或在 `health` 汇总中引用，但需保留本轮的显式阈值与 `effective_window` 语义，避免把接入时间差误判为故障。
+- `solution_ops` 的 `investment-research` 仍为 `upstream_http_503`，未伪造为正常；`effective_window` 与 `alerts` 会继续如实暴露该缺口。
