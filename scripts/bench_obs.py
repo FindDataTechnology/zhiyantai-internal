@@ -28,6 +28,10 @@ if str(REPO_ROOT) not in sys.path:
 from src.bench.obs import catalog as obs_catalog  # noqa: E402
 from src.bench.obs import query as obs_query  # noqa: E402
 from src.bench.obs import store  # noqa: E402
+from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
+    DEFAULT_SNAPSHOT_PATH,
+    collect_facet_metrics,
+)
 from src.bench.obs.collectors.tide import collect_tide, rebuild_snapshots  # noqa: E402
 from src.bench.obs.contracts import validate_catalog  # noqa: E402
 
@@ -67,6 +71,18 @@ def cmd_collect(args) -> int:
                 end_date=args.to,
                 metric_ids=args.metric or None,
             )
+    _print(result)
+    return 0
+
+
+def cmd_collect_facet_metrics(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        result = collect_facet_metrics(
+            conn,
+            snapshot_path=args.snapshot or None,
+            tenant_id=args.tenant,
+            include_partial=args.include_partial,
+        )
     _print(result)
     return 0
 
@@ -141,6 +157,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", dest="to", default=None, help="inclusive complete-day end date YYYY-MM-DD (default yesterday)")
     p.add_argument("--metric", action="append", default=None)
     p.set_defaults(func=cmd_collect)
+
+    p = sub.add_parser(
+        "collect-facet-metrics",
+        help="adapt existing FACET metrics snapshot store into bench_obs (platform domain)",
+    )
+    p.add_argument("--snapshot", default=str(DEFAULT_SNAPSHOT_PATH))
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument(
+        "--include-partial",
+        action="store_true",
+        help="also ingest today's (still overwritten) Asia/Shanghai bucket",
+    )
+    p.set_defaults(func=cmd_collect_facet_metrics)
 
     p = sub.add_parser("rebuild", help="recompute snapshots from facts for a date range")
     p.add_argument("--from", dest="from_date", required=True)

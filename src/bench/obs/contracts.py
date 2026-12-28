@@ -62,6 +62,10 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
         "version": 1,
         "required_payload": ["session_id", "task_id", "closed_at_ms"],
     },
+    "facet.metric_snapshot": {
+        "version": 1,
+        "required_payload": ["metric_id", "bucket", "collector_id", "taken_at_ms"],
+    },
 }
 
 _REQUIRED_DEFINITION_FIELDS = [
@@ -217,8 +221,11 @@ def validate_definition(defn: Any) -> dict[str, Any]:
     for key in ("id", "title", "description", "unit", "population", "numerator"):
         if key in defn and not _is_nonempty_str(defn.get(key)):
             errors.append(f"{key} must be a non-empty string")
-    if "id" in defn and isinstance(defn["id"], str) and not defn["id"].startswith(("tide.", "retro.", "collab.", "solution_ops.", "eval.", "pack.")):
-        errors.append("definition id must be namespaced by domain/owner (e.g. tide., retro., collab.)")
+    if "id" in defn and isinstance(defn["id"], str) and not defn["id"].startswith((
+        "tide.", "retro.", "collab.", "solution_ops.", "eval.", "pack.",
+        "host.", "facet.", "commitment.", "blueprint.", "capability.",
+    )):
+        errors.append("definition id must be namespaced by domain/owner (e.g. tide., host., facet.)")
     if "version" in defn and (not isinstance(defn["version"], int) or defn["version"] < 1):
         errors.append("version must be a positive integer")
     if defn.get("kind") not in VALID_KINDS:

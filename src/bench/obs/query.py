@@ -35,6 +35,13 @@ def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _definition_in_domain(definition: dict[str, Any], domain: str) -> bool:
+    return (
+        definition.get("owner", {}).get("domain_id") == domain
+        or str(definition.get("id", "")).startswith(domain + ".")
+    )
+
+
 def list_definitions(
     conn,
     *,
@@ -43,27 +50,66 @@ def list_definitions(
 ) -> dict[str, Any]:
     if release_id:
         row = store.get_catalog_release(conn, release_id)
+        rows = [row] if row is not None else []
     else:
-        row = store.latest_catalog(conn)
-    if row is None:
+        rows = store.latest_catalogs(conn)
+    if not rows:
         return {
             "schema": API_SCHEMA,
             "catalog_release_id": None,
             "digest": None,
             "definitions": [],
         }
-    summary = release_summary(row)
-    definitions = summary["definitions"]
-    if domain:
-        definitions = [
-            d
-            for d in definitions
-            if d.get("owner", {}).get("domain_id") == domain or str(d.get("id", "")).startswith(domain + ".")
-        ]
-    summary = dict(summary)
+
+    summaries = [release_summary(row) for row in rows]
+    per_catalog: list[dict[str, Any]] = []
+    merged_defs: list[dict[str, Any]] = []
+    matched: list[dict[str, Any]] = []
+    for summary in summaries:
+        defs = summary["definitions"]
+        if domain:
+            defs = [d for d in defs if _definition_in_domain(d, domain)]
+        if domain and not defs:
+            continue
+        matched.append(summary)
+        per_catalog.append(
+            {
+                "catalog_id": summary["catalog_id"],
+                "catalog_release_id": summary["catalog_release_id"],
+                "version": summary["version"],
+                "digest": summary["digest"],
+                "published_at": summary["published_at"],
+                "definition_count": len(defs),
+            }
+        )
+        merged_defs.extend(defs)
+
+    if not matched:
+        return {
+            "schema": API_SCHEMA,
+            "catalog_release_id": None,
+            "catalog_id": None,
+            "digest": None,
+            "definition_count": 0,
+            "definitions": [],
+            "catalogs": [],
+        }
+
+    primary = matched[0]
+    summary = dict(primary)
     summary["definitions"] = [
-        {**d, "definition_version": d.get("version")} for d in definitions
+        {**d, "definition_version": d.get("version")} for d in merged_defs
     ]
+    summary["definition_count"] = len(merged_defs)
+    if len(matched) > 1 or domain:
+        summary["catalogs"] = per_catalog
+    if len(matched) > 1:
+        summary["catalog_id"] = "combined"
+        summary["catalog_release_id"] = "combined:" + ",".join(
+            p["catalog_release_id"] for p in per_catalog
+        )
+        summary["version"] = "+".join(p["version"] for p in per_catalog)
+        summary["digest"] = None
     summary["schema"] = API_SCHEMA
     return summary
 

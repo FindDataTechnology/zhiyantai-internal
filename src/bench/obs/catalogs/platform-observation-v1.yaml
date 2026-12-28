@@ -1,0 +1,651 @@
+schema: bench-observation-catalog/v1
+catalog_id: platform-observation
+catalog_release_id: platform-observation-v1
+version: '1'
+published_by: zhiyantai-observation
+description: Platform/ops observation catalog reused from paas-tide lib/facet-metric-ontology.js
+  (host.* 8 + facet.* 12). bench_obs does not recompute these collectors; it adapts
+  FACET's existing daily metric snapshot store into facts + versioned snapshots.
+definitions:
+- id: host.disk_free_pct
+  version: 1
+  title: 根卷可用空间占比
+  description: 根卷剩余可用字节占总容量的百分比，越高越安全
+  owner: &id001
+    domain_id: platform
+    workspace_id: facet-ops
+    owner: facet-team
+  status: active
+  kind: metric
+  unit: '%'
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: bavail*bsize / (blocks*bsize) * 100（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 根卷总容量（blocks*bsize）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: &id002
+    - 判断宿主机磁盘/内存/负载是否足以支撑本地 FACET、Tide 18 槽位与构建
+    - 识别资源饱和或磁盘写满风险，触发运维处置
+  aliases: []
+- id: host.disk_used_pct
+  version: 1
+  title: 根卷使用率
+  description: 根卷已用占比，越高越接近写满
+  owner: *id001
+  status: active
+  kind: metric
+  unit: '%'
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: 100 - host.disk_free_pct（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 根卷总容量（100 为满）；由 host.disk_free_pct 导出
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: host.mem_free_pct
+  version: 1
+  title: 内存空闲占比
+  description: 系统空闲内存占比，越低越可能触发换页
+  owner: *id001
+  status: active
+  kind: metric
+  unit: '%'
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: freemem() / totalmem() * 100（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 系统总内存 totalmem
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: host.load1
+  version: 1
+  title: 1 分钟系统负载
+  description: 近 1 分钟平均可运行队列长度
+  owner: *id001
+  status: active
+  kind: metric
+  unit: load
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: os.loadavg()[0]（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: host.load5
+  version: 1
+  title: 5 分钟系统负载
+  description: 近 5 分钟平均负载
+  owner: *id001
+  status: active
+  kind: metric
+  unit: load
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: os.loadavg()[1]（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: host.load15
+  version: 1
+  title: 15 分钟系统负载
+  description: 近 15 分钟平均负载
+  owner: *id001
+  status: active
+  kind: metric
+  unit: load
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: os.loadavg()[2]（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: host.rss_bytes
+  version: 1
+  title: 采集进程 RSS
+  description: facet metrics snapshot 进程自身常驻内存，仅作读数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: bytes
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: process.memoryUsage().rss（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: host.uptime_sec
+  version: 1
+  title: 系统运行时长
+  description: 宿主机自启动以来的秒数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: s
+  population: FACET facet-metric-ontology/v1 host collector；每个 Asia/Shanghai 自然日取
+    ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在 payload.taken_at_ms）。
+  numerator: os.uptime()（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id002
+  aliases: []
+- id: facet.broker_up
+  version: 1
+  title: broker 存活
+  description: facet broker /api/health 返回 200 记为 1，否则 0
+  owner: *id001
+  status: active
+  kind: metric
+  unit: bool
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: 'GET /api/health → 200 ? 1 : 0（源层 facet-metric-ontology/v1 计算）'
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: &id003
+    - 判断 FACET broker 是否存活、错误率/延迟是否异常
+    - 观察用户与 Agent 请求面健康度、错误日志增长
+  aliases: []
+- id: facet.broker_health_latency_ms
+  version: 1
+  title: 健康探测延迟
+  description: 采集器访问 /api/health 的往返耗时（毫秒）
+  owner: *id001
+  status: active
+  kind: metric
+  unit: ms
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: t(结束) - t(开始)（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_requests_1m
+  version: 1
+  title: 近 1 分钟 /api 请求数
+  description: 近 60 秒内完成的 /api/* 响应数（不含 /api/health、/api/metrics 与 SSE）
+  owner: *id001
+  status: active
+  kind: metric
+  unit: req
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: count(samples WHERE at >= now-60s)（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_qps_1m
+  version: 1
+  title: 近 1 分钟 API QPS
+  description: 近 60 秒 /api 请求数除以 60
+  owner: *id001
+  status: active
+  kind: metric
+  unit: req/s
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: facet.broker_requests_1m / 60（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 固定 60 秒窗口（requests_1m / 60）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_error_rate_5m
+  version: 1
+  title: 近 5 分钟 5xx 错误率
+  description: 近 5 分钟 HTTP 状态 ≥500 的响应占全部 /api 响应的比例；无样本时为 null（跳过不写 0）
+  owner: *id001
+  status: active
+  kind: metric
+  unit: ratio
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: errors5m / requests5m（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 近 5 分钟全部 /api 响应数 requests5m；无样本时比率无定义
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  - code: no_samples
+    reason: 近 5 分钟无 /api 样本时源层返回 null；按 null_policy 记录，不写 0。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_latency_p50_ms
+  version: 1
+  title: API 延迟 P50
+  description: 近 5 分钟 /api 响应耗时中位数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: ms
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: p50(samples.ms)（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_latency_p95_ms
+  version: 1
+  title: API 延迟 P95
+  description: 近 5 分钟 /api 响应耗时 95 分位
+  owner: *id001
+  status: active
+  kind: metric
+  unit: ms
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: p95(samples.ms)（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_rss_bytes
+  version: 1
+  title: broker 进程 RSS
+  description: facet broker 进程常驻内存（/api/metrics 的 process.memoryUsage().rss；缺失退回 ps）
+  owner: *id001
+  status: active
+  kind: metric
+  unit: bytes
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: process.memoryUsage().rss（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_uptime_sec
+  version: 1
+  title: broker 运行时长
+  description: facet broker 进程自启动以来秒数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: s
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: Math.round(process.uptime())（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_err_log_bytes
+  version: 1
+  title: 错误日志字节数
+  description: broker 错误日志文件当前字节数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: bytes
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: stat(facet-broker.err.log).size（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_err_log_lines
+  version: 1
+  title: 错误日志行数
+  description: broker 错误日志非空行数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: lines
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: count(non-empty lines)（源层 facet-metric-ontology/v1 计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []
+- id: facet.broker_err_log_error_lines
+  version: 1
+  title: 错误日志 error 行数
+  description: broker 错误日志命中 error/exception/fatal/unhandled/TypeError/ENOENT 等关键字的行数
+  owner: *id001
+  status: active
+  kind: metric
+  unit: lines
+  population: FACET facet-metric-ontology/v1 facet-platform collector；每个 Asia/Shanghai
+    自然日取 ~/.facet/metrics/snapshots.json 中该日桶快照的最后一次采集值（运维读数/近窗读数，不是日均值；精确测量时刻保存在
+    payload.taken_at_ms）。
+  numerator: count(lines MATCH /error|exception|fatal|unhandled|enoent/i)（源层 facet-metric-ontology/v1
+    计算）
+  denominator:
+    description: 无分母（读数/计数型指标）
+  exclusions:
+  - code: source_unavailable
+    reason: FACET metrics collector 不可达、collector 状态非 ok 或字段缺失/非数值时，写 value=null +
+      quality.status=unavailable + gap，不补 0；快照为当日最后一次采集值，不是日均值。
+  null_policy:
+    when: FACET 快照缺失、collector 状态非 ok 或字段值为 null/非数值
+    result: value=null，quality.status=unavailable，gaps 记录原因；不补 0
+  dimensions:
+  - window_date
+  - timezone
+  freshness:
+    cadence: 1d
+    max_lag_minutes: 1440
+    source_snapshot: ~/.facet/metrics/snapshots.json
+  evaluator: src.bench.obs.collectors.facet_metrics:collect_facet_metrics
+  decision_use:
+    supports: *id003
+  aliases: []

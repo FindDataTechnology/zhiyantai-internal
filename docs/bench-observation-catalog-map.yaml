@@ -18,7 +18,7 @@ canonical_id_rules:
 catalogs:
   - id: facet-metric-ontology/v1
     source: paas-tide:lib/facet-metric-ontology.js
-    current_state: 62 条指标，按 7 个前缀/实体声明，有 L0-resource..L4-outcome 层；仅声明面，未统一接入快照/健康/结论
+    current_state: 62 条指标（L0-resource..L4-outcome），全部 wired；lib/facet-metrics.js 有 7 个 builtin collector 写入本地 ~/.facet/metrics/snapshots.json（facet-metrics-store/v1，按 bucket 覆盖写，非 append-only；实查 2026-12-22..28 共 7 桶，12-28 覆盖 62/62）。host.*/facet.* 20 条已由 platform-observation-v1 适配进入 bench_obs；tide.*/retro.* 25 条与 tide eval v2 口径冲突，不直接沿用
     target_status: migrate_existing
     domain_id: platform
     metric_count: 62
@@ -32,8 +32,27 @@ catalogs:
       capability: [capability.snapshots, capability.executions, capability.acceptance_pass_rate, capability.cost_misaligned, capability.permission_excluded, capability.proposals_draft]
     gaps:
       - 多数条目缺 owner/population/exclusions/null_policy/decision_use 字段
-      - host.* / facet.* 来自平台运维采集，与业务指标刷新节奏不同；需拆 collector 与 freshness
+      - host.* / facet.* 来自平台运维采集，与业务指标刷新节奏不同；已拆为 platform-observation 独立 catalog
+      - tide.* / retro.* 与 tide-eval/v2 存在公式/窗口/空值/单位冲突，需标 deprecated + alias，不能双口径
       - 需建立 derived_from / 别名关系，避免同义字段在多目录重复口径
+  - id: platform-observation/v1
+    source: paas-tide:lib/facet-metric-ontology.js + ~/.facet/metrics/snapshots.json (facet-metrics-store/v1)
+    storage:
+      catalog_file: src/bench/obs/catalogs/platform-observation-v1.yaml
+      table: public.bench_obs.obs_metric_snapshots
+      datasets: [obs_fact_events (schema facet.metric_snapshot), obs_metric_snapshots]
+      write_pattern: adapter collector facet-metrics; complete-day buckets; snapshot_id schema-defined, append-only revisions
+    current_state: 20 definitions（host.* 8 + facet.* 12），由 FACET 既有 collector 计算、bench_obs 只做快照适配；不重写 host/facet 采集器
+    target_status: migrate_existing
+    domain_id: platform
+    metric_count: 20
+    metric_ids:
+      host: [host.disk_free_pct, host.disk_used_pct, host.mem_free_pct, host.load1, host.load5, host.load15, host.rss_bytes, host.uptime_sec]
+      facet: [facet.broker_up, facet.broker_health_latency_ms, facet.broker_requests_1m, facet.broker_qps_1m, facet.broker_error_rate_5m, facet.broker_latency_p50_ms, facet.broker_latency_p95_ms, facet.broker_rss_bytes, facet.broker_uptime_sec, facet.broker_err_log_bytes, facet.broker_err_log_lines, facet.broker_err_log_error_lines]
+    gaps:
+      - 源快照是日桶覆盖写（同日最后一次采集），非 append-only；精确测量时刻保存在 payload.taken_at_ms
+      - host/facet 读数为瞬时或近窗读数，不是日均值；用于训练时需按瞬时特征处理，不能当 day-level 聚合
+      - 源文件是本机 JSON，后续多主机/服务化需要改 HTTP 导出或 collector 推送
   - id: tide-eval/v2
     source: paas-tide:lib/tide-eval-v2.js
     storage:

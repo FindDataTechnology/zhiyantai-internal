@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
@@ -16,6 +18,7 @@ from psycopg.types.json import Jsonb
 from src.bench.obs import catalog as obs_catalog
 from src.bench.obs import query as obs_query
 from src.bench.obs import store
+from src.bench.obs.collectors.facet_metrics import collect_facet_metrics
 from src.bench.obs.collectors.tide import collect_tide
 from src.bench.obs.evaluators.tide import DAY_MS, day_start_ms
 from src.web.auth import logto
@@ -208,6 +211,129 @@ def test_collect_tide_is_accurate_idempotent_and_handles_zero_denominator(temp_d
     assert result2["facts"]["produced"] == {}
     assert result2["snapshots"]["inserted"] == 0
     assert result2["snapshots"]["unchanged"] == 27
+
+
+def test_collect_facet_metrics_reuses_platform_catalog_and_merges_catalogs(temp_db, tmp_path):
+    platform_catalog = (
+        Path(__file__).resolve().parents[1]
+        / "src/bench/obs/catalogs/platform-observation-v1.yaml"
+    )
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn)
+        obs_catalog.publish_seed_catalog(conn, path=platform_catalog)
+
+    full_day_ms = int(datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    partial_day_ms = int(datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime(2026, 12, 28, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    host_values = {
+        "host.disk_free_pct": 20.5,
+        "host.disk_used_pct": 79.5,
+        "host.mem_free_pct": 12.0,
+        "host.load1": 1.2,
+        "host.load5": 1.1,
+        "host.load15": 1.0,
+        "host.rss_bytes": 1024,
+        "host.uptime_sec": 3600,
+    }
+    source = {
+        "schema": "facet-metrics-store/v1",
+        "snapshots": [
+            {
+                "schema": "facet-metrics-snapshot/v1",
+                "bucket": "2026-12-20",
+                "takenAt": full_day_ms,
+                "coverage": {"ok": False, "emitted": 8, "declared": 62},
+                "collectors": [
+                    {
+                        "id": "host",
+                        "status": "ok",
+                        "metrics": {
+                            metric_id: {"value": value}
+                            for metric_id, value in host_values.items()
+                        },
+                    },
+                    {"id": "facet-platform", "status": "error", "metrics": {}},
+                ],
+            },
+            {
+                "schema": "facet-metrics-snapshot/v1",
+                "bucket": "2026-12-28",
+                "takenAt": partial_day_ms,
+                "coverage": {"ok": True, "emitted": 62, "declared": 62},
+                "collectors": [
+                    {
+                        "id": "host",
+                        "status": "ok",
+                        "metrics": {
+                            "host.disk_free_pct": {"value": 99.9},
+                        },
+                    }
+                ],
+            },
+        ],
+    }
+    snapshot_path = tmp_path / "facet-metrics.json"
+    snapshot_path.write_text(json.dumps(source), encoding="utf-8")
+
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        result = collect_facet_metrics(
+            conn, snapshot_path=snapshot_path, tenant_id="finddata", now_ms=now_ms
+        )
+
+    assert result["buckets"]["processed"] == ["2026-12-20"]
+    assert result["buckets"]["skipped"] == ["2026-12-28"]
+    assert result["snapshots"]["total"] == 20
+    assert result["snapshots"]["inserted"] == 20
+    assert result["snapshots"]["unavailable"] == 12
+
+    conn = temp_db["conn"]
+    conn.commit()
+    host_free = obs_query.list_snapshots(
+        conn,
+        definition_id="host.disk_free_pct",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        tenant_id="finddata",
+    )
+    assert len(host_free) == 1
+    assert host_free[0]["bucket"] == "2026-12-20"
+    assert host_free[0]["value"] == pytest.approx(20.5)
+    assert host_free[0]["quality"]["status"] == "ok"
+    assert host_free[0]["payload"]["taken_at_ms"] == full_day_ms
+
+    facet_up = obs_query.list_snapshots(
+        conn,
+        definition_id="facet.broker_up",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        tenant_id="finddata",
+    )
+    assert len(facet_up) == 1
+    assert facet_up[0]["value"] is None
+    assert facet_up[0]["quality"]["status"] == "unavailable"
+    assert facet_up[0]["quality"]["gaps"][0]["code"] == "collector_not_ok"
+
+    tide_defs = obs_query.list_definitions(conn, domain="tide")
+    assert tide_defs["catalog_release_id"] == "tide-observation-v1"
+    assert len(tide_defs["definitions"]) == 9
+    platform_defs = obs_query.list_definitions(conn, domain="platform")
+    assert platform_defs["catalog_release_id"] == "platform-observation-v1"
+    assert len(platform_defs["definitions"]) == 20
+    combined = obs_query.list_definitions(conn)
+    assert combined["definition_count"] == 29
+    assert len(combined["catalogs"]) == 2
+
+    # Idempotent rerun: no duplicate facts, no new snapshot revisions.
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        result2 = collect_facet_metrics(
+            conn, snapshot_path=snapshot_path, tenant_id="finddata", now_ms=now_ms
+        )
+        facts_after = store.count_facts(conn, "finddata")
+        health = obs_query.health(conn, tenant_id="finddata")
+    assert facts_after == 20
+    assert result2["snapshots"]["inserted"] == 0
+    assert result2["snapshots"]["unchanged"] == 20
+    assert any(c["collector_id"] == "facet-metrics" for c in health["collectors"])
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):

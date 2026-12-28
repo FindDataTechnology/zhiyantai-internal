@@ -229,32 +229,36 @@ def publish_catalog_release(
 
 
 def latest_catalog(conn: psycopg.Connection, catalog_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+    if catalog_id:
+        rows = latest_catalogs(conn, catalog_id=catalog_id)
+        return rows[0] if rows else None
+    rows = latest_catalogs(conn)
+    return rows[0] if rows else None
+
+
+def latest_catalogs(conn: psycopg.Connection, *, catalog_id: Optional[str] = None) -> list[dict[str, Any]]:
+    """Return the latest release per catalog_id (optionally one catalog)."""
+    params: tuple[Any, ...] = ()
+    where = ""
+    if catalog_id:
+        where = "WHERE catalog_id = %s"
+        params = (catalog_id,)
     with conn.cursor() as cur:
-        if catalog_id:
-            cur.execute(
-                """
-                SELECT catalog_release_id, catalog_id, version, digest, payload, source, published_at
-                FROM obs_catalog_releases
-                WHERE catalog_id = %s
-                ORDER BY published_at DESC, digest DESC
-                LIMIT 1
-                """,
-                (catalog_id,),
-            )
-        else:
-            cur.execute(
-                """
-                SELECT catalog_release_id, catalog_id, version, digest, payload, source, published_at
-                FROM obs_catalog_releases
-                ORDER BY published_at DESC, digest DESC
-                LIMIT 1
-                """
-            )
-        row = cur.fetchone()
-    if not row:
-        return None
-    row["published_at"] = iso_utc(row["published_at"])
-    return row
+        cur.execute(
+            f"""
+            SELECT DISTINCT ON (catalog_id)
+                   catalog_release_id, catalog_id, version, digest, payload, source, published_at
+            FROM obs_catalog_releases
+            {where}
+            ORDER BY catalog_id, published_at DESC, digest DESC
+            """,
+            params,
+        )
+        rows = cur.fetchall()
+    for row in rows:
+        row["published_at"] = iso_utc(row["published_at"])
+    rows.sort(key=lambda r: (r["published_at"], r["catalog_id"]), reverse=True)
+    return rows
 
 
 def get_catalog_release(conn: psycopg.Connection, release_id: str) -> Optional[dict[str, Any]]:
@@ -539,6 +543,7 @@ __all__ = [
     "bootstrap_role_and_database",
     "publish_catalog_release",
     "latest_catalog",
+    "latest_catalogs",
     "get_catalog_release",
     "insert_facts",
     "count_facts",
