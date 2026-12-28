@@ -39,7 +39,7 @@ ENDPOINTS = [
 ]
 
 
-def _fetch(url: str, timeout_s: float = 12.0) -> tuple[int, Any | None, str | None]:
+def _fetch(url: str, timeout_s: float = 30.0) -> tuple[int, Any | None, str | None]:
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "bench-obs-solution-ops/0.1"})
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:

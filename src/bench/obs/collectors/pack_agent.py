@@ -32,7 +32,7 @@ ENDPOINT_PATH = "/api/solution/pack-monitoring/ops"
 SH_TZ = ZoneInfo("Asia/Shanghai")
 
 
-def _fetch(url: str, timeout_s: float = 12.0) -> tuple[int, Any | None, str | None]:
+def _fetch(url: str, timeout_s: float = 30.0) -> tuple[int, Any | None, str | None]:
     try:
         req = urllib.request.Request(
             url,
