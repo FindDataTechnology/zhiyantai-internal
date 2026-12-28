@@ -474,3 +474,31 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 新的 definition-day 粒度已统一到 coverage、巡检与训练导出；后续新增 domain/collector 若意外产出同格多 active 快照，会被 `domain_duplicate_definition_bucket` 直接拦出告警。
 - 上游缺口继续显式保留：`solution_ops`/`investment-research` 仍 `upstream_http_503`，`solution_ops` 存储状态 `degraded`；decision/outcome 标签关联层仍未建立，训练 manifest 继续如实声明。
+
+## 18. P10 快照契约不变量与定义/日内部缺口审计（2026-12-29）
+
+- 代码提交 `ba14d57 feat(observation): audit snapshot time/quality/catalog contract and definition-day gaps`，已推送 `origin/main`；部署 worktree checkout `ba14d57` 并重启 8110 API，带管理员身份 `/api/v1/obs/health` 200。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **22 passed**（299.37s，退出码 0）。
+
+### 18.1 新增跨域不变量审计
+
+`coverage()` 每域新增 `contract` 块，对请求窗口内所有 active 快照做确定性契约检查（只暴露问题，不自动修数、不隐藏）：
+
+- **时间契约**：`window_start < window_end`（否则 `window_bounds_invalid`）；`bucket == Asia/Shanghai(window_end - 1µs)` 的自然日（否则 `bucket_time_mismatch`）；`window_end` 不得晚于当前时间 + 60s（否则 `window_end_in_future`）。该口径把日粒度窗口（Tide/FACET/host/retro 为 `[day 00:00 SH, next day 00:00 SH)`）与当日快照（Collab/solution_ops/pack 为 bucket 当日截至计算时刻）统一为同一 `bucket` 语义。
+- **质量/值一致性**：`quality.status ∈ {ok, partial, stale, unavailable, no_denominator}`（否则 `quality_status_invalid`）；`ok/partial` 必须有 value（否则 `value_null_for_measured_quality`）；`unavailable/no_denominator` 必须为 value null（否则 `value_present_for_unavailable_quality`）；`partial/unavailable/no_denominator` 必须有非空 gaps（否则 `quality_gaps_missing`）。
+- **目录契约**：快照必须指向最新 catalog release 中存在的定义，且 `definition_version` 与 `catalog_digest` 与最新 release 一致（否则 `undeclared_definition` / `catalog_version_mismatch`）。
+- 输出 `contract={snapshots_checked, snapshots_with_violations, violation_ratio, violations_by_code, sample_violations(最多 5 条)}`；新增 critical 告警 `domain_contract_violation`。
+
+`coverage()` 每域同时新增 `definition_days` 块：`observed_buckets`、`definition_buckets_present`、`definitions_with_internal_gaps`、`internal_gap_cells`、`missing_by_definition`，检查每个定义在其已出现的最早/最晚 bucket 之间是否存在缺失日；新增 warning 告警 `domain_definition_day_gap`。
+
+### 18.2 本机真实结果（finddata）
+
+- API `coverage?from=2026-12-21&to=2026-12-28` → 200：`alerts.status=ok, items=[]`；五域 contract 检查 **705 条 active 快照全部 0 违约**：collab 105、pack_agent 35、platform 140、solution_ops 74、tide 351；`violations_by_code={}`；五域 `definition_days.internal_gap_cells=0`。
+- API 全量范围 `2026-11-30..2026-12-29`：**1710 条 active 快照 contract 0 违约**（collab 140 / pack_agent 70 / platform 140 / solution_ops 148 / tide 1212），`definition_days.internal_gap_cells=0`，`alerts.status=ok, items=[]`。
+- 单测注入三类真实违约后均被捕获：`value=NULL` 的 ok 快照 → `value_null_for_measured_quality`；`window_end` 移到未来 → `bucket_time_mismatch` + `window_end_in_future`；删除某定义中间日 → `definition_days` 命中 `tide.done_cards: ['2026-12-19']` 与告警 `domain_definition_day_gap`；`domain_contract_violation` 为 critical。
+- 本地每日巡检重跑：`latest.json` 更新，exit 0，`alerts.status=ok, items=0`；五域 contract violations 均为 0、definition-day 内部缺口均为 0。
+
+### 18.3 后续
+
+- 快照治理的四层审计已齐：声明维度覆盖（P8）、逻辑粒度/重复（P9）、时间/质量/目录契约与定义日连续性（P10），全部进入 coverage 与每日确定性巡检。
+- 继续保留的上游缺口：`solution_ops/investment-research` `upstream_http_503`；decision/outcome 标签关联层尚未建立。
