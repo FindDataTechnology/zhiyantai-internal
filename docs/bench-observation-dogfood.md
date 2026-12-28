@@ -502,3 +502,35 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 快照治理的四层审计已齐：声明维度覆盖（P8）、逻辑粒度/重复（P9）、时间/质量/目录契约与定义日连续性（P10），全部进入 coverage 与每日确定性巡检。
 - 继续保留的上游缺口：`solution_ops/investment-research` `upstream_http_503`；decision/outcome 标签关联层尚未建立。
+
+## 19. P11 采集器声明/产出维度审计与 Tide 产出维度修复（2026-12-29）
+
+- 代码提交 `a7322b1 fix(observation): report tide produced dimensions truthfully and audit collector dimension coverage`，已推送 `origin/main`；部署 worktree checkout 到 `a7322b1` 并重启 8110 API。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **23 passed**（297.59s，退出码 0）。
+
+### 19.1 发现并修复的真实采集器报告不一致
+
+- 审计发现 Tide collector 的 health 元数据只把 `task_events` 与 `session_budget` 写入 `produced_dimensions`，但实际源库中 6 类声明维度表均存在且已采集（`task_events` / `session_budget` / `task_claims` / `task_ledger` / `session_budget_refusals` / `tide_eval_v2_batch`），导致 live health 显示 Tide `declared=6, produced=2, status=ok`，即“状态 ok 但产出维度少报 4 项”的静默漂移。
+- 修复 `collectors/tide.py`：按 source 查询是否成功映射 `produced_dimensions`（空表也算该源已采集/可用；缺失表则记录 `source_table_missing` gap 并把 Tide health 置为 `degraded`，不再报告 ok）；`declared_dimensions` 复用同一列表。
+
+### 19.2 Health 维度一致性审计
+
+- `query.health()` 新增 `_collector_dimension_coverage(row)`，对每个 collector 计算：
+  - `declared_count` / `produced_count`
+  - `missing_declared`、`unexpected_produced`
+  - `missing_explained_by_gaps`（由 `gaps[].dimension` 显式解释，支持逗号分隔多值）
+  - `missing_unexplained`、`consistent`
+- 每 collector 返回 `dimension_coverage`；顶层新增 `dimension_consistent` 与 `dimension_alerts`（`code=collector_dimension_mismatch`，包含 `missing_unexplained` 与 `unexpected_produced`）；存在未解释缺口或未声明产出时整体 `status` 降级为 `degraded`。CLI `bench_obs.py health` 与 HTTP `/api/v1/obs/health` 自动透出这些字段。
+
+### 19.3 本机实测
+
+- 修复部署后、Tide 重采前：`dimension_consistent=false`，唯一 `dimension_alerts` 为 Tide `missing_unexplained=[session_budget_refusals, task_claims, task_ledger, tide_eval_v2_batch]`；`solution_ops` 的 `missing_declared=[investment-research]` 由既有 `upstream_http_503` gap 正确归入 `missing_explained_by_gaps`，不产生新告警；其余 collector 一致。
+- 用新代码重跑 `bench_obs.py collect --tide-dsn ... --days 30` → exit 0（`snapshots={total:1253, inserted:13, unchanged:1240}`），健康行刷新为 `tide declared=6, produced=6, status=ok`。
+- 重采后 API `/api/v1/obs/health`：`dimension_consistent=true, dimension_alerts=[]`；五个 collector 中 collab 1/1、facet-metrics 1/1、pack_agent 35/35、tide 6/6 全部一致；`solution_ops` 仍为 6 declared / 5 produced，`investment-research` 由 `upstream_http_503` gap 显式解释；整体 `status=degraded` 仅因 solution_ops 已知上游缺口，`stale_collectors=[]`。
+- 覆盖度未受影响：`coverage` 全量 `11-30..12-29` `alerts.status=ok, items=[]`，五域 contract 违约 0、grain 重复 0、声明维度缺失 0、definition-day 内部缺口 0；每日巡检重跑 `coverage-20261229-071753.json` / `latest.json`，exit 0。
+- 单测新增 `test_health_audits_collector_declared_and_produced_dimensions`（未解释缺口触发告警、gap 解释缺口不告警、整体降级），并扩展 `_SOURCE_DDL` 覆盖 Tide 全部 6 类源表、首条 Tide 测试断言 `declared=produced=6` 与 `dimension_consistent=true`。
+
+### 19.4 后续
+
+- Collector 层（源维度声明/产出）已与快照层（声明维度/粒度/时间质量目录契约/定义日连续性）一起纳入确定性审计；后续新增 collector 若漏报 produced 维度或出现未声明产出，health 会直接降级并给出逐维度明细。
+- 保留缺口：`solution_ops/investment-research` `upstream_http_503`；decision/outcome 标签关联层尚未建立。
