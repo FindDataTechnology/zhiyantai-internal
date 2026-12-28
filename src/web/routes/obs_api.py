@@ -209,4 +209,6 @@ def get_export_training(
         "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
         "manifest": dataset["manifest"],
         "records": dataset["records"],
+        "decisions": dataset["decisions"],
+        "decision_summaries": dataset["decision_summaries"],
     }

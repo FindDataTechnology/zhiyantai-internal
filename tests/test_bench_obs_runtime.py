@@ -635,13 +635,115 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
     assert manifest["digest"]["decisions_jsonl"] == hashlib.sha256(
         dataset["decisions_jsonl"].encode("utf-8")
     ).hexdigest()
+    assert manifest["decision_audit"] == {
+        "checked": 4,
+        "valid": 4,
+        "invalid": 0,
+        "invalid_by_code": {},
+        "sample_invalid": [],
+    }
+    summaries = dataset["decision_summaries"]
+    assert len(summaries) == 3
+    assert manifest["counts"]["decision_summaries"] == 3
+    tide_summary = next(s for s in summaries if s["domain"] == "tide")
+    assert tide_summary["bucket"] == "2026-12-20"
+    assert tide_summary["decision_count"] == 2
+    assert tide_summary["decision_types"] == {
+        "change_disposition": {
+            "count": 1,
+            "by_decision": {"keep": 1},
+            "by_outcome": {"archived": 1},
+        },
+        "wave_review": {
+            "count": 1,
+            "by_decision": {"block": 1},
+            "by_outcome": {"block": 1},
+        },
+    }
+    assert tide_summary["metric_record_count"] == 0
+    assert manifest["decision_join"]["keys"] == ["tenant_id", "domain", "bucket"]
+    assert manifest["decision_join"]["cells"] == 3
+    assert manifest["decision_join"]["joined_cells"] == 0
+    assert manifest["decision_join"]["decision_only_cells"] == 3
+    assert manifest["decision_join"]["metric_only_cells"] == 0
+    assert manifest["decision_join"]["summary_digest"] == hashlib.sha256(
+        dataset["decision_summaries_jsonl"].encode("utf-8")
+    ).hexdigest()
+    assert manifest["digest"]["decision_summaries_jsonl"] == manifest["decision_join"]["summary_digest"]
     written = obs_export.write_training_dataset(dataset, tmp_path / "out")
     assert Path(written["decisions_path"]).exists()
+    assert Path(written["decision_summaries_path"]).exists()
     disk_manifest = json.loads(Path(written["manifest_path"]).read_text(encoding="utf-8"))
     assert disk_manifest["files"]["decisions"] == "decisions.jsonl"
+    assert disk_manifest["files"]["decision_summaries"] == "decision_summaries.jsonl"
     assert disk_manifest["counts"]["decisions"] == 4
+    assert disk_manifest["counts"]["decision_summaries"] == 3
     disk_lines = [json.loads(line) for line in Path(written["decisions_path"]).read_text(encoding="utf-8").splitlines()]
     assert len(disk_lines) == 4
+    summary_lines = [
+        json.loads(line)
+        for line in Path(written["decision_summaries_path"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(summary_lines) == 3
+
+    # A malformed decision fact (bucket not matching decided_at Shanghai day)
+    # is exposed by decision_audit, skipped from exports/summaries, and accounted for.
+    bad_ms = int(datetime(2026, 12, 19, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    store.insert_facts(
+        conn,
+        [
+            {
+                "event_id": "decision:bad-bucket",
+                "fact_id": "decision:bad-bucket",
+                "tenant_id": "finddata",
+                "schema_name": "decision.event",
+                "schema_version": 1,
+                "occurred_at": datetime(2026, 12, 19, 4, 0, tzinfo=timezone.utc),
+                "recorded_at": datetime(2026, 12, 19, 4, 1, tzinfo=timezone.utc),
+                "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+                "source": {
+                    "system": "test",
+                    "table_or_endpoint": "test.decisions",
+                    "collector_id": "decisions",
+                    "collector_version": "0.1.0",
+                    "record_key": "bad-bucket",
+                    "schema_source": "bad",
+                },
+                "subject": {"kind": "change", "key": "bad"},
+                "dimensions": {"bucket": "2026-12-20", "domain": "tide", "decision_type": "wave_review"},
+                "payload": {
+                    "decision_id": "tide.wave_review:bad",
+                    "domain": "tide",
+                    "decision_type": "wave_review",
+                    "subject_type": "change",
+                    "subject_id": "bad",
+                    "decided_at_ms": bad_ms,
+                    "bucket": "2026-12-20",
+                    "decision": "pass",
+                    "outcome": "pass",
+                },
+                "evidence_refs": ["test:test.decisions:bad"],
+            }
+        ],
+    )
+    conn.commit()
+    audited = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    audited_manifest = audited["manifest"]
+    assert audited_manifest["decision_audit"]["checked"] == 5
+    assert audited_manifest["decision_audit"]["valid"] == 4
+    assert audited_manifest["decision_audit"]["invalid"] == 1
+    assert audited_manifest["decision_audit"]["invalid_by_code"] == {"bucket_time_mismatch": 1}
+    assert audited_manifest["decision_audit"]["sample_invalid"][0]["fact_id"] == "decision:bad-bucket"
+    assert audited_manifest["counts"]["decisions"] == 4
+    assert audited_manifest["counts"]["decisions_invalid_skipped"] == 1
+    assert len(audited["decisions"]) == 4
+    assert audited_manifest["dataset_id"] != manifest["dataset_id"]
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):
@@ -803,6 +905,9 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert export_body["manifest"]["counts"]["records"] == len(export_body["records"]) > 0
         assert all(rec["domain"] == "tide" for rec in export_body["records"])
         assert any(rec["metric"]["definition_id"] == "tide.done_cards" for rec in export_body["records"])
+        assert export_body["decisions"] == []
+        assert isinstance(export_body["decision_summaries"], list)
+        assert export_body["manifest"]["decision_join"]["keys"] == ["tenant_id", "domain", "bucket"]
 
         r = client.get(
             "/api/v1/obs/export/training",

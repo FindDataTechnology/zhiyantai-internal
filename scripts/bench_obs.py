@@ -225,10 +225,13 @@ def cmd_export_training(args) -> int:
             "out_dir": written["out_dir"],
             "records_path": written["records_path"],
             "decisions_path": written.get("decisions_path"),
+            "decision_summaries_path": written.get("decision_summaries_path"),
             "manifest_path": written["manifest_path"],
             "counts": dataset["manifest"]["counts"],
             "watermark": dataset["manifest"]["watermark"],
             "decisions_watermark": dataset["manifest"].get("decisions_watermark"),
+            "decision_audit": dataset["manifest"].get("decision_audit"),
+            "decision_join": dataset["manifest"].get("decision_join"),
             "digest": dataset["manifest"]["digest"],
         }
     )
