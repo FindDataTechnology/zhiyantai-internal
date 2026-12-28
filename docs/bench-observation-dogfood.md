@@ -297,3 +297,30 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - bench_obs API 已重启至 `011f991` worktree（pid 80173，8110）：`/api/v1/obs/health` 200、tenant=finddata；launchd collector 完整一轮 exit 0（step Tide 正常；platform produced 140 / facts_total_after 75359 / snapshots unchanged 140 + unavailable 20；collab produced 245 / snapshots inserted 70 unchanged 1155；solution-ops stale fallback 生效），但 `solution_ops` 仍为 **degraded**：`serious-social`、`yizuo-platform` 超时走 stale（as_of `2026-12-28T16:07:45.557000Z` / `...45.576000Z`），`investment-research` 上游 503，gaps 记 `endpoint_unreachable`×2 + `upstream_http_503`；不伪造 0，依赖其缓存的域仍显示 stale 而非 unavailable。
 - 3155 FACET 在本轮验证期间发生多次由本机 `facet-runtime-sync` 触发的重启（日志显示 `restarted cloud.finddata.facet-*`、健康检查失败、随后磁盘空闲 2.4 GiB < 4.0 GiB watermark 跳过 build），恢复后 `GET /api/solution/pack-monitoring/ops` 200（1.63s，available=true）。本轮未再压测重型 `GET /api/tide/eval`；FACET 读 bench_obs 的 backend=bench_obs 实证沿用第 10.4 节，RLS 后 8110 API 与 snapshot 读面均 200。
 - 遗留（下一阶段）：HTTP 层仍是网关鉴权 + 显式 `tenant` 参数切换，尚未实现“租户与用户身份强绑定/按用户解析租户”；RLS 目前守住数据库边界。solution-ops 远端域在高负载下仍超时，需后续评估提高缓存覆盖或上游超时/降级策略；`pack-observation-v1` 历史重复 digest 行保留作历史不可变记录；本机 disk free 低于 runtime-sync 4 GiB watermark 的问题属宿主环境，不在本轮代码范围。
+
+## 12. P4 治理加固（2026-12-29 凌晨：HTTP 租户授权 / 并发采集 / 自动保留）
+
+- 代码提交 `7836e63 feat(observation): tenant-aware HTTP auth, concurrent solution-ops collection and local retention runner`，已推送 `origin/main`；部署 worktree 已 checkout 至 `7836e63`，8110 API 重启并在 44s 内恢复健康（pid 25182，launchd `runs=9`）。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **18 passed**（254.05s，含租户授权、并发采集、RLS/retention/导出回归），退出码 0。
+
+### 12.1 OBS HTTP 租户身份绑定与跨租户访问控制
+
+- 新增 `src/web/obs_tenant.py` 纯策略：`admin`/`*` scope 可访问任意合法 tenant；受信任身份组 `<prefix><tenant>`（默认 `obs-tenant:`）显式绑定可访问租户，**一旦存在显式租户组则仅允许这些租户**；无显式租户组时回退默认租户（`BENCH_OBS_DEFAULT_TENANT`，默认 `finddata`）以兼容本地单租户读面；tenant 仅接受小写字母/数字/`_`/`-` 且长度 ≤64，非法 400、越权 403（统一 `tenant access denied`，不泄漏租户存在性）。
+- `User` 增加 `groups` 并在 FACET 网关、cookie、Bearer、API key 通道归一化透传；`obs_api.py` 所有租户相关读面（`/snapshots`、`/timeline`、`/compare`、`/health`、`/export/training`）统一走 `resolve_obs_tenant` 依赖，不再直接信任 `tenant` query 参数。
+- 本机 8110 实测：admin `/health` 200（`solution_ops degraded`，仅 investment-research 503）；非管理员默认租户 200；非管理员显式 `tenant=acme` 403；非管理员 `tenant="bad tenant"` 400；带 `x-forwarded-groups: obs-tenant:acme` 的读者访问 `tenant=acme` 的 12-29 snapshots 返回 200（空列表，tenant_id=acme）且访问默认租户 403。`pytest -k "obs_tenant_policy_unit or obs_kernel_api"` 2 passed（46.92s；含单测与 API 集成测试）。
+
+### 12.2 solution-ops 采集并发化与环境化超时
+
+- `solution_ops.py` 将 6 个域端点 HTTP 抓取改为有界线程池并发（默认 `BENCH_OBS_SOLUTION_OPS_MAX_WORKERS=3`，上限 6），HTTP 超时支持 `BENCH_OBS_SOLUTION_OPS_TIMEOUT_S`（默认 30s，最小 0.5s）；HTTP 抓取并发完成后，DB stale fallback 查询、facts 写入与 evaluator 仍按固定 `ENDPOINTS` 顺序在共享连接上串行执行；health/result 记录 `source_reconciliation.http_timeout_s/http_max_workers` 与 `http` 块，显式暴露配置。
+- 本机真实采集（`collect-solution-ops --base-url http://127.0.0.1:3155`）：启动 18:42:58Z → 18:43:28Z 完成，耗时 **25s**（此前高负载下该步骤可达数分钟）；`http={timeout_s:30.0,max_workers:3}`、facts produced **6**、facts_total_after 75586、snapshots total 1406 / inserted 74 / unchanged 1332；`stale_fallbacks=[]`、gaps 仅 `upstream_http_503:investment-research`（health `solution_ops=degraded`）；`serious-social`/`yizuo-platform` 本轮已恢复可用，不伪造成功也不丢弃真实 503 gap。
+- 新增并发测试：6 端点 fake fetch 使用 `threading.Barrier(6, timeout=3)` 验证 6 个请求同时进入（`max_active=6`），并验证 `BENCH_OBS_SOLUTION_OPS_TIMEOUT_S=7.5` 透传到结果/health；`pytest -q tests/test_bench_obs_runtime.py -k "obs_kernel_api or obs_tenant_policy_unit or collect_solution_ops"` 4 passed（117.99s）。
+
+### 12.3 保留策略自动执行（周级 launchd）
+
+- 新增 `scripts/bench_obs_local_retention.sh`（加载 `~/.facet/bench-obs.env`，执行 `prune-retention --tenant finddata --apply`，默认租户可由 `BENCH_OBS_RETENTION_TENANT` 覆盖；缺策略 fail-closed 非零退出），并将其注册为本机 launchd `cloud.finddata.bench-obs-retention`（`StartInterval=604800` 周级、RunAtLoad、日志 `~/.facet/logs/bench-obs-retention.{log,err.log}`）。
+- 本机首发实测：launchd bootstrap 后立即执行一轮，exit code 0；output `audit_id=3`、action `prune_retention`、counts `{facts:7, snapshots:0, health:0, checkpoints:0}`、deleted_count **7**、digest `40a66b05b0a2e8ae5cff318a013a46d947c9a2ab1cfe18b770f4c90a81bb64a0`、created_at `2026-12-28T18:45:10.830322Z`；`obs_deletion_audit` 现有 3 行（1 dry-run + 2 apply），当前 facts **75579**、active snapshots **1897**、retention_policies **1**。本次删除的 7 条均为早于 facts TTL cutoff `2025-12-28T18:45:11.253482Z` 的过期事实（facts_days=365）；按审计设计只保留 counts/cutoffs/digest，不保留被删正文。
+
+### 12.4 当前运行态与后续
+
+- 本机 8110 API（pid 25182，worktree `7836e63`）`/api/v1/obs/health` 200；collector 最新各步：collab/facet-metrics/pack_agent/tide 均 ok，solution_ops degraded 且仅剩 `upstream_http_503:investment-research` 一条显式 gap；retention launchd 已启用、首次运行 exit 0。
+- 待观测项：investment-research 域需由上游修复或提供缓存后自然恢复；`obs-tenant:` 组授权依赖 FACET 网关实际透传 `x-forwarded-groups`（本地用 `x-forwarded-groups: obs-tenant:acme` 已实测）；下一阶段可将租户成员解析进一步接入实际 workspace membership，并视需要为 retention/collector 增加指标化告警。
