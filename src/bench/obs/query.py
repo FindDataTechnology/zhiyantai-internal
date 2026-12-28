@@ -422,6 +422,15 @@ def coverage(
     start, end = _coverage_range(from_date, to_date)
     start_s, end_s = start.isoformat(), end.isoformat()
     def_domains, domain_defs, catalogs, validation_errors, declared_dimensions = _coverage_catalogs(conn)
+    latest_definition_versions: dict[str, tuple[int, str]] = {}
+    for catalog_row in store.latest_catalogs(conn):
+        digest = str(catalog_row.get("digest") or "")
+        for defn in (catalog_row.get("payload") or {}).get("definitions", []):
+            latest_definition_versions[str(defn["id"])] = (
+                int(defn.get("version", 1)),
+                digest,
+            )
+    now_utc = datetime.now(timezone.utc)
     all_domains = sorted(domain_defs)
     requested_domains = [str(d).strip() for d in (domains or []) if str(d).strip()]
     if requested_domains:
@@ -479,7 +488,9 @@ def coverage(
         all_time_rows = cur.fetchall()
         cur.execute(
             """
-            SELECT definition_id, dimensions
+            SELECT snapshot_id, definition_id, definition_version, catalog_digest,
+                   bucket, window_start, window_end, value, quality,
+                   dimensions, computed_at
             FROM obs_metric_snapshots_latest
             WHERE tenant_id = %s AND invalidated_at IS NULL
               AND bucket >= %s AND bucket <= %s
@@ -530,6 +541,11 @@ def coverage(
             "duplicate_definition_buckets": 0,
             "duplicate_rows": 0,
             "max_snapshots_per_definition_bucket": 0,
+            "definition_buckets_by_def": {},
+            "contract_checked": 0,
+            "contract_violations": 0,
+            "contract_by_code": {},
+            "contract_samples": [],
         }
     for domain in unknown_domains:
         if domain in states:
@@ -552,6 +568,11 @@ def coverage(
             "duplicate_definition_buckets": 0,
             "duplicate_rows": 0,
             "max_snapshots_per_definition_bucket": 0,
+            "definition_buckets_by_def": {},
+            "contract_checked": 0,
+            "contract_violations": 0,
+            "contract_by_code": {},
+            "contract_samples": [],
         }
         selected_domains.append(domain)
 
@@ -565,6 +586,7 @@ def coverage(
         total = int(row["total"] or 0)
         state["total"] += total
         state["definition_buckets"] += 1
+        state["definition_buckets_by_def"].setdefault(row["definition_id"], set()).add(bucket)
         if total > 1:
             state["duplicate_definition_buckets"] += 1
             state["duplicate_rows"] += total - 1
@@ -608,17 +630,72 @@ def coverage(
         state["dimension_snapshots"] += 1
         actual = row.get("dimensions") if isinstance(row.get("dimensions"), dict) else {}
         missing = [dim for dim in declared_dimensions.get(definition_id, []) if dim not in actual]
-        if not missing:
-            continue
-        state["dimension_missing_snapshots"] += 1
-        for dim in missing:
-            state["dimension_missing_by_dim"][dim] = (
-                state["dimension_missing_by_dim"].get(dim, 0) + 1
+        if missing:
+            state["dimension_missing_snapshots"] += 1
+            for dim in missing:
+                state["dimension_missing_by_dim"][dim] = (
+                    state["dimension_missing_by_dim"].get(dim, 0) + 1
+                )
+            entry = state["dimension_missing_by_def"].setdefault(
+                definition_id, {"missing": missing, "snapshots": 0}
             )
-        entry = state["dimension_missing_by_def"].setdefault(
-            definition_id, {"missing": missing, "snapshots": 0}
-        )
-        entry["snapshots"] += 1
+            entry["snapshots"] += 1
+
+        # Snapshot contract invariants (cross-domain): bucket is the Asia/Shanghai
+        # natural day containing the last instant of the window; quality status
+        # and value/gaps must not contradict; catalog version/digest must be the
+        # current published definition.  Violations are surfaced, never repaired
+        # or hidden by the read side.
+        state["contract_checked"] += 1
+        codes: list[str] = []
+        window_start = row.get("window_start")
+        window_end = row.get("window_end")
+        bucket = str(row.get("bucket") or "")
+        if window_start is None or window_end is None or window_start >= window_end:
+            codes.append("window_bounds_invalid")
+        if window_end is not None:
+            end_dt = window_end if window_end.tzinfo else window_end.replace(tzinfo=timezone.utc)
+            expected_bucket = (end_dt.astimezone(SH_TZ) - timedelta(microseconds=1)).date().isoformat()
+            if bucket != expected_bucket:
+                codes.append("bucket_time_mismatch")
+            if end_dt > now_utc + timedelta(seconds=60):
+                codes.append("window_end_in_future")
+        quality = row.get("quality") if isinstance(row.get("quality"), dict) else {}
+        status = str(quality.get("status") or "unknown")
+        gaps = quality.get("gaps") if isinstance(quality.get("gaps"), list) else []
+        value = row.get("value")
+        if status not in COVERAGE_QUALITY_STATUSES:
+            codes.append("quality_status_invalid")
+        if status in ("ok", "partial") and value is None:
+            codes.append("value_null_for_measured_quality")
+        if status in ("unavailable", "no_denominator") and value is not None:
+            codes.append("value_present_for_unavailable_quality")
+        if status in ("partial", "unavailable", "no_denominator") and not gaps:
+            codes.append("quality_gaps_missing")
+        expected = latest_definition_versions.get(definition_id)
+        if expected is None:
+            codes.append("undeclared_definition")
+        else:
+            expected_version, expected_digest = expected
+            if int(row.get("definition_version") or 0) != expected_version or str(
+                row.get("catalog_digest") or ""
+            ) != expected_digest:
+                codes.append("catalog_version_mismatch")
+        if codes:
+            state["contract_violations"] += 1
+            for code in codes:
+                state["contract_by_code"][code] = (
+                    state["contract_by_code"].get(code, 0) + 1
+                )
+            if len(state["contract_samples"]) < 5:
+                state["contract_samples"].append(
+                    {
+                        "snapshot_id": row["snapshot_id"],
+                        "definition_id": definition_id,
+                        "bucket": bucket,
+                        "codes": codes,
+                    }
+                )
 
     all_days = [
         (start + timedelta(days=offset)).isoformat()
@@ -641,6 +718,27 @@ def coverage(
             sorted(domain_defs.get(domain, set()) - seen) if definitions_total > 0 else []
         )
         days_without_ok = [day for day in all_days if day not in ok_buckets]
+        definition_internal_gaps: dict[str, list[str]] = {}
+        internal_gap_cells = 0
+        for definition_id, definition_buckets in sorted(
+            state["definition_buckets_by_def"].items()
+        ):
+            if len(definition_buckets) < 2:
+                continue
+            first_day = date.fromisoformat(min(definition_buckets))
+            last_day = date.fromisoformat(max(definition_buckets))
+            span = (last_day - first_day).days + 1
+            if span <= len(definition_buckets):
+                continue
+            missing_days = [
+                (first_day + timedelta(days=offset)).isoformat()
+                for offset in range(span)
+                if (first_day + timedelta(days=offset)).isoformat()
+                not in definition_buckets
+            ]
+            if missing_days:
+                definition_internal_gaps[definition_id] = missing_days
+                internal_gap_cells += len(missing_days)
         out_domains[domain] = {
             "definitions_total": definitions_total,
             "definitions_with_data": len(seen),
@@ -695,6 +793,24 @@ def coverage(
                 "max_snapshots_per_definition_bucket": state[
                     "max_snapshots_per_definition_bucket"
                 ],
+            },
+            "contract": {
+                "snapshots_checked": state["contract_checked"],
+                "snapshots_with_violations": state["contract_violations"],
+                "violation_ratio": (
+                    round(state["contract_violations"] / state["contract_checked"], 4)
+                    if state["contract_checked"]
+                    else None
+                ),
+                "violations_by_code": dict(sorted(state["contract_by_code"].items())),
+                "sample_violations": state["contract_samples"],
+            },
+            "definition_days": {
+                "observed_buckets": len(buckets),
+                "definition_buckets_present": state["definition_buckets"],
+                "definitions_with_internal_gaps": len(definition_internal_gaps),
+                "internal_gap_cells": internal_gap_cells,
+                "missing_by_definition": definition_internal_gaps,
             },
             "first_bucket": min(buckets) if buckets else None,
             "last_bucket": max(buckets) if buckets else None,
@@ -914,6 +1030,44 @@ def build_coverage_alerts(
                         "snapshots_missing_declared_dimensions": missing_dimension_snapshots,
                         "missing_dimension_ratio": dimensions.get("missing_dimension_ratio"),
                         "missing_by_dimension": dimensions.get("missing_by_dimension", {}),
+                    },
+                }
+            )
+        contract = data.get("contract") or {}
+        contract_violations = int(contract.get("snapshots_with_violations") or 0)
+        if contract_violations > 0:
+            items.append(
+                {
+                    "code": "domain_contract_violation",
+                    "severity": "critical",
+                    "domain": domain,
+                    "message": f"domain {domain} has {contract_violations} snapshots violating the observation contract",
+                    "details": {
+                        "snapshots_checked": contract.get("snapshots_checked"),
+                        "snapshots_with_violations": contract_violations,
+                        "violation_ratio": contract.get("violation_ratio"),
+                        "violations_by_code": contract.get("violations_by_code", {}),
+                        "sample_violations": contract.get("sample_violations", []),
+                    },
+                }
+            )
+        definition_days = data.get("definition_days") or {}
+        internal_gap_cells = int(definition_days.get("internal_gap_cells") or 0)
+        if internal_gap_cells > 0:
+            items.append(
+                {
+                    "code": "domain_definition_day_gap",
+                    "severity": "warning",
+                    "domain": domain,
+                    "message": f"domain {domain} has {internal_gap_cells} internal definition-day gaps",
+                    "details": {
+                        "definitions_with_internal_gaps": definition_days.get(
+                            "definitions_with_internal_gaps"
+                        ),
+                        "internal_gap_cells": internal_gap_cells,
+                        "missing_by_definition": definition_days.get(
+                            "missing_by_definition", {}
+                        ),
                     },
                 }
             )

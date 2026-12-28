@@ -481,6 +481,11 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert tide_cov["grain"]["duplicate_definition_buckets"] == 0
         assert tide_cov["grain"]["duplicate_rows"] == 0
         assert tide_cov["grain"]["active_snapshots"] == tide_cov["grain"]["definition_buckets"]
+        assert tide_cov["contract"]["snapshots_checked"] == tide_cov["snapshots"]["total"]
+        assert tide_cov["contract"]["snapshots_with_violations"] == 0
+        assert tide_cov["contract"]["violations_by_code"] == {}
+        assert tide_cov["definition_days"]["internal_gap_cells"] == 0
+        assert tide_cov["definition_days"]["definitions_with_internal_gaps"] == 0
         assert coverage["cross_domain"]["days_with_all_domains"] == 2
         assert coverage["cross_domain"]["effective_window"]["from"] == "2026-12-19"
         assert coverage["cross_domain"]["effective_window"]["to"] == "2026-12-20"
@@ -689,6 +694,27 @@ def test_coverage_alerts_unit():
                     "duplicate_rows": 6,
                     "max_snapshots_per_definition_bucket": 3,
                 },
+                "contract": {
+                    "snapshots_checked": 10,
+                    "snapshots_with_violations": 1,
+                    "violation_ratio": 0.1,
+                    "violations_by_code": {"value_null_for_measured_quality": 1},
+                    "sample_violations": [
+                        {
+                            "snapshot_id": "s1",
+                            "definition_id": "partial.a",
+                            "bucket": "2026-12-20",
+                            "codes": ["value_null_for_measured_quality"],
+                        }
+                    ],
+                },
+                "definition_days": {
+                    "observed_buckets": 3,
+                    "definition_buckets_present": 4,
+                    "definitions_with_internal_gaps": 1,
+                    "internal_gap_cells": 2,
+                    "missing_by_definition": {"partial.a": ["2026-12-19", "2026-12-20"]},
+                },
             },
         },
         "cross_domain": {
@@ -710,6 +736,8 @@ def test_coverage_alerts_unit():
     assert ("domain_ok_ratio_low", "partial") in codes
     assert ("domain_dimension_missing", "partial") in codes
     assert ("domain_duplicate_definition_bucket", "partial") in codes
+    assert ("domain_contract_violation", "partial") in codes
+    assert ("domain_definition_day_gap", "partial") in codes
     assert ("domain_no_recent_ok", "partial") in codes
     assert ("cross_domain_gap", None) in codes
 
@@ -736,6 +764,76 @@ def test_obs_tenant_policy_unit(monkeypatch):
     assert resolve_tenant_for_user(reader2, "globex") == "globex"
     with pytest.raises(PermissionError):
         resolve_tenant_for_user(reader2)
+
+
+def test_coverage_contract_audit_and_definition_day_gap(temp_db):
+    _seed_source(temp_db["dsn"])
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn)
+    _collect(temp_db, days=3, end_date="2026-12-20")
+    conn = temp_db["conn"]
+    conn.commit()
+    with conn.cursor() as cur:
+        # 1) Contract violation: measured snapshot with null value.
+        cur.execute(
+            """
+            UPDATE obs_metric_snapshots
+               SET value = NULL
+             WHERE tenant_id = 'finddata'
+               AND definition_id = 'tide.done_cards'
+               AND bucket = '2026-12-20'
+            """
+        )
+        # 2) Contract violation: bucket/window alignment + future end.
+        cur.execute(
+            """
+            UPDATE obs_metric_snapshots
+               SET window_end = now() + interval '10 days'
+             WHERE tenant_id = 'finddata'
+               AND definition_id = 'tide.claims'
+               AND bucket = '2026-12-20'
+            """
+        )
+        # 3) Internal definition-day gap: remove the middle day for one definition.
+        cur.execute(
+            """
+            DELETE FROM obs_metric_snapshots
+             WHERE tenant_id = 'finddata'
+               AND definition_id = 'tide.done_cards'
+               AND bucket = '2026-12-19'
+            """
+        )
+    conn.commit()
+
+    report = obs_query.coverage(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-18",
+        to_date="2026-12-20",
+    )
+    tide = report["domains"]["tide"]
+    assert tide["contract"]["snapshots_with_violations"] >= 2
+    by_code = tide["contract"]["violations_by_code"]
+    assert by_code.get("value_null_for_measured_quality", 0) >= 1
+    assert by_code.get("bucket_time_mismatch", 0) >= 1
+    assert by_code.get("window_end_in_future", 0) >= 1
+    assert tide["contract"]["sample_violations"]
+    assert tide["definition_days"]["definitions_with_internal_gaps"] == 1
+    assert tide["definition_days"]["internal_gap_cells"] == 1
+    assert tide["definition_days"]["missing_by_definition"]["tide.done_cards"] == [
+        "2026-12-19"
+    ]
+    codes = {
+        (item["code"], item.get("domain")) for item in report["alerts"]["items"]
+    }
+    assert ("domain_contract_violation", "tide") in codes
+    assert ("domain_definition_day_gap", "tide") in codes
+    contract_alert = next(
+        item
+        for item in report["alerts"]["items"]
+        if item["code"] == "domain_contract_violation"
+    )
+    assert contract_alert["severity"] == "critical"
 
 
 def test_export_training_dataset_filters_quality_and_writes_manifest(temp_db, tmp_path):
