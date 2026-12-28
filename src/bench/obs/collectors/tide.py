@@ -534,30 +534,52 @@ def collect_tide(
     unchanged = len(snapshot_results) - inserted
 
     # 6) Collector health (declared dimensions / produced / gaps / reconciliation)
-    produced_dims = []
-    if "task_events" in source_counts:
-        produced_dims.append("task_events")
-    if "sessions_opened" in source_counts or "sessions_closed" in source_counts:
-        produced_dims.append("session_budget")
+    declared_dims = [
+        "task_events",
+        "session_budget",
+        "task_claims",
+        "task_ledger",
+        "session_budget_refusals",
+        "tide_eval_v2_batch",
+    ]
+    produced_checks = {
+        "task_events": "task_events" in source_counts,
+        "session_budget": (
+            "sessions_opened" in source_counts or "sessions_closed" in source_counts
+        ),
+        "task_claims": "task_claims" in source_counts,
+        "task_ledger": "task_ledger" in source_counts,
+        "session_budget_refusals": "session_refusals" in source_counts,
+        "tide_eval_v2_batch": "tide_eval_v2_snapshots" in source_counts,
+    }
+    produced_dims = [dim for dim in declared_dims if produced_checks.get(dim)]
     gaps = []
     if facts_total_after == 0 and source_counts["task_events"] == 0 and source_counts["sessions_opened"] == 0:
         gaps.append({"code": "empty_source", "dimension": "task_events,session_budget", "detail": "no source rows collected for this tenant"})
+    missing_tables = {
+        "task_claims": "task_claims_missing_table",
+        "task_ledger": "task_ledger_missing_table",
+        "session_budget_refusals": "session_budget_refusals_missing_table",
+        "tide_eval_v2_batch": "tide_eval_v2_snapshots_missing_table",
+    }
+    for dim, flag in missing_tables.items():
+        if flag in source_counts:
+            gaps.append(
+                {
+                    "code": "source_table_missing",
+                    "dimension": dim,
+                    "detail": f"source table for {dim} is not present in tide source database",
+                }
+            )
     health = {
         "run_id": str(uuid.uuid4()),
         "collector_id": COLLECTOR_ID,
         "tenant_id": tenant_id,
         "started_at": started_at,
         "finished_at": iso_utc(datetime.now(timezone.utc)),
-        "status": "ok",
+        "status": "degraded" if gaps else "ok",
         "facts_written": len(produced),
-        "declared_dimensions": [
-            "task_events",
-            "session_budget",
-            "task_claims",
-            "task_ledger",
-            "session_budget_refusals",
-            "tide_eval_v2_batch",
-        ],
+        "declared_dimensions": declared_dims,
         "produced_dimensions": produced_dims,
         "gaps": gaps,
         "source_reconciliation": {

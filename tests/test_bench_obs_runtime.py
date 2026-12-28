@@ -60,6 +60,35 @@ _SOURCE_DDL = [
         slot_class TEXT
     )
     """,
+    """
+    CREATE TABLE task_claims (
+        id BIGSERIAL PRIMARY KEY,
+        task_id VARCHAR,
+        started_at BIGINT,
+        closed_at BIGINT
+    )
+    """,
+    """
+    CREATE TABLE task_ledger (
+        task_id VARCHAR PRIMARY KEY,
+        created_at BIGINT
+    )
+    """,
+    """
+    CREATE TABLE session_budget_refusals (
+        id BIGSERIAL PRIMARY KEY,
+        at BIGINT,
+        reason TEXT
+    )
+    """,
+    """
+    CREATE TABLE tide_eval_v2_snapshots (
+        id BIGSERIAL PRIMARY KEY,
+        bucket TEXT,
+        taken_at BIGINT,
+        payload JSONB
+    )
+    """,
 ]
 
 
@@ -254,6 +283,14 @@ def test_collect_tide_is_accurate_idempotent_and_handles_zero_denominator(temp_d
     health = obs_query.health(conn, tenant_id="finddata")
     assert health["status"] == "ok"
     assert health["collectors"][0]["collector_id"] == "tide"
+    tide_health = health["collectors"][0]
+    assert tide_health["dimension_coverage"]["declared_count"] == 6
+    assert tide_health["dimension_coverage"]["produced_count"] == 6
+    assert tide_health["dimension_coverage"]["missing_declared"] == []
+    assert tide_health["dimension_coverage"]["unexpected_produced"] == []
+    assert tide_health["dimension_coverage"]["consistent"] is True
+    assert health["dimension_consistent"] is True
+    assert health["dimension_alerts"] == []
 
     # Second run without source changes: no duplicate facts, snapshots unchanged.
     facts_before = store.count_facts(conn, "finddata")
@@ -386,6 +423,63 @@ def test_collect_facet_metrics_reuses_platform_catalog_and_merges_catalogs(temp_
     assert result2["snapshots"]["inserted"] == 0
     assert result2["snapshots"]["unchanged"] == 20
     assert any(c["collector_id"] == "facet-metrics" for c in health["collectors"])
+
+
+def test_health_audits_collector_declared_and_produced_dimensions(temp_db):
+    conn = temp_db["conn"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    store.write_health(
+        conn,
+        {
+            "run_id": "dim-broken",
+            "collector_id": "broken",
+            "tenant_id": "finddata",
+            "started_at": now_iso,
+            "finished_at": now_iso,
+            "status": "ok",
+            "facts_written": 1,
+            "declared_dimensions": ["a", "b", "c"],
+            "produced_dimensions": ["a"],
+            "gaps": [{"code": "x", "dimension": "b", "detail": "explained"}],
+            "source_reconciliation": {},
+        },
+    )
+    store.write_health(
+        conn,
+        {
+            "run_id": "dim-explained",
+            "collector_id": "explained",
+            "tenant_id": "finddata",
+            "started_at": now_iso,
+            "finished_at": now_iso,
+            "status": "ok",
+            "facts_written": 1,
+            "declared_dimensions": ["x", "y"],
+            "produced_dimensions": ["x"],
+            "gaps": [{"code": "upstream", "dimension": "y", "detail": "known gap"}],
+            "source_reconciliation": {},
+        },
+    )
+    conn.commit()
+    health = obs_query.health(conn, tenant_id="finddata")
+    by_id = {c["collector_id"]: c for c in health["collectors"]}
+    broken = by_id["broken"]["dimension_coverage"]
+    assert broken["missing_declared"] == ["b", "c"]
+    assert broken["missing_explained_by_gaps"] == ["b"]
+    assert broken["missing_unexplained"] == ["c"]
+    assert broken["consistent"] is False
+    explained = by_id["explained"]["dimension_coverage"]
+    assert explained["missing_declared"] == ["y"]
+    assert explained["missing_explained_by_gaps"] == ["y"]
+    assert explained["missing_unexplained"] == []
+    assert explained["consistent"] is True
+    assert health["dimension_consistent"] is False
+    assert health["status"] == "degraded"
+    assert len(health["dimension_alerts"]) == 1
+    alert = health["dimension_alerts"][0]
+    assert alert["code"] == "collector_dimension_mismatch"
+    assert alert["collector_id"] == "broken"
+    assert alert["missing_unexplained"] == ["c"]
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):

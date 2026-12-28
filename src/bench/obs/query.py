@@ -218,6 +218,47 @@ def timeline(
     }
 
 
+def _collector_dimension_coverage(row: dict[str, Any]) -> dict[str, Any]:
+    """Audit declared vs produced collector dimensions against explicit gaps.
+
+    Collector dimension vocabularies are heterogeneous by design (source
+    tables/families for Tide/Collab, domains for solution-ops, catalog
+    definition ids for pack), but every collector must account for a declared
+    dimension either as produced or as an explicit gap.  Missing dimensions
+    without a matching gap are reporting/collection drift and must be visible.
+    """
+    declared = list(dict.fromkeys(str(x) for x in (row.get("declared_dimensions") or [])))
+    produced = list(dict.fromkeys(str(x) for x in (row.get("produced_dimensions") or [])))
+    gaps = row.get("gaps") if isinstance(row.get("gaps"), list) else []
+    explained: set[str] = set()
+    for gap in gaps:
+        if not isinstance(gap, dict):
+            continue
+        raw = gap.get("dimension")
+        if isinstance(raw, str):
+            for part in raw.split(","):
+                if part.strip():
+                    explained.add(part.strip())
+        elif isinstance(raw, list):
+            for part in raw:
+                if str(part).strip():
+                    explained.add(str(part).strip())
+    missing = sorted(set(declared) - set(produced))
+    unexpected = sorted(set(produced) - set(declared))
+    missing_explained = [dim for dim in missing if dim in explained]
+    missing_unexplained = [dim for dim in missing if dim not in explained]
+    consistent = not missing_unexplained and not unexpected
+    return {
+        "declared_count": len(declared),
+        "produced_count": len(produced),
+        "missing_declared": missing,
+        "unexpected_produced": unexpected,
+        "missing_explained_by_gaps": missing_explained,
+        "missing_unexplained": missing_unexplained,
+        "consistent": consistent,
+    }
+
+
 def health(
     conn,
     *,
@@ -231,6 +272,7 @@ def health(
     collectors = []
     stale_collectors: list[str] = []
     freshness_alerts: list[dict[str, Any]] = []
+    dimension_alerts: list[dict[str, Any]] = []
     for row in rows:
         finished_at = row["finished_at"]
         age_seconds: Optional[float] = None
@@ -257,6 +299,17 @@ def health(
                     "max_age_seconds": max_age_seconds,
                 }
             )
+        dimension_coverage = _collector_dimension_coverage(row)
+        if not dimension_coverage["consistent"]:
+            dimension_alerts.append(
+                {
+                    "code": "collector_dimension_mismatch",
+                    "collector_id": row["collector_id"],
+                    "severity": "warning",
+                    "missing_unexplained": dimension_coverage["missing_unexplained"],
+                    "unexpected_produced": dimension_coverage["unexpected_produced"],
+                }
+            )
         collectors.append(
             {
                 "collector_id": row["collector_id"],
@@ -267,6 +320,7 @@ def health(
                 "facts_written": row["facts_written"],
                 "declared_dimensions": row["declared_dimensions"],
                 "produced_dimensions": row["produced_dimensions"],
+                "dimension_coverage": dimension_coverage,
                 "gaps": row["gaps"],
                 "source_reconciliation": row["source_reconciliation"],
                 "catalog_digest": row.get("catalog_digest"),
@@ -279,7 +333,7 @@ def health(
         )
     if not collectors:
         overall = "unavailable"
-    elif any(c["fresh"] is False for c in collectors):
+    elif any(c["fresh"] is False for c in collectors) or dimension_alerts:
         overall = "degraded"
     elif all(c["status"] == "ok" for c in collectors):
         overall = "ok"
@@ -294,6 +348,8 @@ def health(
         "max_age_seconds": max_age_seconds,
         "stale_collectors": stale_collectors,
         "freshness_alerts": freshness_alerts,
+        "dimension_consistent": (not dimension_alerts) if collectors else None,
+        "dimension_alerts": dimension_alerts,
         "collectors": collectors,
     }
 
