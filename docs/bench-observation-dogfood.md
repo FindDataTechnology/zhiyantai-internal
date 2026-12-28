@@ -165,6 +165,7 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - `GET /api/v1/obs/snapshots?definition=host.disk_free_pct&from=2026-12-27&to=2026-12-27` → 200，value=2.28，quality=ok，payload.taken_at_ms=1798383698764；
   - `GET /api/v1/obs/health` → 200，status=ok，collectors=`facet-metrics` + `tide`。
 - 自动化：`pytest tests/test_bench_obs_contracts.py tests/test_bench_obs_runtime.py -q` → 10 passed（新增多 catalog + FACET adapter + 幂等 + 不可用断言测试）；`node --test facet/tide-observation-route.test.mjs` → 5 passed；biome 检查 2 文件通过。
+- canonical FACET runtime（3155）实测：2026-12-28T00:42Z 激活 release `4f76d536862c`（包含本修复 `3583479cc4`，运行代码中已有 `isTideDefinition`）；`GET /api/health` 200 且 buildSha 一致，`GET /api/tide/observation?days=7` 返回 `ok=true / available=true / snapshot_count=63 / 9 definitions`，值为 9 个 Tide/retro key（无 platform host/facet 混入）；`/api/packs`、`/api/dashboards`、`/sprint.html` 均 200。
 
 ### 8.3 边界与下一步
 
