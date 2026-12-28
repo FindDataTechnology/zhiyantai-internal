@@ -324,3 +324,32 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 本机 8110 API（pid 25182，worktree `7836e63`）`/api/v1/obs/health` 200；collector 最新各步：collab/facet-metrics/pack_agent/tide 均 ok，solution_ops degraded 且仅剩 `upstream_http_503:investment-research` 一条显式 gap；retention launchd 已启用、首次运行 exit 0。
 - 待观测项：investment-research 域需由上游修复或提供缓存后自然恢复；`obs-tenant:` 组授权依赖 FACET 网关实际透传 `x-forwarded-groups`（本地用 `x-forwarded-groups: obs-tenant:acme` 已实测）；下一阶段可将租户成员解析进一步接入实际 workspace membership，并视需要为 retention/collector 增加指标化告警。
+
+## 13. P5 跨域覆盖度与一致性报告（2026-12-29）
+
+- 代码提交 `68a710f feat(observation): add per-domain coverage and cross-domain consistency report`，已推送 `origin/main`；部署 worktree 已 checkout 至 `68a710f`，8110 API 重启后在 50s 恢复健康（pid 89631，launchd `runs=10`）。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **18 passed**（229.53s，退出码 0）；新增 API 集成断言覆盖 `/coverage` 基础输出、`domain=tide` 过滤、未知 domain 400、倒置日期 400、非管理员跨租户 403。
+
+### 13.1 `coverage` 读面（SQL 聚合 / CLI / HTTP）
+
+- `src/bench/obs/query.py` 新增 `coverage(conn, tenant_id, from_date, to_date, domains)`：默认最近 30 天（`Asia/Shanghai` 今日为终点）、显式日期校验 `from <= to` 且范围 ≤366 天、未知 domain 抛 `ValueError`；全部基于 `obs_metric_snapshots_latest` + RLS tenant context，不产生也不补齐任何缺失观测。
+- 每域输出：`definitions_total / definitions_with_data / definitions_missing_count / definitions_missing`、`days_requested / days_with_any_snapshot / days_with_ok_or_partial / missing_days`、`snapshots {total, by_quality（ok/partial/stale/unavailable/no_denominator/other 全量初始化）, ok_or_partial_ratio（无观测时 null）, definition_coverage_ratio（无定义时 null）, gap_codes}`、`last_bucket / last_ok_bucket / last_computed_at`。
+- 顶层输出：`schema / tenant_id / from_date / to_date / domains / totals / cross_domain / catalogs / catalog_validation_errors / contract_ok`；`cross_domain` 给出 `days_requested / days_with_all_domains / days_with_all_domains_list / days_missing_any_domain / domains_with_zero_data`，直接量化“不同领域是否在同一时间窗内都有采集”。
+- 入口：CLI `scripts/bench_obs.py coverage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--domain ...] [--tenant finddata]`；HTTP `GET /api/v1/obs/coverage?from=&to=&domain=`，复用 `resolve_obs_tenant` 租户授权。
+
+### 13.2 本机真实覆盖度结果（2026-12-21..2026-12-28，finddata）
+
+- CLI 与 HTTP 8110 实跑一致：`tenant=finddata`、5 域（collab/pack_agent/platform/solution_ops/tide）、total definitions **228**、snapshots **775**，quality `ok 622 / partial 66 / stale 0 / unavailable 64 / no_denominator 23 / other 0`，`ok_or_partial_ratio=0.8877`；`contract_ok=true`、`catalog_validation_errors=[]`。
+- 各域：
+  - `tide`：64 定义全部有数据，8/8 天有快照且 ok/partial，共 351 条（ok 322 / unavailable 9 / no_denominator 20）；**只有 tide 在该窗口做到 8/8 天连续**。
+  - `platform`：20 定义全部有数据，7/8 天有快照，共 140 条（ok 120 / unavailable 20，`value_missing` 20 条 gap）。
+  - `collab`：35 定义全部有数据，3/8 天有快照，共 175 条（ok 87 / partial 66 / unavailable 22），gap 含 `proxy_source` 61、`run_duration_proxy` 5 等。
+  - `solution_ops`：74 定义全部有数据，1/8 天有快照，共 74 条（ok 66 / unavailable 8，`upstream_http_503` 8 条 gap）。
+  - `pack_agent`：35 定义全部有数据（v2），1/8 天有快照，共 35 条（ok 27 / unavailable 5 / no_denominator 3）。
+- 跨域一致性：`days_with_all_domains=1`（仅 `2026-12-28`），`days_missing_any_domain` 为 12-21..12-27，`domains_with_zero_data=[]`。这不是补齐造数，而是如实暴露当前历史窗口内各域接入/采集起始时间不一致；后续要把跨域历史对齐或以“各域接入起始日”为窗口口径来解释。
+- HTTP 实测：admin `GET /coverage?from=2026-12-21&to=2026-12-28` → 200；`domain=tide` → 200（仅返回 tide，`days_with_all_domains=8`）；非管理员默认 tenant → 200；非管理员 `tenant=acme` → 403；`from=2026-12-22&to=2026-12-20` → 400 `from_date must be <= to_date`；`domain=nope` → 400 `unknown domains: ['nope']`。
+
+### 13.3 后续
+
+- 跨域覆盖度目前是只读报告，下一步可将其接入周期巡检/告警（例如某域连续 N 天 `ok_or_partial_ratio` 下降、`days_with_all_domains` 长期不增长时提示），但需避免把“历史接入时间差”误报成故障；可增加 `first_bucket_by_domain` 或在报告外配置各域接入起始日作为基线。
+- `investment-research` 上游 503 仍由 `upstream_http_503` gap 显式体现，未伪造为 0；待上游修复后重跑 coverage 即可看到该域恢复为 ok。
