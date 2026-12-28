@@ -132,8 +132,20 @@ def compute_solution_ops_snapshots(
         window_start_ms = _day_start_ms(date.fromisoformat(bucket))
         window_end_ms = max(window_start_ms + 1, generated_at_ms)
         available = bool(payload.get("available"))
+        stale = bool(payload.get("stale")) and isinstance(payload.get("report"), dict)
+        use_cached_report = available or stale
         error_code = str(payload.get("error_code") or ("upstream_unavailable" if not available else ""))
         error_detail = str(payload.get("error_detail") or "")
+        stale_of_generated_at_ms = payload.get("stale_of_generated_at_ms")
+        stale_of_generated_at = payload.get("stale_of_generated_at") or ""
+        stale_gap = {
+            "code": "stale_last_known_snapshot",
+            "detail": (
+                f"upstream {error_code or 'unavailable'}; serving cached report as of "
+                f"{stale_of_generated_at or 'unknown'}"
+            ),
+        }
+        stale_gaps = [stale_gap, {"code": error_code or "upstream_unavailable", "detail": error_detail}] if stale else []
         report = payload.get("report") if isinstance(payload.get("report"), dict) else {}
         evaluation = report.get("evaluation") if isinstance(report.get("evaluation"), dict) else {}
         monitoring = report.get("monitoring") if isinstance(report.get("monitoring"), dict) else {}
@@ -150,6 +162,7 @@ def compute_solution_ops_snapshots(
             canonical_json({"tenant_id": tenant_id, "domain": domain, "bucket": bucket, "kind": "solution_ops"}).encode("utf-8")
         ).hexdigest()[:16]
         computed_at_iso = iso_utc(datetime.fromtimestamp(generated_at_ms / 1000, tz=timezone.utc))
+        generated_at_iso = computed_at_iso
 
         for definition in defs:
             def_id = definition["id"]
@@ -158,7 +171,7 @@ def compute_solution_ops_snapshots(
             quality = None
             sample_count = 0
             metric_meta = None
-            if not available:
+            if not use_cached_report:
                 quality = {
                     "status": "unavailable",
                     "gaps": [
@@ -206,6 +219,14 @@ def compute_solution_ops_snapshots(
                         value = parsed
                         quality = {"status": "ok", "gaps": []}
                         sample_count = 1
+            if stale:
+                if quality is not None and quality.get("status") == "ok":
+                    quality = {"status": "stale", "gaps": stale_gaps}
+                elif quality is not None:
+                    quality = {
+                        "status": quality.get("status") or "stale",
+                        "gaps": stale_gaps + list(quality.get("gaps") or []),
+                    }
             dimensions = {
                 "window_date": bucket,
                 "timezone": "Asia/Shanghai",
@@ -213,6 +234,8 @@ def compute_solution_ops_snapshots(
                 "evaluation_status": evaluation_status,
                 "monitoring_status": monitoring_status,
                 "generated_at": computed_at_iso,
+                "as_of": stale_of_generated_at or generated_at_iso,
+                "stale": stale,
                 "source": source,
             }
             snapshots.append(
@@ -237,8 +260,10 @@ def compute_solution_ops_snapshots(
                         "source": "solution_ops.ops_snapshot",
                         "domain": domain,
                         "available": available,
+                        "stale": stale,
+                        "stale_of_generated_at_ms": stale_of_generated_at_ms,
+                        "stale_of_generated_at": stale_of_generated_at or None,
                         "error_code": error_code,
-                        "source": source,
                         "generated_at_ms": generated_at_ms,
                     },
                     "dimensions": dimensions,
@@ -246,6 +271,10 @@ def compute_solution_ops_snapshots(
                     "payload": {
                         "domain": domain,
                         "available": available,
+                        "stale": stale,
+                        "stale_of_generated_at_ms": stale_of_generated_at_ms,
+                        "stale_of_generated_at": stale_of_generated_at or None,
+                        "as_of": stale_of_generated_at or generated_at_iso,
                         "evaluation_status": evaluation_status,
                         "monitoring_status": monitoring_status,
                         "evaluation_summary": eval_summary,

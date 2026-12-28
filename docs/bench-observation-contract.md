@@ -189,7 +189,7 @@ aliases: [tide-eval-v2.gate_pass_code, retro.gate_pass_rate]
 - `tenant_id` + 维度/cohort 值（`cohort_key` 为所有必填/声明维度的规范哈希）
 - `window_start` / `window_end`（半开区间）、`timezone`、`computed_at`
 - `value`（number/null）、`numerator`、`denominator`、`sample_count`
-- `quality`：`status`（`ok|partial|unavailable|no_denominator`）、`gaps[]`（具名 code+detail）、`upstream_freshness_at`
+- `quality`：`status`（`ok|partial|unavailable|no_denominator|stale`）、`gaps[]`（具名 code+detail）、`upstream_freshness_at`；`unavailable` 与 `stale` 必须带至少一条 gap。`stale` 表示上游本轮不可达、沿用了同 domain 最近一次 `available=true` 的快照：`payload`/`dimensions` 保留 `as_of` 与 `stale_of_generated_at_ms`，`source_reconciliation.stale=true`，不能当作实时值直接做新的告警判定。
 - `source_reconciliation`：源行数/可归因行数/未归因行数（可空，但若声明采集必须给）
 - `payload`：仅放快照需要的可核对中间量；不得塞原文/对话
 - `verdict_ref`：如果该快照触发了检查判定，引用 `eval-verdict-ledger` 的 `verdict_id`，不内联第二套判定
@@ -215,7 +215,8 @@ aliases: [tide-eval-v2.gate_pass_code, retro.gate_pass_rate]
 - `src/web/routes/obs_api.py`：挂到 `src/web/kernel_routes.py` 的 kernel router（只读 + 受控管理动作），不给领域包加业务写接口。
 - `scripts/bench_obs.py`：CLI 入口（`bootstrap-schema`、`collect --collector`、`rebuild`、`status`、`query`、`health`），供定时任务/运维/验收复跑。
 - `src/bench/obs/collectors/` 或由领域包注册采集器：内核只提供 registry 与运行框架；Tide/FACET/领域包以插件形式注册，不在内核写死其查询。
-- 读面（P1 起）：`GET /api/v1/obs/definitions`、`/api/v1/obs/snapshots?definition=&window=&as_of=`、`/api/v1/obs/timeline`、`/api/v1/obs/compare`、`/api/v1/obs/health`、`/api/v1/obs/catalog-release`；MCP 工具同源：`obs_definitions`、`obs_snapshot`、`obs_health`、`obs_compare`、`obs_catalog`。所有响应必须带 `definition_version`、`window`、`sample_count`、`quality`、`source`。
+- 读面（P1 起）：`GET /api/v1/obs/definitions`、`/api/v1/obs/snapshots?definition=&window=&as_of=`、`/api/v1/obs/timeline`、`/api/v1/obs/compare`、`/api/v1/obs/health`、`/api/v1/obs/catalog-release`、`/api/v1/obs/export/training`；MCP 工具同源：`obs_definitions`、`obs_snapshot`、`obs_health`、`obs_compare`、`obs_catalog`。所有响应必须带 `definition_version`、`window`、`sample_count`、`quality`、`source`。
+- 训练导出（`src/bench/obs/export.py`，CLI `bench_obs.py export-training --from --to --out`）：只导出 active 快照，默认仅 `quality.status in (ok, partial)`；显式 `--include-stale` 或 `--quality <status>` 才纳入其他质量档。每个 JSONL 记录带 `metric`（定义元数据与 `decision_use`）、`time`、`label`（观测值/quality/gaps，无 decision 结果时不伪造标签）、`features`（dimensions/对账/payload）与 `provenance`（snapshot/revision/catalog_digest）；输出目录包含 `records.jsonl` 与 `manifest.json`（dataset_id、catalog digests、counts、watermark、gaps 统计、JSONL sha256、limitations）。支持 `--since-computed-at` 做增量导出；当前没有 decision/outcome 结果表，manifest 的 `limitations` 必须保留该声明，后续以独立 decision join 层扩展。
 
 ### 7.2 健康检查（所有采集器必须暴露）
 

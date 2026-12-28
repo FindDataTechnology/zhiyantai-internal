@@ -25,7 +25,7 @@ API_SCHEMA = "bench-observation-api/v1"
 
 VALID_KINDS = {"metric", "check"}
 VALID_STATUSES = {"draft", "active", "deprecated"}
-QUALITY_STATUSES = {"ok", "partial", "unavailable", "no_denominator"}
+QUALITY_STATUSES = {"ok", "partial", "unavailable", "no_denominator", "stale"}
 
 REQUIRED_FACT_KEYS = {
     "event_id",
@@ -375,6 +375,12 @@ def validate_snapshot(snapshot: Any) -> dict[str, Any]:
             errors.append("no_denominator snapshot must have null value")
         if not quality.get("gaps"):
             errors.append("no_denominator snapshot must carry a gap explanation")
+    if quality and quality.get("status") == "stale":
+        if not quality.get("gaps"):
+            errors.append("stale snapshot must carry a gap explanation")
+    if quality and quality.get("status") == "unavailable":
+        if not quality.get("gaps"):
+            errors.append("unavailable snapshot must carry a gap explanation")
     if not isinstance(snapshot.get("source_reconciliation"), dict):
         errors.append("source_reconciliation must be an object")
     if not isinstance(snapshot.get("dimensions"), dict):

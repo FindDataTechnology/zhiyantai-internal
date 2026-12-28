@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import uuid
 from datetime import date, datetime, timezone
@@ -16,6 +17,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from src.bench.obs import catalog as obs_catalog
+from src.bench.obs import export as obs_export
 from src.bench.obs import query as obs_query
 from src.bench.obs import store
 from src.bench.obs.collectors.facet_metrics import collect_facet_metrics
@@ -440,8 +442,140 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert r.status_code == 200, r.text
         assert r.json()["catalog_release_id"] == "tide-observation-v2"
 
+        r = client.get(
+            "/api/v1/obs/export/training",
+            params={"from": "2026-12-20", "to": "2026-12-20", "domain": "tide"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+        export_body = r.json()
+        assert export_body["manifest"]["schema"] == "bench-observation-training-manifest.v1"
+        assert export_body["manifest"]["counts"]["records"] == len(export_body["records"]) > 0
+        assert all(rec["domain"] == "tide" for rec in export_body["records"])
+        assert any(rec["metric"]["definition_id"] == "tide.done_cards" for rec in export_body["records"])
+
+        r = client.get(
+            "/api/v1/obs/export/training",
+            params={"from": "2026-12-20", "to": "2026-12-20", "domain": "platform"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["records"] == []
+
+        r = client.get(
+            "/api/v1/obs/export/training",
+            params={"from": "2026-12-20", "to": "2026-12-20", "domain": "nope"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 400
+
+        r = client.get(
+            "/api/v1/obs/export/training",
+            params={"from": "2026-12-21", "to": "2026-12-20"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 400
+
         r = client.get("/api/v1/obs/definitions")
         assert r.status_code in (401, 403)
+
+def test_export_training_dataset_filters_quality_and_writes_manifest(temp_db, tmp_path):
+    _seed_source(temp_db["dsn"])
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn)
+    _collect(temp_db, days=3, end_date="2026-12-20")
+    conn = temp_db["conn"]
+    conn.commit()
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        generated_at="2026-12-28T03:00:00Z",
+    )
+    records = dataset["records"]
+    manifest = dataset["manifest"]
+    assert records, "expected active tide snapshots in range"
+    assert all(r["domain"] == "tide" for r in records)
+    assert all(r["ability"] == "tide_delivery" for r in records)
+    assert all(r["label"]["quality_status"] in ("ok", "partial") for r in records)
+    assert all(r["label"]["quality_status"] != "no_denominator" for r in records)
+    done = next(
+        r
+        for r in records
+        if r["metric"]["definition_id"] == "tide.done_cards" and r["time"]["bucket"] == "2026-12-20"
+    )
+    assert done["label"]["value"] == 1.0
+    assert done["metric"]["title"]
+    assert done["provenance"]["catalog_digest"] == dataset["manifest"]["catalogs"][0]["digest"]
+    assert manifest["counts"]["records"] == len(records)
+    assert manifest["counts"]["by_domain"] == {"tide": len(records)}
+    assert manifest["watermark"]["min_bucket"] == "2026-12-19"
+    assert manifest["watermark"]["max_bucket"] == "2026-12-20"
+    assert manifest["digest"]["records_jsonl"] == hashlib.sha256(dataset["jsonl"].encode("utf-8")).hexdigest()
+    assert manifest["dataset_id"].startswith("obs-train-")
+    assert any("decision" in item for item in manifest["limitations"])
+
+    # Deterministic dataset_id/digest regardless of generated_at.
+    dataset_again = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        generated_at="2026-12-28T04:00:00Z",
+    )
+    assert dataset_again["manifest"]["dataset_id"] == manifest["dataset_id"]
+    assert dataset_again["manifest"]["digest"] == manifest["digest"]
+
+    # Quality filter is explicit: asking only for no_denominator returns those
+    # records and does not leak into the default export.
+    nd_dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        include_quality_statuses=("no_denominator",),
+    )
+    assert nd_dataset["records"]
+    assert all(r["label"]["quality_status"] == "no_denominator" for r in nd_dataset["records"])
+    assert all(r["label"]["value"] is None for r in nd_dataset["records"])
+
+    # Incremental export and domain filtering.
+    empty = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        since_computed_at="2999-01-01T00:00:00Z",
+    )
+    assert empty["records"] == []
+    assert empty["manifest"]["counts"]["records"] == 0
+    assert empty["manifest"]["digest"]["records_jsonl"] == hashlib.sha256(b"").hexdigest()
+    platform = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        domains=["platform"],
+    )
+    assert platform["records"] == []
+    assert platform["manifest"]["counts"]["skipped_by_domain"] > 0
+    with pytest.raises(ValueError):
+        obs_export.build_training_dataset(
+            conn,
+            tenant_id="finddata",
+            from_date="2026-12-19",
+            to_date="2026-12-20",
+            domains=["nope"],
+        )
+
+    written = obs_export.write_training_dataset(dataset, tmp_path)
+    assert Path(written["records_path"]).read_text(encoding="utf-8") == dataset["jsonl"]
+    on_disk_manifest = json.loads(Path(written["manifest_path"]).read_text(encoding="utf-8"))
+    assert on_disk_manifest["dataset_id"] == manifest["dataset_id"]
+    assert on_disk_manifest["counts"]["records"] == len(records)
+
 
 def test_collect_pack_agent_reuses_report_and_marks_null_unavailable(temp_db, monkeypatch):
     from src.bench.obs.collectors import pack_agent as pack_agent_collector
@@ -505,10 +639,10 @@ def test_collect_pack_agent_reuses_report_and_marks_null_unavailable(temp_db, mo
             end_date="2026-12-28",
             now_ms=now_ms,
         )
-    assert result["facts"]["metrics_seen"] == len(catalog["definitions"]) == 31
+    assert result["facts"]["metrics_seen"] == len(catalog["definitions"]) == 35
     assert result["gaps"] == []
-    assert result["snapshots"]["total"] == 31
-    assert result["snapshots"]["inserted"] == 31
+    assert result["snapshots"]["total"] == 35
+    assert result["snapshots"]["inserted"] == 35
 
     conn = temp_db["conn"]
     conn.commit()
@@ -806,3 +940,99 @@ def test_collect_solution_ops_reuses_reports_and_marks_unreachable_domains(temp_
     assert down["value"] is None
     assert down["quality"]["status"] == "unavailable"
     assert down["quality"]["gaps"][0]["code"] == "upstream_http_503"
+
+    # Once a domain has one successful snapshot, a later outage serves that
+    # report explicitly marked stale/as_of instead of dropping to unavailable.
+    serious_def = next(
+        d["id"]
+        for d in catalog["definitions"]
+        if d["id"].startswith("solution_ops.serious-social.")
+        and not d["id"].removeprefix("solution_ops.serious-social.").startswith(("checks_", "signals_"))
+    )
+    serious_suffix = serious_def.removeprefix("solution_ops.serious-social.")
+    serious_metrics = []
+    serious_counts = {"pass": 0, "warn": 0, "fail": 0, "blocked": 0}
+    for defn in catalog["definitions"]:
+        if not defn["id"].startswith("solution_ops.serious-social."):
+            continue
+        sfx = defn["id"].removeprefix("solution_ops.serious-social.")
+        if sfx.startswith(("checks_", "signals_")):
+            serious_counts[sfx.split("_", 1)[1]] += 1
+        else:
+            serious_metrics.append({"id": sfx, "value": 42 if sfx == serious_suffix else 3, "status": "ok"})
+    serious_report = {
+        "schema": "solution-ops/v1",
+        "domain": "serious-social",
+        "generated_at": "2026-12-28T02:05:00Z",
+        "available": True,
+        "source": "facet:zhiyu-workspaces",
+        "evaluation": {"available": True, "status": "pass", "counts": serious_counts, "summary": "ok"},
+        "monitoring": {"available": True, "status": "pass", "counts": serious_counts, "summary": "ok"},
+        "metrics": serious_metrics,
+    }
+
+    def fake_fetch_both(url):
+        if url.endswith("/api/solution/facet/ops"):
+            return 200, facet_report, None
+        if url.endswith("/api/solution/serious-social/ops"):
+            return 200, serious_report, None
+        return 503, None, "offline"
+
+    monkeypatch.setattr(solution_ops_collector, "_fetch", fake_fetch_both)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        result_live = solution_ops_collector.collect_solution_ops(
+            obs_conn,
+            tenant_id="finddata",
+            base_url="http://127.0.0.1:3155",
+            days=3,
+            end_date="2026-12-28",
+            now_ms=now_ms + 60_000,
+        )
+    assert result_live["stale_fallbacks"] == []
+    conn.commit()
+    live = obs_query.list_snapshots(
+        conn,
+        definition_id=serious_def,
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert live["value"] == 42
+    assert live["quality"]["status"] == "ok"
+
+    def fake_fetch_serious_down(url):
+        if url.endswith("/api/solution/facet/ops"):
+            return 200, facet_report, None
+        return 503, None, "HTTP 503: offline"
+
+    monkeypatch.setattr(solution_ops_collector, "_fetch", fake_fetch_serious_down)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        result_stale = solution_ops_collector.collect_solution_ops(
+            obs_conn,
+            tenant_id="finddata",
+            base_url="http://127.0.0.1:3155",
+            days=3,
+            end_date="2026-12-28",
+            now_ms=now_ms + 120_000,
+        )
+    assert len(result_stale["stale_fallbacks"]) == 1
+    assert {f["domain"] for f in result_stale["stale_fallbacks"]} == {"serious-social"}
+    conn.commit()
+    stale = obs_query.list_snapshots(
+        conn,
+        definition_id=serious_def,
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )[0]
+    assert stale["value"] == 42
+    assert stale["quality"]["status"] == "stale"
+    codes = [g["code"] for g in stale["quality"]["gaps"]]
+    assert "stale_last_known_snapshot" in codes
+    assert "upstream_http_503" in codes
+    assert stale["dimensions"]["stale"] is True
+    assert stale["dimensions"]["as_of"] == "2026-12-28T02:05:00Z"
+    assert stale["source_reconciliation"]["stale"] is True
+    assert stale["payload"]["stale_of_generated_at_ms"] == int(
+        datetime(2026, 12, 28, 2, 5, tzinfo=timezone.utc).timestamp() * 1000
+    )

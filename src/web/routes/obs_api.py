@@ -14,6 +14,7 @@ from typing import Any, Optional
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from src.bench.obs import export as obs_export
 from src.bench.obs import query as obs_query
 from src.bench.obs import store
 from src.bench.obs.contracts import API_SCHEMA
@@ -130,3 +131,36 @@ def get_health(
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
     return obs_query.health(db, tenant_id=tenant)
+
+
+@router.get("/export/training")
+def get_export_training(
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    domain: Optional[list[str]] = Query(None),
+    quality: Optional[list[str]] = Query(None),
+    include_stale: bool = False,
+    since_computed_at: Optional[str] = None,
+    max_records: Optional[int] = Query(None, ge=0),
+    tenant: str = "finddata",
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    try:
+        dataset = obs_export.build_training_dataset(
+            db,
+            tenant_id=tenant,
+            from_date=from_date,
+            to_date=to_date,
+            domains=domain or None,
+            include_quality_statuses=quality or obs_export.DEFAULT_QUALITY_STATUSES,
+            include_stale=include_stale,
+            since_computed_at=since_computed_at,
+            max_records=max_records,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
+        "manifest": dataset["manifest"],
+        "records": dataset["records"],
+    }

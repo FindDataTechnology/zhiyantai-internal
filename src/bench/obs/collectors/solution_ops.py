@@ -71,6 +71,34 @@ def _parse_iso_ms(value: Any) -> int | None:
         return None
 
 
+def _latest_available_snapshot(obs_conn, tenant_id: str, domain: str) -> dict[str, Any] | None:
+    """Return the latest successful solution-ops fact for one domain.
+
+    Used only as an explicitly-marked stale fallback when the upstream endpoint
+    is currently unavailable. It never masquerades as a live reading: callers
+    set ``available=false`` and ``stale=true`` on the emitted fact.
+    """
+    with obs_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT payload
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'solution_ops.ops_snapshot'
+              AND payload->>'domain' = %s
+              AND (payload->>'available')::boolean IS TRUE
+            ORDER BY COALESCE((payload->>'generated_at_ms')::bigint, 0) DESC, fact_id DESC
+            LIMIT 1
+            """,
+            (tenant_id, domain),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    payload = row.get("payload") if isinstance(row, dict) else row[0]
+    return payload if isinstance(payload, dict) else None
+
+
 def _base_fact(*, tenant_id, fact_id, event_id, occurred_ms, payload, domain, source_url):
     ts = iso_utc(datetime.fromtimestamp(occurred_ms / 1000, tz=timezone.utc))
     return {
@@ -123,15 +151,20 @@ def collect_solution_ops(
     facts: list[dict[str, Any]] = []
     gaps: list[dict[str, str]] = []
     produced_domains: list[str] = []
+    stale_fallbacks: list[dict[str, Any]] = []
     reached = 0
     for domain, path in ENDPOINTS:
         url = f"{base}{path}"
         http_status, body, error = _fetch(url)
         generated_at_ms = now_ms
         available = False
+        stale = False
+        stale_of_generated_at_ms: int | None = None
+        stale_of_generated_at: str | None = None
         error_code = ""
         error_detail = ""
         report: dict[str, Any] | None = None
+        cached: dict[str, Any] | None = None
         if http_status == 200 and isinstance(body, dict) and body.get("available") is True and body.get("schema") == "solution-ops/v1":
             report = body
             available = True
@@ -154,25 +187,59 @@ def collect_solution_ops(
             else:
                 error_code = "invalid_response"
             error_detail = error or str(body)[:300] if isinstance(body, dict) else (error or "invalid response")
-            gaps.append({"code": error_code, "dimension": domain, "detail": error_detail})
-        bucket_date = datetime.fromtimestamp(generated_at_ms / 1000, tz=timezone.utc).astimezone(SH_TZ).date()
-        if not (start_day <= bucket_date <= end_day):
-            # Historical backfill only covers existing report timestamps; an
-            # unreachable endpoint today still belongs to today's bucket.
+            cached = _latest_available_snapshot(obs_conn, tenant_id, domain)
+            if cached and isinstance(cached.get("report"), dict):
+                stale = True
+                report = cached.get("report")
+                stale_of_generated_at_ms = int(cached.get("generated_at_ms") or 0) or None
+                if stale_of_generated_at_ms:
+                    stale_of_generated_at = iso_utc(
+                        datetime.fromtimestamp(stale_of_generated_at_ms / 1000, tz=timezone.utc)
+                    )
+                stale_fallbacks.append(
+                    {
+                        "domain": domain,
+                        "error_code": error_code,
+                        "stale_of_generated_at_ms": stale_of_generated_at_ms,
+                        "stale_of_generated_at": stale_of_generated_at,
+                    }
+                )
+                gaps.append(
+                    {
+                        "code": error_code,
+                        "dimension": domain,
+                        "detail": f"{error_detail}; serving last successful snapshot as of {stale_of_generated_at or 'unknown'}",
+                        "fallback": "stale_last_known_snapshot",
+                    }
+                )
+            else:
+                gaps.append({"code": error_code, "dimension": domain, "detail": error_detail})
+        if stale:
+            # Keep the current collection time as the bucket/generated_at anchor;
+            # the source observation time is carried separately as as_of.
             bucket_date = end_day
+        else:
+            bucket_date = datetime.fromtimestamp(generated_at_ms / 1000, tz=timezone.utc).astimezone(SH_TZ).date()
+            if not (start_day <= bucket_date <= end_day):
+                # Historical backfill only covers existing report timestamps; an
+                # unreachable endpoint today still belongs to today's bucket.
+                bucket_date = end_day
         bucket = bucket_date.isoformat()
         metrics = report.get("metrics") if isinstance(report, dict) and isinstance(report.get("metrics"), list) else []
         status = (
             str(((report or {}).get("evaluation") or {}).get("status") or "ok")
-            if available
+            if report is not None
             else "unavailable"
         )
         payload = {
             "domain": domain,
             "bucket": bucket,
-            "generated_at_ms": generated_at_ms,
+            "generated_at_ms": generated_at_ms if not stale else now_ms,
             "status": status,
             "available": available,
+            "stale": stale,
+            "stale_of_generated_at_ms": stale_of_generated_at_ms,
+            "stale_of_generated_at": stale_of_generated_at,
             "error_code": error_code,
             "error_detail": error_detail,
             "source_url": path,
@@ -215,11 +282,13 @@ def collect_solution_ops(
         "facts_written": len(facts),
         "declared_dimensions": [d for d, _ in ENDPOINTS],
         "produced_dimensions": produced_domains,
+        "stale_dimensions": [s["domain"] for s in stale_fallbacks],
         "gaps": gaps,
         "source_reconciliation": {
             "base_url": base,
             "endpoints_reached": reached,
             "endpoints_total": len(ENDPOINTS),
+            "stale_fallbacks": stale_fallbacks,
             "range_from": start_day.isoformat(),
             "range_to": end_day.isoformat(),
             "facts_total_after": facts_total_after,
@@ -236,6 +305,7 @@ def collect_solution_ops(
         "catalog": {"catalog_release_id": catalog["catalog_release_id"], "digest": catalog_digest},
         "facts": {"produced": len(facts), "facts_total_after": facts_total_after},
         "snapshots": {"total": len(results), "inserted": inserted, "unchanged": len(results) - inserted},
+        "stale_fallbacks": stale_fallbacks,
         "gaps": gaps,
         "health_run_id": health["run_id"],
     }
