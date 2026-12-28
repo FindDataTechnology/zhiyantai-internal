@@ -3,8 +3,10 @@
 The export is the boundary between observation (bench_obs) and downstream
 decision-model training.  It does not invent labels: every record carries the
 observed metric value (or null), the quality status/gaps, the frozen catalog
-definition metadata, and full provenance.  Decision/outcome joins are a later
-layer and are listed in the manifest limitations until that table exists.
+definition metadata, and full provenance.  Real decision/outcome facts
+(``decision.event``) are exported alongside as ``decisions.jsonl``; joining
+decisions to metric records by domain/day is still a later layer and is listed
+in manifest limitations.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from src.bench.obs import store
 from src.bench.obs.contracts import iso_utc
 
 TRAINING_RECORD_SCHEMA = "bench-observation-training-record.v1"
+DECISION_RECORD_SCHEMA = "bench-observation-decision-label.v1"
 TRAINING_MANIFEST_SCHEMA = "bench-observation-training-manifest.v1"
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
@@ -43,7 +46,7 @@ DOMAIN_ABILITIES = {
 }
 
 EXPORT_LIMITATIONS = [
-    "无 decision/outcome 标签关联：当前记录是观测样例（label.value 是观测值/代理标签），决策结果表尚未建立。",
+    "无 decision/outcome 自动关联：当前记录是观测样例（label.value 是观测值/代理标签）；真实 decision.event facts 已单独导出为 decisions.jsonl，但尚未按 domain/bucket 自动 join 到指标记录 label。",
     "数据集按当前 active 快照导出，不含历史 revision 或已失效快照。",
     "默认仅导出已收口完整日（Asia/Shanghai 桶结束时间 <= generated_at）；当日进行中桶需显式 include_incomplete 才会纳入，且记录 time.bucket_complete=false。",
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
@@ -142,6 +145,52 @@ def _snapshot_rows(
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(sql, params)
         return [dict(r) for r in cur.fetchall()]
+
+
+def _decision_facts(
+    conn,
+    *,
+    tenant_id: str,
+    from_date: str,
+    to_date: str,
+    domains: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Read real decision.event facts in bucket range (tenant-scoped)."""
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT fact_id, event_id, schema_name, schema_version, occurred_at,
+                   recorded_at, subject, dimensions, payload, source, evidence_refs
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'decision.event'
+              AND payload->>'bucket' >= %s
+              AND payload->>'bucket' <= %s
+            ORDER BY occurred_at, fact_id
+            """,
+            (tenant_id, from_date, to_date),
+        )
+        rows = cur.fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        payload = row.get("payload") or {}
+        domain = str(payload.get("domain") or "")
+        if domains is not None and domain not in domains:
+            continue
+        out.append(
+            {
+                "fact_id": row["fact_id"],
+                "event_id": row["event_id"],
+                "occurred_at": row["occurred_at"],
+                "subject": row.get("subject") or {},
+                "dimensions": row.get("dimensions") or {},
+                "payload": payload,
+                "source": row.get("source") or {},
+                "evidence_refs": row.get("evidence_refs") or [],
+            }
+        )
+    return out
 
 
 def build_training_dataset(
@@ -273,6 +322,63 @@ def build_training_dataset(
     jsonl = ("\n".join(lines) + "\n") if lines else ""
     digest = hashlib.sha256(jsonl.encode("utf-8")).hexdigest()
 
+    decision_rows = _decision_facts(
+        conn,
+        tenant_id=tenant_id,
+        from_date=from_date,
+        to_date=to_date,
+        domains=domain_filter,
+    )
+    decisions: list[dict[str, Any]] = []
+    decisions_skipped_incomplete = 0
+    for row in decision_rows:
+        payload = row["payload"]
+        bucket = str(payload.get("bucket") or "")
+        bucket_complete = bucket_is_complete(bucket, generated_dt)
+        if not bucket_complete and not include_incomplete:
+            decisions_skipped_incomplete += 1
+            continue
+        if max_records is not None and len(decisions) >= max_records:
+            break
+        domain = str(payload.get("domain") or "unknown")
+        decided_at = row["occurred_at"]
+        if decided_at.tzinfo is None:
+            decided_at = decided_at.replace(tzinfo=timezone.utc)
+        decisions.append(
+            {
+                "schema": DECISION_RECORD_SCHEMA,
+                "decision_id": payload.get("decision_id"),
+                "tenant_id": tenant_id,
+                "domain": domain,
+                "ability": DOMAIN_ABILITIES.get(domain, "unknown"),
+                "bucket": bucket,
+                "decided_at": iso_utc(decided_at),
+                "decision_type": payload.get("decision_type"),
+                "subject": {
+                    "type": payload.get("subject_type"),
+                    "id": payload.get("subject_id"),
+                },
+                "decision": payload.get("decision"),
+                "outcome": payload.get("outcome"),
+                "actor": payload.get("actor") or "",
+                "reason": payload.get("reason") or "",
+                "context": payload.get("context") or {},
+                "provenance": {
+                    "fact_id": row["fact_id"],
+                    "event_id": row["event_id"],
+                    "source": row.get("source") or {},
+                    "evidence_refs": row.get("evidence_refs") or [],
+                },
+            }
+        )
+    decisions.sort(key=lambda r: (r["domain"], r["bucket"], r["decided_at"], str(r["decision_id"])))
+    decision_lines = [
+        json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        for record in decisions
+    ]
+    decisions_jsonl = ("\n".join(decision_lines) + "\n") if decision_lines else ""
+    decisions_digest = hashlib.sha256(decisions_jsonl.encode("utf-8")).hexdigest()
+
     by_domain: dict[str, int] = {}
     by_ability: dict[str, int] = {}
     by_quality: dict[str, int] = {}
@@ -295,8 +401,16 @@ def build_training_dataset(
             code = gap.get("code") if isinstance(gap, dict) else str(gap)
             gap_counts[code] = gap_counts.get(code, 0) + 1
 
+    decisions_by_domain: dict[str, int] = {}
+    decisions_by_type: dict[str, int] = {}
+    for dec in decisions:
+        dec_domain = dec["domain"]
+        decisions_by_domain[dec_domain] = decisions_by_domain.get(dec_domain, 0) + 1
+        dec_type = str(dec.get("decision_type") or "unknown")
+        decisions_by_type[dec_type] = decisions_by_type.get(dec_type, 0) + 1
     computed = [r["time"]["computed_at"] for r in records if r.get("time", {}).get("computed_at")]
     buckets = sorted({r["time"]["bucket"] for r in records})
+    decision_buckets = sorted({d["bucket"] for d in decisions})
     dataset_seed = json.dumps(
         {
             "tenant_id": tenant_id,
@@ -307,6 +421,7 @@ def build_training_dataset(
             "since_computed_at": since_computed_at,
             "include_incomplete": bool(include_incomplete),
             "digest": digest,
+            "decisions_digest": decisions_digest,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -339,6 +454,10 @@ def build_training_dataset(
             "complete_records": complete_records,
             "incomplete_records": incomplete_records,
             "quality_gaps": dict(sorted(gap_counts.items())),
+            "decisions": len(decisions),
+            "decisions_by_domain": dict(sorted(decisions_by_domain.items())),
+            "decisions_by_type": dict(sorted(decisions_by_type.items())),
+            "decisions_skipped_incomplete": decisions_skipped_incomplete,
         },
         "watermark": {
             "min_bucket": buckets[0] if buckets else None,
@@ -346,11 +465,25 @@ def build_training_dataset(
             "max_computed_at": max(computed) if computed else None,
             "min_computed_at": min(computed) if computed else None,
         },
-        "files": {"records": "records.jsonl", "manifest": "manifest.json"},
-        "digest": {"algorithm": "sha256", "records_jsonl": digest},
+        "decisions_watermark": {
+            "min_bucket": decision_buckets[0] if decision_buckets else None,
+            "max_bucket": decision_buckets[-1] if decision_buckets else None,
+        },
+        "files": {"records": "records.jsonl", "decisions": "decisions.jsonl", "manifest": "manifest.json"},
+        "digest": {
+            "algorithm": "sha256",
+            "records_jsonl": digest,
+            "decisions_jsonl": decisions_digest,
+        },
         "limitations": EXPORT_LIMITATIONS,
     }
-    return {"manifest": manifest, "records": records, "jsonl": jsonl}
+    return {
+        "manifest": manifest,
+        "records": records,
+        "jsonl": jsonl,
+        "decisions": decisions,
+        "decisions_jsonl": decisions_jsonl,
+    }
 
 
 def write_training_dataset(
@@ -359,28 +492,38 @@ def write_training_dataset(
     *,
     manifest_name: str = "manifest.json",
     records_name: str = "records.jsonl",
+    decisions_name: str = "decisions.jsonl",
 ) -> dict[str, str]:
     """Write a built dataset to ``out_dir`` and return the file paths."""
     directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
     records_path = directory / records_name
     manifest_path = directory / manifest_name
+    decisions_path = directory / decisions_name
     records_path.write_text(dataset["jsonl"], encoding="utf-8")
+    decisions_path.write_text(dataset.get("decisions_jsonl") or "", encoding="utf-8")
     manifest = dict(dataset["manifest"])
-    manifest["files"] = {"records": records_name, "manifest": manifest_name}
+    manifest["files"] = {
+        "records": records_name,
+        "decisions": decisions_name,
+        "manifest": manifest_name,
+    }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return {
         "out_dir": str(directory),
         "records_path": str(records_path),
+        "decisions_path": str(decisions_path),
         "manifest_path": str(manifest_path),
         "dataset_id": manifest["dataset_id"],
         "records": manifest["counts"]["records"],
+        "decisions": manifest["counts"].get("decisions", 0),
     }
 
 
 __all__ = [
     "DEFAULT_QUALITY_STATUSES",
     "DOMAIN_ABILITIES",
+    "DECISION_RECORD_SCHEMA",
     "TRAINING_MANIFEST_SCHEMA",
     "TRAINING_RECORD_SCHEMA",
     "build_training_dataset",

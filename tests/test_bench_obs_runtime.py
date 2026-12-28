@@ -24,6 +24,7 @@ from src.bench.obs import query as obs_query
 from src.bench.obs import store
 from src.bench.obs.collectors.facet_metrics import collect_facet_metrics
 from src.bench.obs.collectors.tide import collect_tide
+from src.bench.obs.collectors.decisions import collect_decisions
 from src.bench.obs.evaluators.tide import DAY_MS, day_start_ms
 from src.web.auth import logto
 from src.web.deps import get_db
@@ -87,6 +88,68 @@ _SOURCE_DDL = [
         bucket TEXT,
         taken_at BIGINT,
         payload JSONB
+    )
+    """,
+    """
+    CREATE TABLE wave_reviews (
+        id BIGSERIAL PRIMARY KEY,
+        wave_id VARCHAR,
+        cluster_id VARCHAR,
+        change_id VARCHAR,
+        reviewer VARCHAR,
+        verdict VARCHAR,
+        reasons JSONB,
+        round INTEGER,
+        at BIGINT,
+        task_id VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE changes (
+        change_id VARCHAR PRIMARY KEY,
+        phase VARCHAR,
+        blueprint_id VARCHAR,
+        intent TEXT,
+        acceptance JSONB,
+        files_union JSONB,
+        created_at BIGINT,
+        updated_at BIGINT,
+        landed_sha VARCHAR,
+        disposition VARCHAR,
+        disposition_reason TEXT,
+        superseded_by VARCHAR,
+        target_story_hash VARCHAR,
+        disposition_at BIGINT
+    )
+    """,
+    """
+    CREATE TABLE collab_attention_items (
+        item_id TEXT PRIMARY KEY,
+        kind TEXT,
+        title TEXT,
+        summary TEXT,
+        status TEXT,
+        priority TEXT,
+        profile_id TEXT,
+        decision_action TEXT,
+        decision_actor TEXT,
+        decision_at BIGINT,
+        decision_reason TEXT,
+        created_at BIGINT,
+        updated_at BIGINT
+    )
+    """,
+    """
+    CREATE TABLE goal_rounds (
+        round_id TEXT PRIMARY KEY,
+        goal_id TEXT,
+        round_number INTEGER,
+        candidate_id TEXT,
+        status TEXT,
+        pause_reason TEXT,
+        created_at BIGINT,
+        updated_at BIGINT,
+        finished_at BIGINT
     )
     """,
 ]
@@ -480,6 +543,105 @@ def test_health_audits_collector_declared_and_produced_dimensions(temp_db):
     assert alert["code"] == "collector_dimension_mismatch"
     assert alert["collector_id"] == "broken"
     assert alert["missing_unexplained"] == ["c"]
+
+
+def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
+    conn = temp_db["conn"]
+    dsn = temp_db["dsn"]
+    # 2026-12-20 12:00 Asia/Shanghai = 04:00 UTC
+    decided_ms = int(datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    with psycopg.connect(dsn, row_factory=dict_row) as source_conn:
+        with source_conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO wave_reviews VALUES
+                   (1, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                ("wave-1", "cluster-1", "change-1", "reviewer-a", "block", Jsonb([{"code": "tests"}]), 1, decided_ms, "task-1"),
+            )
+            cur.execute(
+                """INSERT INTO changes VALUES
+                   (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("change-1", "archived", "bp-1", "intent", Jsonb([]), Jsonb([]), decided_ms - 1000, decided_ms, None, "keep", "still useful", None, None, decided_ms),
+            )
+            cur.execute(
+                """INSERT INTO collab_attention_items VALUES
+                   (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("item-1", "approval", "Need approval", "summary", "approved", "high", "p1", "approve", "owner", decided_ms, "ok", decided_ms - 1000, decided_ms),
+            )
+            cur.execute(
+                """INSERT INTO goal_rounds VALUES
+                   (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("round-1", "goal-1", 1, "cand-1", "verified", None, decided_ms - 1000, decided_ms, decided_ms),
+            )
+        source_conn.commit()
+    now_ms = decided_ms + 60_000
+    result = collect_decisions(
+        conn,
+        tide_dsn=dsn,
+        facet_dsn=dsn,
+        tenant_id="finddata",
+        days=30,
+        now_ms=now_ms,
+    )
+    conn.commit()
+    assert result["facts"]["produced"] == 4
+    assert result["facts"]["source_counts"] == {
+        "tide.wave_reviews": 1,
+        "tide.change_outcomes": 1,
+        "facet.collab_attention_decisions": 1,
+        "facet.goal_round_outcomes": 1,
+    }
+    assert result["health"] == {"status": "ok", "gaps": []}
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) AS n FROM obs_fact_events WHERE tenant_id='finddata' AND schema_name='decision.event'")
+        assert cur.fetchone()["n"] == 4
+    # Idempotent re-run: same 4 decisions, no duplicate facts.
+    result2 = collect_decisions(conn, tide_dsn=dsn, facet_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
+    conn.commit()
+    assert result2["facts"]["produced"] == 4
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) AS n FROM obs_fact_events WHERE tenant_id='finddata' AND schema_name='decision.event'")
+        assert cur.fetchone()["n"] == 4
+    health = obs_query.health(conn, tenant_id="finddata")
+    decisions_health = next(c for c in health["collectors"] if c["collector_id"] == "decisions")
+    assert decisions_health["dimension_coverage"]["declared_count"] == 4
+    assert decisions_health["dimension_coverage"]["produced_count"] == 4
+    assert decisions_health["dimension_coverage"]["consistent"] is True
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    manifest = dataset["manifest"]
+    assert manifest["counts"]["decisions"] == 4
+    assert manifest["counts"]["decisions_by_domain"] == {"collab": 1, "platform": 1, "tide": 2}
+    assert manifest["counts"]["decisions_by_type"] == {
+        "attention_decision": 1,
+        "change_disposition": 1,
+        "goal_round_outcome": 1,
+        "wave_review": 1,
+    }
+    decisions = dataset["decisions"]
+    assert len(decisions) == 4
+    by_id = {d["decision_id"]: d for d in decisions}
+    assert by_id["tide.wave_review:1"]["decision"] == "block"
+    assert by_id["tide.wave_review:1"]["outcome"] == "block"
+    assert by_id["tide.wave_review:1"]["bucket"] == "2026-12-20"
+    assert by_id["facet.collab_attention:item-1"]["decision"] == "approve"
+    assert by_id["facet.collab_attention:item-1"]["outcome"] == "approved"
+    assert by_id["facet.goal_round:round-1"]["domain"] == "platform"
+    assert manifest["digest"]["decisions_jsonl"] == hashlib.sha256(
+        dataset["decisions_jsonl"].encode("utf-8")
+    ).hexdigest()
+    written = obs_export.write_training_dataset(dataset, tmp_path / "out")
+    assert Path(written["decisions_path"]).exists()
+    disk_manifest = json.loads(Path(written["manifest_path"]).read_text(encoding="utf-8"))
+    assert disk_manifest["files"]["decisions"] == "decisions.jsonl"
+    assert disk_manifest["counts"]["decisions"] == 4
+    disk_lines = [json.loads(line) for line in Path(written["decisions_path"]).read_text(encoding="utf-8").splitlines()]
+    assert len(disk_lines) == 4
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):

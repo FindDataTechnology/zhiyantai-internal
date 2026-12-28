@@ -101,6 +101,20 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
         "version": 1,
         "required_payload": ["metric_id", "bucket", "taken_at_ms", "collector_id"],
     },
+    "decision.event": {
+        "version": 1,
+        "required_payload": [
+            "decision_id",
+            "domain",
+            "decision_type",
+            "subject_type",
+            "subject_id",
+            "decided_at_ms",
+            "bucket",
+            "decision",
+            "outcome",
+        ],
+    },
 }
 
 _REQUIRED_DEFINITION_FIELDS = [

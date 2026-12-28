@@ -11,6 +11,9 @@
 #   4) solution-ops: ingest FACET's existing /api/solution/*/ops reports
 #   5) Pack/Agent: ingest FACET /api/solution/pack-monitoring/ops (declarations,
 #      pack usage, cost/billing tables, MonitoringAdapter snapshot)
+#   6) Decisions: ingest real decision/outcome rows from Tide wave reviews /
+#      change dispositions and FACET Collab attention / goal rounds into
+#      decision.event facts (exported as decisions.jsonl by export-training)
 # Every step is idempotent; a failing step is logged and the script exits
 # non-zero after attempting the remaining steps.
 set -uo pipefail
@@ -44,6 +47,7 @@ run_step() {
 }
 
 run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect --tide-dsn "$TIDE_DSN" --days 30
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-decisions --tide-dsn "$TIDE_DSN" --facet-dsn "$FACET_DSN"
 
 if [[ -f "$FACET_METRICS_SNAPSHOT" ]]; then
   run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-facet-metrics --snapshot "$FACET_METRICS_SNAPSHOT"
