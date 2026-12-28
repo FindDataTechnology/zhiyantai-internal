@@ -568,6 +568,57 @@ def insert_snapshot_if_changed(conn: psycopg.Connection, snapshot: dict[str, Any
     }
 
 
+def invalidate_other_cell_snapshots(
+    conn: psycopg.Connection,
+    *,
+    tenant_id: str,
+    definition_id: str,
+    bucket: str,
+    keep_snapshot_ids: Iterable[str],
+    reason: str = "superseded_by_canonical_cell_snapshot",
+) -> int:
+    """Invalidate active snapshots in one logical (definition, bucket) cell.
+
+    ``insert_snapshot_if_changed`` only supersedes snapshots sharing the same
+    ``cohort_key``.  Some sources (notably Collab, whose source CLI computes
+    every metric over a global requested window) can emit multiple cohort keys
+    for the same definition/day; this helper keeps the canonical snapshot id
+    and marks all other active variants invalidated so readers never see two
+    conflicting values for one logical cell.
+    """
+    keep = [str(value) for value in keep_snapshot_ids if value]
+    set_tenant(conn, tenant_id)
+    with conn.cursor() as cur:
+        if keep:
+            cur.execute(
+                """
+                UPDATE obs_metric_snapshots
+                   SET invalidated_at = now(),
+                       invalidation_reason = %s
+                 WHERE tenant_id = %s
+                   AND definition_id = %s
+                   AND bucket = %s
+                   AND invalidated_at IS NULL
+                   AND NOT (snapshot_id = ANY(%s))
+                """,
+                (reason, tenant_id, definition_id, bucket, keep),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE obs_metric_snapshots
+                   SET invalidated_at = now(),
+                       invalidation_reason = %s
+                 WHERE tenant_id = %s
+                   AND definition_id = %s
+                   AND bucket = %s
+                   AND invalidated_at IS NULL
+                """,
+                (reason, tenant_id, definition_id, bucket),
+            )
+        return int(cur.rowcount or 0)
+
+
 def get_checkpoint(
     conn: psycopg.Connection, tenant_id: str, collector_id: str, source_key: str
 ) -> Optional[dict[str, Any]]:

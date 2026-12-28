@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
@@ -79,6 +80,69 @@ def _quality(value: Any, dq: dict[str, Any]) -> dict[str, Any]:
     if status == "no_denominator":
         return {"status": "no_denominator", "gaps": [gap]}
     return {"status": "partial", "gaps": [{"code": reason or f"source_{status}", "detail": note or f"collab data_quality.status={status}"}]}
+
+
+_ROLLING_WINDOW_RE = re.compile(r"rolling_(\d+d)")
+_FALLBACK_WINDOW_PRIORITY = ("14d", "24h", "7d", "30d")
+
+
+def declared_source_window(definition: dict[str, Any]) -> str | None:
+    """Return the source snapshot window required by a collab definition.
+
+    Collab catalog definitions carry their semantic window in ``population``
+    (for example ``... / rolling_14d`` or ``... / window_end``).  A source CLI
+    snapshot computes every metric over the requested global window, so the
+    collector must pick the source window that matches each definition; using
+    both 14d and 24h snapshots for the same metric/day would create two
+    conflicting active values for one logical cell.  ``window_end`` state
+    metrics are taken from the canonical 24h snapshot.
+    """
+    text = str(definition.get("population") or "")
+    match = _ROLLING_WINDOW_RE.search(text)
+    if match:
+        return match.group(1)
+    if "window_end" in text or "point_in_time" in text:
+        return "24h"
+    return None
+
+
+def _select_canonical_source_rows(
+    candidates: dict[tuple[str, str], list[tuple[dict[str, Any], dict[str, Any]]]],
+    defs: dict[str, dict[str, Any]],
+) -> list[tuple[dict[str, Any], dict[str, Any], bool, str | None]]:
+    """Pick exactly one source row per (definition_id, bucket).
+
+    Exact declared-window source wins.  If it is absent for a historical
+    bucket (for example rolling_7d before 7d snapshots existed), the newest
+    nearest fallback window is selected and marked as a window fallback so the
+    snapshot quality carries an explicit gap instead of silently exposing two
+    conflicting values for the same metric/day.
+    """
+    selected: list[tuple[dict[str, Any], dict[str, Any], bool, str | None]] = []
+    for (definition_id, _bucket), items in sorted(candidates.items()):
+        definition = defs.get(definition_id)
+        if definition is None:
+            continue
+        declared = declared_source_window(definition)
+        by_window: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        # Source rows are ordered by computed_at ascending; later rows win.
+        for row, payload in items:
+            window = str(payload.get("window_size") or "")
+            by_window[window] = (row, payload)
+        chosen = by_window.get(declared) if declared else None
+        exact = chosen is not None
+        if chosen is None:
+            for fallback in _FALLBACK_WINDOW_PRIORITY:
+                if fallback in by_window:
+                    chosen = by_window[fallback]
+                    break
+        if chosen is None:
+            chosen = next(iter(by_window.values()))
+        row, payload = chosen
+        actual = str(payload.get("window_size") or "")
+        exact = exact or declared is None or actual == declared
+        selected.append((row, payload, exact, declared))
+    return selected
 
 
 def _cohort_key(tenant_id: str, payload: dict[str, Any]) -> str:
@@ -150,9 +214,18 @@ def compute_collab_snapshots(
         )
         rows = source_cur.fetchall()
 
-    snapshots: list[dict[str, Any]] = []
+    candidates: dict[tuple[str, str], list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     for row in rows:
         payload = row["payload"] or {}
+        metric_id = str(payload.get("metric_id") or "")
+        definition_id = f"collab.{metric_id}"
+        if definition_id not in defs:
+            continue
+        bucket = str(payload.get("bucket") or "")
+        candidates.setdefault((definition_id, bucket), []).append((row, payload))
+
+    snapshots: list[dict[str, Any]] = []
+    for row, payload, window_exact, declared_window in _select_canonical_source_rows(candidates, defs):
         metric_id = str(payload.get("metric_id") or "")
         definition_id = f"collab.{metric_id}"
         definition = defs.get(definition_id)
@@ -168,6 +241,17 @@ def compute_collab_snapshots(
         denominator = _as_num(payload.get("denominator"))
         dq = payload.get("data_quality") if isinstance(payload.get("data_quality"), dict) else {}
         quality = _quality(value, dq)
+        if not window_exact:
+            actual_window = str(payload.get("window_size") or "")
+            detail = (
+                f"source window_size={actual_window or 'unknown'} does not match "
+                f"declared window={declared_window}; nearest available source window used"
+            )
+            quality = {
+                "status": "partial" if quality["status"] == "ok" else quality["status"],
+                "gaps": list(quality.get("gaps") or [])
+                + [{"code": "declared_window_fallback", "detail": detail}],
+            }
         if quality["status"] == "no_denominator":
             value = None
         dimensions = {
@@ -176,6 +260,8 @@ def compute_collab_snapshots(
             "window_date": bucket,
             "timezone": "Asia/Shanghai",
             "window_size": payload.get("window_size"),
+            "declared_window": declared_window,
+            "window_alignment": "exact" if window_exact else "fallback",
             "source_tenant": payload.get("source_tenant"),
             "harness": payload.get("harness"),
             "role": payload.get("role"),
@@ -246,4 +332,4 @@ def compute_collab_snapshots(
     return snapshots
 
 
-__all__ = ["compute_collab_snapshots"]
+__all__ = ["compute_collab_snapshots", "declared_source_window"]

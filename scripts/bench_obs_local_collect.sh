@@ -4,8 +4,10 @@
 # formulas here):
 #   1) Tide facts -> snapshots (30 complete natural days, yesterday CST)
 #   2) FACET platform metrics snapshot store -> platform snapshots
-#   3) Collab: run `facet collab-metrics snapshot` for 14d + 24h, then ingest
-#      facet.collab_metric_snapshots -> collab snapshots
+#   3) Collab: run `facet collab-metrics snapshot` for all supported rolling
+#      windows (24h/7d/14d/30d), then ingest facet.collab_metric_snapshots ->
+#      collab snapshots (evaluator selects one declared-window source per
+#      metric/day so every logical cell has exactly one active value)
 #   4) solution-ops: ingest FACET's existing /api/solution/*/ops reports
 #   5) Pack/Agent: ingest FACET /api/solution/pack-monitoring/ops (declarations,
 #      pack usage, cost/billing tables, MonitoringAdapter snapshot)
@@ -50,7 +52,7 @@ else
 fi
 
 if [[ -f "$FACET_CLI" ]]; then
-  for window in 14d 24h; do
+  for window in 24h 7d 14d 30d; do
     run_step node "$FACET_CLI" collab-metrics snapshot --window "$window" --tenant default \
       --url "$FACET_DSN" --tide-url "$TIDE_DSN" --work-url "$FACET_WORK_DSN"
   done

@@ -213,6 +213,19 @@ def collect_collab(
     )
     results = [store.insert_snapshot_if_changed(obs_conn, snap) for snap in snapshots]
     inserted = sum(1 for r in results if r["inserted"])
+    canonical_cells: dict[tuple[str, str], str] = {}
+    for snap in snapshots:
+        canonical_cells[(snap["definition_id"], snap["bucket"])] = snap["snapshot_id"]
+    superseded = 0
+    for (definition_id, bucket), snapshot_id in sorted(canonical_cells.items()):
+        superseded += store.invalidate_other_cell_snapshots(
+            obs_conn,
+            tenant_id=tenant_id,
+            definition_id=definition_id,
+            bucket=bucket,
+            keep_snapshot_ids=[snapshot_id],
+            reason="superseded_by_canonical_window_snapshot",
+        )
     if not source_rows and not gaps:
         gaps.append(
             {
@@ -250,7 +263,12 @@ def collect_collab(
         "range": {"from_date": start_day.isoformat(), "to_date": end_day.isoformat()},
         "catalog": {"catalog_release_id": catalog["catalog_release_id"], "digest": catalog["digest"]},
         "facts": {"produced": len(produced), "source_rows_seen": len(source_rows), "facts_total_after": facts_total_after},
-        "snapshots": {"total": len(results), "inserted": inserted, "unchanged": len(results) - inserted},
+        "snapshots": {
+            "total": len(results),
+            "inserted": inserted,
+            "unchanged": len(results) - inserted,
+            "superseded": superseded,
+        },
         "gaps": gaps,
         "health_run_id": health["run_id"],
     }

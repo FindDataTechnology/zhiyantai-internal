@@ -478,6 +478,9 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert tide_cov["dimensions"]["snapshots_missing_declared_dimensions"] == 0
         assert tide_cov["dimensions"]["missing_dimension_ratio"] == 0.0
         assert tide_cov["dimensions"]["missing_by_dimension"] == {}
+        assert tide_cov["grain"]["duplicate_definition_buckets"] == 0
+        assert tide_cov["grain"]["duplicate_rows"] == 0
+        assert tide_cov["grain"]["active_snapshots"] == tide_cov["grain"]["definition_buckets"]
         assert coverage["cross_domain"]["days_with_all_domains"] == 2
         assert coverage["cross_domain"]["effective_window"]["from"] == "2026-12-19"
         assert coverage["cross_domain"]["effective_window"]["to"] == "2026-12-20"
@@ -679,6 +682,13 @@ def test_coverage_alerts_unit():
                     "missing_dimension_ratio": 0.2,
                     "missing_by_dimension": {"bucket": 2},
                 },
+                "grain": {
+                    "definition_buckets": 4,
+                    "active_snapshots": 10,
+                    "duplicate_definition_buckets": 2,
+                    "duplicate_rows": 6,
+                    "max_snapshots_per_definition_bucket": 3,
+                },
             },
         },
         "cross_domain": {
@@ -699,6 +709,7 @@ def test_coverage_alerts_unit():
     assert ("domain_missing_definitions", "partial") in codes
     assert ("domain_ok_ratio_low", "partial") in codes
     assert ("domain_dimension_missing", "partial") in codes
+    assert ("domain_duplicate_definition_bucket", "partial") in codes
     assert ("domain_no_recent_ok", "partial") in codes
     assert ("cross_domain_gap", None) in codes
 
@@ -1298,6 +1309,160 @@ def test_collect_pack_agent_reuses_report_and_marks_null_unavailable(temp_db, mo
     assert down["value"] is None
     assert down["quality"]["status"] == "unavailable"
     assert down["quality"]["gaps"][0]["code"] == "upstream_http_503"
+
+
+def test_collab_declared_windows_and_canonical_selection():
+    from src.bench.obs.evaluators.collab import (
+        declared_source_window,
+        _select_canonical_source_rows,
+    )
+
+    defn = {"population": "Collab catalog v7: continuity / rolling_14d"}
+    assert declared_source_window(defn) == "14d"
+    assert declared_source_window({"population": "Collab catalog v7: decisions / window_end"}) == "24h"
+    assert declared_source_window({"population": "unknown"}) is None
+
+    defs = {
+        "collab.rolling14": {
+            "id": "collab.rolling14",
+            "population": "x / rolling_14d",
+        },
+        "collab.rolling7": {
+            "id": "collab.rolling7",
+            "population": "x / rolling_7d",
+        },
+    }
+    row = {"fact_id": "f1"}
+    candidates = {
+        ("collab.rolling14", "2026-12-28"): [
+            (row, {"window_size": "14d", "computed_at_ms": 1}),
+            (row, {"window_size": "24h", "computed_at_ms": 2}),
+        ],
+        ("collab.rolling7", "2026-12-28"): [
+            (row, {"window_size": "24h", "computed_at_ms": 1}),
+            (row, {"window_size": "14d", "computed_at_ms": 2}),
+        ],
+    }
+    selected = _select_canonical_source_rows(candidates, defs)
+    got = {
+        definition_id: (payload["window_size"], exact, declared)
+        for (definition_id, _bucket), (_row, payload, exact, declared) in [
+            (key, value) for key, value in zip(sorted(candidates), selected)
+        ]
+    }
+    assert got["collab.rolling14"] == ("14d", True, "14d")
+    # rolling_7d has no exact source in this historical bucket: choose the
+    # deterministic fallback and flag it as a non-exact window.
+    assert got["collab.rolling7"] == ("14d", False, "7d")
+
+
+def test_collect_collab_one_active_snapshot_per_definition_bucket(temp_db):
+    from src.bench.obs.collectors.collab import collect_collab
+
+    collab_catalog = (
+        Path(__file__).resolve().parents[1]
+        / "src/bench/obs/catalogs/collab-observation-v7.yaml"
+    )
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        obs_catalog.publish_seed_catalog(conn, path=collab_catalog)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE collab_metric_snapshots (
+                    metric_id TEXT, cohort_key TEXT, metric_schema_version INT,
+                    catalog_version INT, definition_version INT, generation INT,
+                    blueprint_version TEXT, git_sha TEXT, profile_id TEXT,
+                    profile_version TEXT, tenant_id TEXT, harness TEXT, role TEXT,
+                    window_start BIGINT, window_end BIGINT, window_size TEXT,
+                    value DOUBLE PRECISION, numerator DOUBLE PRECISION,
+                    denominator DOUBLE PRECISION, source_counts JSONB,
+                    data_quality JSONB, metric_meta JSONB, computed_at BIGINT,
+                    updated_at BIGINT
+                )
+                """
+            )
+            end_ms = int(datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            for window_size, window_ms, value in (
+                ("14d", 14 * 86_400_000, 0.8),
+                ("24h", 86_400_000, 0.9),
+                ("7d", 7 * 86_400_000, 0.7),
+            ):
+                cur.execute(
+                    """
+                    INSERT INTO collab_metric_snapshots VALUES (
+                        %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                    )
+                    """,
+                    (
+                        "north_star_continuation_success_rate",
+                        f"cohort-{window_size}",
+                        1,
+                        7,
+                        1,
+                        1,
+                        "v1",
+                        "deadbeef",
+                        "p1",
+                        "1",
+                        "default",
+                        "doubao",
+                        "steward",
+                        end_ms - window_ms,
+                        end_ms,
+                        window_size,
+                        value,
+                        4.0,
+                        5.0,
+                        Jsonb({"runs": 5}),
+                        Jsonb({"status": "ok"}),
+                        Jsonb({"unit": "ratio"}),
+                        end_ms,
+                        end_ms,
+                    ),
+                )
+        conn.commit()
+
+    now_ms = int(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
+            result = collect_collab(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=3,
+                end_date="2026-12-28",
+                now_ms=now_ms,
+            )
+    assert result["facts"]["produced"] == 3
+    assert result["snapshots"]["total"] == 1
+    assert result["snapshots"]["superseded"] == 0
+    conn = temp_db["conn"]
+    conn.commit()
+    active = obs_query.list_snapshots(
+        conn,
+        definition_id="collab.north_star_continuation_success_rate",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+        tenant_id="finddata",
+    )
+    assert len(active) == 1
+    assert active[0]["value"] == pytest.approx(0.8)
+    assert active[0]["dimensions"]["window_size"] == "14d"
+    assert active[0]["dimensions"]["declared_window"] == "14d"
+    assert active[0]["dimensions"]["window_alignment"] == "exact"
+
+    cov = obs_query.coverage(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-28",
+        to_date="2026-12-28",
+    )
+    assert cov["domains"]["collab"]["grain"]["duplicate_definition_buckets"] == 0
+    assert cov["domains"]["collab"]["grain"]["active_snapshots"] == 1
+    assert not any(
+        item["code"] == "domain_duplicate_definition_bucket"
+        for item in cov["alerts"]["items"]
+    )
 
 
 def test_collect_collab_preserves_quality_and_supersedes_same_cell(temp_db):

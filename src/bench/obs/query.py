@@ -526,6 +526,10 @@ def coverage(
             "dimension_missing_snapshots": 0,
             "dimension_missing_by_dim": {},
             "dimension_missing_by_def": {},
+            "definition_buckets": 0,
+            "duplicate_definition_buckets": 0,
+            "duplicate_rows": 0,
+            "max_snapshots_per_definition_bucket": 0,
         }
     for domain in unknown_domains:
         if domain in states:
@@ -544,6 +548,10 @@ def coverage(
             "dimension_missing_snapshots": 0,
             "dimension_missing_by_dim": {},
             "dimension_missing_by_def": {},
+            "definition_buckets": 0,
+            "duplicate_definition_buckets": 0,
+            "duplicate_rows": 0,
+            "max_snapshots_per_definition_bucket": 0,
         }
         selected_domains.append(domain)
 
@@ -556,6 +564,12 @@ def coverage(
         bucket = str(row["bucket"])
         total = int(row["total"] or 0)
         state["total"] += total
+        state["definition_buckets"] += 1
+        if total > 1:
+            state["duplicate_definition_buckets"] += 1
+            state["duplicate_rows"] += total - 1
+        if total > state["max_snapshots_per_definition_bucket"]:
+            state["max_snapshots_per_definition_bucket"] = total
         for status in COVERAGE_QUALITY_STATUSES:
             state["by_quality"][status] += int(row.get(status) or 0)
         counted = sum(int(row.get(status) or 0) for status in COVERAGE_QUALITY_STATUSES)
@@ -671,6 +685,15 @@ def coverage(
                     for definition_id, entry in sorted(
                         state["dimension_missing_by_def"].items()
                     )
+                ],
+            },
+            "grain": {
+                "definition_buckets": state["definition_buckets"],
+                "active_snapshots": total,
+                "duplicate_definition_buckets": state["duplicate_definition_buckets"],
+                "duplicate_rows": state["duplicate_rows"],
+                "max_snapshots_per_definition_bucket": state[
+                    "max_snapshots_per_definition_bucket"
                 ],
             },
             "first_bucket": min(buckets) if buckets else None,
@@ -891,6 +914,25 @@ def build_coverage_alerts(
                         "snapshots_missing_declared_dimensions": missing_dimension_snapshots,
                         "missing_dimension_ratio": dimensions.get("missing_dimension_ratio"),
                         "missing_by_dimension": dimensions.get("missing_by_dimension", {}),
+                    },
+                }
+            )
+        grain = data.get("grain") or {}
+        duplicate_cells = int(grain.get("duplicate_definition_buckets") or 0)
+        if duplicate_cells > 0:
+            items.append(
+                {
+                    "code": "domain_duplicate_definition_bucket",
+                    "severity": "warning",
+                    "domain": domain,
+                    "message": f"domain {domain} has {duplicate_cells} definition/day cells with multiple active snapshots",
+                    "details": {
+                        "definition_buckets": grain.get("definition_buckets"),
+                        "duplicate_definition_buckets": duplicate_cells,
+                        "duplicate_rows": grain.get("duplicate_rows"),
+                        "max_snapshots_per_definition_bucket": grain.get(
+                            "max_snapshots_per_definition_bucket"
+                        ),
                     },
                 }
             )
