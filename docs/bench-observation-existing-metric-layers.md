@@ -138,7 +138,9 @@
 
 ## 7. 建议落地顺序（复用优先）
 
-1. **P1.1 运维指标复用（先做）**：从 FACET `facet-metric-ontology` 抽取 `host.*` 8 + `facet.*` 12 发布为 `platform-observation` catalog；bench_obs 新增 `facet-metrics` 快照 collector，读 `~/.facet/metrics/snapshots.json` 完成完整日桶回填；不重写 host/facet 采集器。同时让 query 支持多 catalog latest 合并、定义校验放开前缀、FACET observation 只取 Tide 域快照。
+> 2026-12-28 进展：第 1 步 P1.1 已落地并本机实测（catalog `platform-observation-v1` 20 条、adapter `facet-metrics`、多 catalog 查询、FACET Tide 读面域过滤），证据见 `docs/bench-observation-dogfood.md` 第 8 节。
+
+1. **P1.1 运维指标复用（已完成）**：从 FACET `facet-metric-ontology` 抽取 `host.*` 8 + `facet.*` 12 发布为 `platform-observation` catalog；bench_obs 新增 `facet-metrics` 快照 collector，读 `~/.facet/metrics/snapshots.json` 完成完整日桶回填；不重写 host/facet 采集器。同时让 query 支持多 catalog latest 合并、定义校验放开前缀、FACET observation 只取 Tide 域快照。
 2. **P1.2 Tide 全覆盖**：把 `tide-eval/v2` 剩余日字段/批字段迁入 bench_obs catalog；能根事实重算的继续重算，外部快照 adapter 作为过渡；旧 eval 19 字段迁完后切 FACET 默认读面并停写 legacy。
 3. **P2 协作指标**：修 collab catalog 版本混存 + 定时采集，接入 35 指标。
 4. **P2 solution-ops**：修 3155 broker 挂载，转 daily collector；先做 marketing/wanxing，远程域保留 as_of/unavailable 语义。

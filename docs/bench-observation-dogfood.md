@@ -141,3 +141,33 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - 本地 kernel 必须启用 FACET 信任鉴权：`AUTH_MODE=facet` + `FACET_GATEWAY_SECRET`，否则 `check_auth_config()` 会拒绝启动；`scripts/bench_obs_local_api.sh` 已默认补 `AUTH_MODE=facet`。
   - launchd 不应使用 `/bin/bash -lc`（本机登录 shell 的 PATH 解析会报 `env: bash: No such file or directory`，exit 127）；直接用 `/bin/bash <script>`。
   - 当前 plist 指向 `zhiyantai-internal-obs-p0-wt` 工作树以保证脚本与 P1 代码一致；工作树移走后需同步改 plist 或先把脚本落到稳定 checkout。启动时若宿主机高负载（Tide 18 并发 + 前端构建），uvicorn import 可能等待数十秒，健康探测需重试。
+
+## 8. 平台运维指标复用（2026-12-28，P1.1）
+
+背景：用户指出 FACET / Tide / pack 已有自己的监控指标层，不要从头重做。盘点与复用决策见 `docs/bench-observation-existing-metric-layers.md`。
+
+### 8.1 复用方式
+
+- 直接复用 FACET 既有 `lib/facet-metric-ontology.js` + `lib/facet-metrics.js` 的 `host.*`（8）与 `facet.*`（12）共 20 条运维指标；**不重写** host / broker 采集器。
+- 新增 catalog `platform-observation-v1`（`src/bench/obs/catalogs/platform-observation-v1.yaml`，digest `95a59e2cc7880a4bffb50831a9bd3a2d51ac4adbeca91777edc1312e45a718f6`），由 `scripts/export_facet_platform_catalog.py` 从 ontology JSON 生成，20 条均补齐 owner/population/exclusions/null_policy/freshness/decision_use。
+- 新增 adapter collector `src/bench/obs/collectors/facet_metrics.py`：读取 `~/.facet/metrics/snapshots.json`（`facet-metrics-store/v1`），把完整自然日桶规范化成 `obs_fact_events`（`facet.metric_snapshot` schema）+ revisioned `obs_metric_snapshots`；当天未收口桶默认跳过；源层缺失/collector 非 ok 写 `null + unavailable + gap`，不补 0。
+- 多 catalog 支持：`store.latest_catalogs()` 按 `catalog_id` 取最新；`query.list_definitions(domain=...)` 跨 catalog 合并并按 domain 过滤（`domain=tide` 9 条、`domain=platform` 20 条；无 domain 合并 29 条）。
+- FACET 侧修 `facet/tide-overview-routes.js`：`/api/tide/observation` 仅保留 Tide/retro 定义（按 domain catalog ids + namespace 前缀），防止统一库加入 platform/collab 后混入 Tide 读面；测试补 `host.disk_free_pct` 混入断言（paas-tide commit `9baff48997` + `3583479cc4` 已推 gitee main）。
+- 本机 launchd collect 脚本已追加第二步 `collect-facet-metrics`（缺失 snapshot 文件时跳过，不影响 Tide 采集）。
+
+### 8.2 本机实测
+
+- 回填：`collect-facet-metrics` 处理 6 个完整日桶 `2026-12-22..2026-12-27`（跳过未收口 `2026-12-28`），写入 120 facts / 120 snapshots；其中 103 ok、17 unavailable（`facet.broker_error_rate_5m` / latency p50/p95 无近窗样本，及某日 facet collector 失败导致 8 个 broker 指标缺失；均由 gap 显式记录，无补 0）。
+- 幂等重跑：`snapshots inserted=0 unchanged=120`，facts_total_after 保持 56,074。
+- Live API（`127.0.0.1:8110`，重启后）：
+  - `GET /api/v1/obs/definitions?domain=platform` → 200，`platform-observation-v1`，20 definitions；
+  - `GET /api/v1/obs/definitions?domain=tide` → 200，`tide-observation-v1`，9 definitions；
+  - `GET /api/v1/obs/snapshots?definition=host.disk_free_pct&from=2026-12-27&to=2026-12-27` → 200，value=2.28，quality=ok，payload.taken_at_ms=1798383698764；
+  - `GET /api/v1/obs/health` → 200，status=ok，collectors=`facet-metrics` + `tide`。
+- 自动化：`pytest tests/test_bench_obs_contracts.py tests/test_bench_obs_runtime.py -q` → 10 passed（新增多 catalog + FACET adapter + 幂等 + 不可用断言测试）；`node --test facet/tide-observation-route.test.mjs` → 5 passed；biome 检查 2 文件通过。
+
+### 8.3 边界与下一步
+
+- 本阶段只复用运维层 20 条；不把 FACET ontology 的 25 条旧 `tide.*`/`retro.*` 定义直接导入 bench_obs（与 Tide eval v2 冲突，待标 deprecated + alias）。
+- host/facet 源快照是日桶覆盖写、瞬时/近窗读数，payload 保留精确 `taken_at_ms`；后续训练需按瞬时特征/时间戳处理，不能当日均值。
+- 下一步（P1.2）：把 Tide eval v2 剩余 41 日字段 + 23 批字段迁入 catalog；之后再接 collab（先过滤 catalog v7 + 补调度）、solution-ops（先修 3155 挂载）和 pack/agent telemetry。
