@@ -218,15 +218,52 @@ def timeline(
     }
 
 
-def health(conn, *, tenant_id: Optional[str] = None) -> dict[str, Any]:
+def health(
+    conn,
+    *,
+    tenant_id: Optional[str] = None,
+    max_age_seconds: int = 7200,
+) -> dict[str, Any]:
+    if not isinstance(max_age_seconds, int) or isinstance(max_age_seconds, bool) or not (0 <= max_age_seconds <= 2_592_000):
+        raise ValueError("max_age_seconds must be an integer between 0 and 2592000")
     rows = store.latest_health(conn, tenant_id)
+    now = datetime.now(timezone.utc)
     collectors = []
+    stale_collectors: list[str] = []
+    freshness_alerts: list[dict[str, Any]] = []
     for row in rows:
+        finished_at = row["finished_at"]
+        age_seconds: Optional[float] = None
+        fresh: Optional[bool] = None
+        if finished_at:
+            try:
+                finished_dt = parse_ts(finished_at)
+                raw_age = max(0.0, (now - finished_dt).total_seconds())
+                age_seconds = round(raw_age, 3)
+                fresh = raw_age <= max_age_seconds
+            except (TypeError, ValueError):
+                fresh = False
+        else:
+            fresh = False
+        if fresh is False:
+            stale_collectors.append(row["collector_id"])
+            freshness_alerts.append(
+                {
+                    "code": "collector_stale",
+                    "collector_id": row["collector_id"],
+                    "severity": "warning",
+                    "finished_at": finished_at,
+                    "age_seconds": age_seconds,
+                    "max_age_seconds": max_age_seconds,
+                }
+            )
         collectors.append(
             {
                 "collector_id": row["collector_id"],
                 "tenant_id": row["tenant_id"],
                 "status": row["status"],
+                "fresh": fresh,
+                "age_seconds": age_seconds,
                 "facts_written": row["facts_written"],
                 "declared_dimensions": row["declared_dimensions"],
                 "produced_dimensions": row["produced_dimensions"],
@@ -242,6 +279,8 @@ def health(conn, *, tenant_id: Optional[str] = None) -> dict[str, Any]:
         )
     if not collectors:
         overall = "unavailable"
+    elif any(c["fresh"] is False for c in collectors):
+        overall = "degraded"
     elif all(c["status"] == "ok" for c in collectors):
         overall = "ok"
     else:
@@ -251,6 +290,10 @@ def health(conn, *, tenant_id: Optional[str] = None) -> dict[str, Any]:
         "schema": API_SCHEMA,
         "tenant_id": tenant_id or store.current_tenant(conn),
         "status": overall,
+        "checked_at": iso_utc(now),
+        "max_age_seconds": max_age_seconds,
+        "stale_collectors": stale_collectors,
+        "freshness_alerts": freshness_alerts,
         "collectors": collectors,
     }
 

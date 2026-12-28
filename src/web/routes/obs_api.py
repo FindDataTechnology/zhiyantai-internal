@@ -141,10 +141,14 @@ def get_compare(
 
 @router.get("/health")
 def get_health(
+    max_age_seconds: int = Query(7200, ge=0, le=2_592_000),
     tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
-    return obs_query.health(db, tenant_id=tenant)
+    try:
+        return obs_query.health(db, tenant_id=tenant, max_age_seconds=max_age_seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/coverage")

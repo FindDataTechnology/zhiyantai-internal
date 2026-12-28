@@ -208,8 +208,14 @@ def cmd_export_training(args) -> int:
 
 
 def cmd_health(args) -> int:
-    with store.connect(args.dsn or None) as conn:
-        result = obs_query.health(conn, tenant_id=args.tenant)
+    try:
+        with store.connect(args.dsn or None) as conn:
+            result = obs_query.health(
+                conn, tenant_id=args.tenant, max_age_seconds=args.max_age_seconds
+            )
+    except ValueError as exc:
+        print(f"health: {exc}", file=sys.stderr)
+        return 2
     _print(result)
     return 0
 
@@ -230,6 +236,16 @@ def cmd_coverage(args) -> int:
         print(f"coverage: {exc}", file=sys.stderr)
         return 2
     _print(result)
+    fail_on = getattr(args, "fail_on", "none")
+    rank = {"ok": 0, "warning": 1, "critical": 2}
+    threshold = {"none": 99, "warning": 1, "critical": 2}.get(fail_on, 99)
+    alert_status = result.get("alerts", {}).get("status", "ok")
+    if rank.get(alert_status, 0) >= threshold:
+        print(
+            f"coverage: alerts.status={alert_status} reached --fail-on {fail_on}",
+            file=sys.stderr,
+        )
+        return 3
     return 0
 
 
@@ -369,8 +385,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_definitions)
 
-    p = sub.add_parser("health", help="show latest collector health")
+    p = sub.add_parser("health", help="show latest collector health with freshness checks")
     p.add_argument("--tenant", default=None)
+    p.add_argument(
+        "--max-age-seconds",
+        type=int,
+        default=7200,
+        help="mark collector stale when its latest finished_at is older than this (default 7200)",
+    )
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_health)
 
@@ -384,6 +406,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--domain", action="append", default=None)
     p.add_argument("--min-ok-ratio", type=float, default=0.5, help="warn when ok/partial ratio is below this (0..1)")
     p.add_argument("--max-stale-days", type=int, default=2, help="warn when last ok/partial bucket is older than N days")
+    p.add_argument(
+        "--fail-on",
+        choices=("none", "warning", "critical"),
+        default="none",
+        help="exit 3 when alerts.status reaches this level (for patrol/cron use)",
+    )
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_coverage)
 

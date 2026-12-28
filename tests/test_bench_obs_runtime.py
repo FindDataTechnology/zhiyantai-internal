@@ -438,7 +438,26 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
 
         r = client.get("/api/v1/obs/health", headers=_HEADERS)
         assert r.status_code == 200, r.text
-        assert r.json()["status"] == "ok"
+        health_body = r.json()
+        assert health_body["status"] == "ok"
+        assert health_body["max_age_seconds"] == 7200
+        assert health_body["checked_at"]
+        assert health_body["stale_collectors"] == []
+        assert health_body["collectors"][0]["fresh"] is True
+        assert health_body["collectors"][0]["age_seconds"] is not None
+        r = client.get(
+            "/api/v1/obs/health", params={"max_age_seconds": 0}, headers=_HEADERS
+        )
+        assert r.status_code == 200, r.text
+        stale_health = r.json()
+        assert stale_health["status"] == "degraded"
+        assert stale_health["max_age_seconds"] == 0
+        assert "tide" in stale_health["stale_collectors"]
+        assert any(
+            alert["code"] == "collector_stale" and alert["collector_id"] == "tide"
+            for alert in stale_health["freshness_alerts"]
+        )
+        assert all(c["fresh"] is False for c in stale_health["collectors"])
 
         r = client.get(
             "/api/v1/obs/coverage",
