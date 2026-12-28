@@ -469,6 +469,7 @@ def _snapshot_signature(row: dict[str, Any]) -> str:
             "denominator": _num_for_signature(row.get("denominator")),
             "sample_count": int(row.get("sample_count") or 0),
             "quality": row.get("quality"),
+            "dimensions": row.get("dimensions"),
             "catalog_digest": row.get("catalog_digest"),
             "definition_version": int(row.get("definition_version") or 0),
         }
@@ -482,7 +483,7 @@ def insert_snapshot_if_changed(conn: psycopg.Connection, snapshot: dict[str, Any
         cur.execute(
             """
             SELECT revision, value, numerator, denominator, sample_count, quality,
-                   catalog_digest, definition_version
+                   dimensions, catalog_digest, definition_version
             FROM obs_metric_snapshots
             WHERE tenant_id = %s AND snapshot_id = %s
             ORDER BY revision DESC

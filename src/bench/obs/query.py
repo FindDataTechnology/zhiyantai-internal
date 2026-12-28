@@ -345,9 +345,16 @@ def _coverage_range(from_date: Optional[str], to_date: Optional[str]) -> tuple[d
     return start, end
 
 
-def _coverage_catalogs(conn) -> tuple[dict[str, str], dict[str, set[str]], list[dict[str, Any]], list[dict[str, Any]]]:
+def _coverage_catalogs(conn) -> tuple[
+    dict[str, str],
+    dict[str, set[str]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, list[str]],
+]:
     def_domains: dict[str, str] = {}
     domain_defs: dict[str, set[str]] = {}
+    declared_dimensions: dict[str, list[str]] = {}
     catalogs: list[dict[str, Any]] = []
     validation_errors: list[dict[str, Any]] = []
     for row in store.latest_catalogs(conn):
@@ -383,8 +390,11 @@ def _coverage_catalogs(conn) -> tuple[dict[str, str], dict[str, set[str]], list[
             )
             def_domains[definition_id] = domain
             domain_defs.setdefault(domain, set()).add(definition_id)
+            declared_dimensions[definition_id] = [
+                str(dim) for dim in (defn.get("dimensions") or []) if str(dim).strip()
+            ]
     catalogs.sort(key=lambda item: item["catalog_id"])
-    return def_domains, domain_defs, catalogs, validation_errors
+    return def_domains, domain_defs, catalogs, validation_errors, declared_dimensions
 
 
 def coverage(
@@ -411,7 +421,7 @@ def coverage(
     store.set_tenant(conn, tenant)
     start, end = _coverage_range(from_date, to_date)
     start_s, end_s = start.isoformat(), end.isoformat()
-    def_domains, domain_defs, catalogs, validation_errors = _coverage_catalogs(conn)
+    def_domains, domain_defs, catalogs, validation_errors, declared_dimensions = _coverage_catalogs(conn)
     all_domains = sorted(domain_defs)
     requested_domains = [str(d).strip() for d in (domains or []) if str(d).strip()]
     if requested_domains:
@@ -467,6 +477,16 @@ def coverage(
             (tenant,),
         )
         all_time_rows = cur.fetchall()
+        cur.execute(
+            """
+            SELECT definition_id, dimensions
+            FROM obs_metric_snapshots_latest
+            WHERE tenant_id = %s AND invalidated_at IS NULL
+              AND bucket >= %s AND bucket <= %s
+            """,
+            (tenant, start_s, end_s),
+        )
+        dimension_rows = cur.fetchall()
 
     domain_first_ever: dict[str, str] = {}
     domain_last_ever: dict[str, str] = {}
@@ -502,6 +522,10 @@ def coverage(
             "total": 0,
             "gap_codes": {},
             "max_computed_at": None,
+            "dimension_snapshots": 0,
+            "dimension_missing_snapshots": 0,
+            "dimension_missing_by_dim": {},
+            "dimension_missing_by_def": {},
         }
     for domain in unknown_domains:
         if domain in states:
@@ -516,6 +540,10 @@ def coverage(
             "total": 0,
             "gap_codes": {},
             "max_computed_at": None,
+            "dimension_snapshots": 0,
+            "dimension_missing_snapshots": 0,
+            "dimension_missing_by_dim": {},
+            "dimension_missing_by_def": {},
         }
         selected_domains.append(domain)
 
@@ -556,6 +584,27 @@ def coverage(
             continue
         code = str(row.get("code") or "unknown")
         state["gap_codes"][code] = state["gap_codes"].get(code, 0) + int(row.get("n") or 0)
+
+    for row in dimension_rows:
+        definition_id = row["definition_id"]
+        domain = def_domains.get(definition_id, "unknown")
+        state = states.get(domain)
+        if state is None:
+            continue
+        state["dimension_snapshots"] += 1
+        actual = row.get("dimensions") if isinstance(row.get("dimensions"), dict) else {}
+        missing = [dim for dim in declared_dimensions.get(definition_id, []) if dim not in actual]
+        if not missing:
+            continue
+        state["dimension_missing_snapshots"] += 1
+        for dim in missing:
+            state["dimension_missing_by_dim"][dim] = (
+                state["dimension_missing_by_dim"].get(dim, 0) + 1
+            )
+        entry = state["dimension_missing_by_def"].setdefault(
+            definition_id, {"missing": missing, "snapshots": 0}
+        )
+        entry["snapshots"] += 1
 
     all_days = [
         (start + timedelta(days=offset)).isoformat()
@@ -601,6 +650,28 @@ def coverage(
                     round(len(seen) / definitions_total, 4) if definitions_total else None
                 ),
                 "gap_codes": dict(sorted(state["gap_codes"].items())),
+            },
+            "dimensions": {
+                "snapshots_checked": state["dimension_snapshots"],
+                "snapshots_missing_declared_dimensions": state["dimension_missing_snapshots"],
+                "missing_dimension_ratio": (
+                    round(
+                        state["dimension_missing_snapshots"] / state["dimension_snapshots"], 4
+                    )
+                    if state["dimension_snapshots"]
+                    else None
+                ),
+                "missing_by_dimension": dict(sorted(state["dimension_missing_by_dim"].items())),
+                "missing_definitions": [
+                    {
+                        "definition_id": definition_id,
+                        "missing": sorted(entry["missing"]),
+                        "snapshots": entry["snapshots"],
+                    }
+                    for definition_id, entry in sorted(
+                        state["dimension_missing_by_def"].items()
+                    )
+                ],
             },
             "first_bucket": min(buckets) if buckets else None,
             "last_bucket": max(buckets) if buckets else None,
@@ -801,6 +872,25 @@ def build_coverage_alerts(
                         "ok_or_partial_ratio": ratio,
                         "threshold": min_ok_ratio,
                         "snapshots_total": total,
+                    },
+                }
+            )
+        dimensions = data.get("dimensions") or {}
+        missing_dimension_snapshots = int(
+            dimensions.get("snapshots_missing_declared_dimensions") or 0
+        )
+        if missing_dimension_snapshots > 0:
+            items.append(
+                {
+                    "code": "domain_dimension_missing",
+                    "severity": "warning",
+                    "domain": domain,
+                    "message": f"domain {domain} has {missing_dimension_snapshots} snapshots missing declared dimensions",
+                    "details": {
+                        "snapshots_checked": dimensions.get("snapshots_checked"),
+                        "snapshots_missing_declared_dimensions": missing_dimension_snapshots,
+                        "missing_dimension_ratio": dimensions.get("missing_dimension_ratio"),
+                        "missing_by_dimension": dimensions.get("missing_by_dimension", {}),
                     },
                 }
             )

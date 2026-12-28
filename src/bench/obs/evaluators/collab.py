@@ -171,6 +171,8 @@ def compute_collab_snapshots(
         if quality["status"] == "no_denominator":
             value = None
         dimensions = {
+            "bucket": bucket,
+            "tenant": tenant_id,
             "window_date": bucket,
             "timezone": "Asia/Shanghai",
             "window_size": payload.get("window_size"),

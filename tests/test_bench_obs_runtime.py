@@ -474,6 +474,10 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert tide_cov["last_bucket"] == "2026-12-20"
         assert tide_cov["missing_days"] == []
         assert tide_cov["snapshots"]["total"] == sum(tide_cov["snapshots"]["by_quality"].values())
+        assert tide_cov["dimensions"]["snapshots_checked"] == tide_cov["snapshots"]["total"]
+        assert tide_cov["dimensions"]["snapshots_missing_declared_dimensions"] == 0
+        assert tide_cov["dimensions"]["missing_dimension_ratio"] == 0.0
+        assert tide_cov["dimensions"]["missing_by_dimension"] == {}
         assert coverage["cross_domain"]["days_with_all_domains"] == 2
         assert coverage["cross_domain"]["effective_window"]["from"] == "2026-12-19"
         assert coverage["cross_domain"]["effective_window"]["to"] == "2026-12-20"
@@ -669,6 +673,12 @@ def test_coverage_alerts_unit():
                 "definitions_missing": ["partial.b"],
                 "last_ok_bucket": "2026-12-15",
                 "snapshots": {"total": 10, "ok_or_partial_ratio": 0.2},
+                "dimensions": {
+                    "snapshots_checked": 10,
+                    "snapshots_missing_declared_dimensions": 2,
+                    "missing_dimension_ratio": 0.2,
+                    "missing_by_dimension": {"bucket": 2},
+                },
             },
         },
         "cross_domain": {
@@ -688,6 +698,7 @@ def test_coverage_alerts_unit():
     assert ("domain_zero_data", "empty") in codes
     assert ("domain_missing_definitions", "partial") in codes
     assert ("domain_ok_ratio_low", "partial") in codes
+    assert ("domain_dimension_missing", "partial") in codes
     assert ("domain_no_recent_ok", "partial") in codes
     assert ("cross_domain_gap", None) in codes
 
@@ -1405,6 +1416,8 @@ def test_collect_collab_preserves_quality_and_supersedes_same_cell(temp_db):
     )[0]
     assert ok["value"] == pytest.approx(0.8)
     assert ok["quality"]["status"] == "ok"
+    assert ok["dimensions"]["bucket"] == "2026-12-28"
+    assert ok["dimensions"]["tenant"] == "finddata"
     nd = obs_query.list_snapshots(
         conn,
         definition_id="collab.change_verified_rate",
