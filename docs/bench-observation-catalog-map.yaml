@@ -197,14 +197,15 @@ catalogs:
       catalog_file: src/bench/obs/catalogs/pack-observation-v1.yaml
       tables: [obs_fact_events (schema pack.metric_snapshot), obs_metric_snapshots]
       source_tables: [facet.facet_monitoring.agent_events, facet.facet_monitoring.agent_alerts, facet.facet_monitoring.agent_snapshots, facet.main.pack_usage_events, facet.main.subagent_usage_events, facet.task_flows.task_costs, facet.packs.billing_snapshots]
-    current_state: 31 definitions（5 监控声明 + 9 使用/子 Agent + 3 成本/余额 + 14 Agent 指标/事件告警计数）；pack monitoring 声明按最新版本编译（12 个 Pack / 60 判据 / 0 无效 / 12 high）；ACP 回合真实写 pack_usage_events 与 agent_events
+    current_state: 35 definitions（5 监控声明基线 + 3 结构化规则执行 + 9 使用/子 Agent含2个token指标 + 4 成本/余额含 usage_cost_usd_total + 14 Agent 指标/事件告警计数）；pack monitoring 声明支持结构化 anomaly_criteria/rules 并执行写告警（当前本机 12 Pack / 60 自由文本 / 0 可执行 → blocked 显式暴露）；ACP 回合写 pack_usage_events（含 token/model/cost 列，本地 doubao usage=null 时保留 unavailable）；subagent_usage_events 支持 PG runtime + POST 写入
     target_status: migrate_existing
     domain_id: pack_agent
     bench_obs_catalog: pack-observation-v1
-    bench_obs_definition_count: 31
+    bench_obs_definition_count: 35
     gaps:
-      - anomaly_criteria 是自由文本判据，编译为 executable=false 的声明规则，不自动执行阈值
-      - task_costs 尚无行（unavailable/no_task_cost_rows）；subagent_usage_events、token 样本等缺失时保留 no_denominator
+      - 存量 12 个 Pack 的 60 条 anomaly_criteria 仍为自由文本（executable=0 / requires_operator_review），不自动转阈值；需 owner 迁移为结构化规则对象
+      - 当前 doubao 本地 ACP turn usage=null，本机 usage_tokens_total / usage_cost_usd_total 为 unavailable（no_usage_*_samples），不写假 0
+      - task_costs 尚无行（unavailable/no_task_cost_rows）；本地无真实子 Agent usage 事件时为 no_denominator
       - memoryUsageRatio / pendingDistillCount 需要显式 gauge 上报；未上报时 unavailable
 
 source_inventory:

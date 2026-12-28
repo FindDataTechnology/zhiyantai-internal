@@ -213,3 +213,48 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - `scripts/bench_obs_local_collect.sh` 已扩为五步：Tide → platform → Collab（snapshot 14d/24h + collect）→ solution-ops → Pack/Agent；单步失败记录日志并继续其余步骤，最后非零退出。
 - 测试：`pytest tests/test_bench_obs_contracts.py tests/test_bench_obs_runtime.py -q` → **13 passed**（新增 Collab、solution-ops、Pack/Agent 三组集成测试）；paas-tide `node --test facet/agent-monitoring.test.mjs facet/pack-monitoring.test.mjs test/domain-ops.test.mjs test/solution-ops.test.mjs` → 9 passed，`facet/acp-chat.test.mjs` → 13 passed，biome 通过。
+
+## 10. 增强项补齐（2026-12-28 晚：stale 缓存 / Token·成本·子 Agent / 规则执行 / 导出层）
+
+用户回复“做吧”后完成此前列出的 5 项剩余工作，全部本地跑通并推远端：
+
+### 10.1 solution-ops 远端域 stale 缓存与 as_of 降级
+
+- `contracts.py` 新增 `quality.status=stale`（与 `unavailable` 一样必须带 gaps）。
+- `collectors/solution_ops.py`：某域上游失败时查 `obs_fact_events` 同域最近一条 `payload.available=true` 的 report，生成 `stale=true / stale_of_generated_at_ms / stale_of_generated_at` 的缓存 fact；无缓存仍走 `available=false`；结果/health 新增 `stale_fallbacks`。
+- `evaluators/solution_ops.py`：识别 `payload.stale`，缓存值保留真实数值但 `quality.status=stale` + gaps（`stale_last_known_snapshot` + 原 `upstream_http_503` 等），`dimensions.stale=true`、`dimensions.as_of` 与 `source_reconciliation.stale=true`；不会把旧值伪装成实时 ok。
+- 测试：先成功（serious-social value=42 ok）→ 后 503 → 同域快照 value=42 + quality=stale + `as_of=2026-12-28T02:05:00Z`，其他无缓存域仍 unavailable；`pytest tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` 全绿（含导出用新用例，14 passed 验证）。
+
+### 10.2 Pack/Agent Token/成本/子 Agent 写入与读取（paas-tide gitee main `96e1bc16d5`，本机 3155 已激活）
+
+- FACET `facet/agent-monitoring.js` 启动幂等迁移 `main.pack_usage_events` 新增 8 列：`prompt_tokens/completion_tokens/total_tokens/cache_read_tokens/cache_write_tokens/model/cost_usd/cost_basis`（本机 PG 已实测存在）。
+- `facet/acp-chat.js` 的 `recordTurnMonitoring` 从 ACP `usage` 归一化 token（复用 `server/model-price-table.js` + `server/turn-pricing.js`）并写 `recordPackUsage`；缺 usage 时 token/cost 为 null（不写假 0），`cost_basis` 标 `price_table|partial|free`；`task.execution.completed` payload 同步 `tokensUsed/model`。
+- 读面：`usage` 新增 `tokens_total/token_samples/cost_usd_total/cost_samples`；报告新增 `usage_cost_usd_total` 并按样本缺失记 `no_usage_cost_samples`；`usage_tokens_total` gap 改为 `no_usage_token_samples`。
+- 子 Agent：runtime 新增 `recordSubagentUsage`（写 `main.subagent_usage_events`），新增 `POST /api/agent/monitoring/subagent-usage`（loopback 或 `x-agent-event-token`，单条/`events[]`）并接入 `subagent_turns_total/subagent_tokens_total` 读面。
+- 真 PG 集成探针（临时库 `facet_obs_p3_probe` 已 drop）：2 条 pack usage（1 条 165 tokens/$0.12/price_table + 1 条 error 无 usage）→ `usage_tokens_total=165`、`usage_cost_usd_total=0.12`、`subagent_tokens_total=50`；`pack_usage_events` 8 新列全部落库；空 usage 行 8 列全 null。
+- 本机 live 实测：`GET /api/solution/pack-monitoring/ops` 返回 `usage.tokens_total=null`、`usage.cost_usd_total=null`（当前真实 doubao turn usage=null，如实 unavailable），8 列已存在；`POST /api/agent/monitoring/subagent-usage` 缺 `child_session_id` 返回具名错误。
+
+### 10.3 Pack `anomaly_criteria` 结构化规则与执行
+
+- DSL：`monitoring.anomaly_criteria` 可混排自由文本与结构化对象 `{metric, op, threshold, severity?, description?, id?}`，新增 `monitoring.rules`（显式规则数组）；op 支持 `gt/gte/lt/lte/eq/neq` 与符号；`lib/monitoring-spec.js` 具名报错（metric/op/threshold/severity/description/id），限额 20 criteria / 40 rules。
+- 编译与引擎：`facet/pack-monitoring.js` 结构化条目编译为 `executable=true / requires_operator_review=false`，文本保留 `executable=false`；`evaluatePackMonitoringRules` 对报告自身 metrics 求值：缺失/null/不可用→`unavailable` + gap（`rule_metric_missing` / 原 gap_code），绝不伪造 ok/触发；命中 high→`anomaly_rules` check `fail`、整体 `evaluation.status=fail`，仅文本→check `blocked` + `no_executable_rules`（不静默绿）。
+- 报告/告警：`anomaly_rules`（executable/evaluated/triggered/unavailable/by_severity/results/alerts）写入 `/api/solution/pack-monitoring/ops` 与 `/api/agent/monitoring/usage`；`readyReport()` 将触发规则幂等写入 `facet_monitoring.agent_alerts`（id=`pack-rule:<pack>:<rule>:<UTC日>`，重复调用 `alerts_recorded=0`）。
+- 本机 live：当前 12 Pack / 60 条均为自由文本 → `anomaly_rules check=blocked`、`monitoring_executable_rules_total=0 + no_executable_rules`；存量自由文本不自动转阈值，需 owner 迁移（文档 `paas-tide/docs/pack-monitoring-rules-and-usage-2026-12-28.md`）。
+- 测试：paas-tide `node --test lib/monitoring-spec.test.js facet/pack-monitoring.test.mjs facet/agent-monitoring.test.mjs` 22 passed；`facet/acp-chat.test.mjs` 13 passed（route 用例断言 ACP usage 3+4→pack_usage_events 行 token/model/cost 字段与 `tokensUsed=7`）；biome 通过。
+
+### 10.4 FACET 默认 Tide 读面切 bench_obs + legacy 停写核对
+
+- 本机 3155 live：`GET /api/tide/eval?days=4` → `ok=true, backend=bench_obs, field_sources={canonical:bench_obs,other:legacy_snapshot}, switch.source=default_cutover_2026-12-28`；days 返回 `2026-12-25..28`（28 为进行中日，日字段 null 正常）。
+- legacy 停写实证：`node scripts/tide-eval-report.mjs --snapshot` 输出“已停写 legacy tide_eval_v2_snapshots（tide_eval_v2 读面已切 bench_obs）”；`tide.tide_eval_v2_snapshots` 保持 13 行、max(taken_at)=1798413917413（2026-12-28 07:25:17 +08），运行命令后不变；同时 bench_obs Tide collect 在 legacy 停写后仍成功（facts produced task_claim 1673/task_created 2330/batch_snapshot 23，source_rows_seen 含 tide_eval_v2_snapshots=1 既有快照，snapshots inserted=9），证明 Tide 采集不依赖 legacy 新写入。
+
+### 10.5 bench_obs 训练数据导出层
+
+- 新增 `src/bench/obs/export.py`：`build_training_dataset/write_training_dataset`，active 快照 → 带 `domain/ability/metric/time/label(value/quality/gaps)/features/provenance` 的确定性 JSONL + `manifest.json`（dataset_id、catalog digests、counts by domain/ability/quality/metric、quality_gaps 统计、watermark、JSONL sha256、limitations 明示无 decision/outcome 标签关联）；默认只导 `ok/partial`，可 `--include-stale` 或 `--quality` 显式纳入其他质量档；支持 `--since-computed-at` 增量、`--domain` 过滤、`--max-records`。
+- 入口：CLI `scripts/bench_obs.py export-training --from --to --out`；API `GET /api/v1/obs/export/training`（含参数校验 400）。
+- 本机真实导出：`--from 2026-12-21 --to 2026-12-28` → 648 records（`collab 153 / pack_agent 27 / platform 103 / solution_ops 66 / tide 299`；quality ok 582 / partial 66），digest 校验一致；输出 `/Users/chengsishi/finddata/obs-training-exports/2026-12-28/{records.jsonl,manifest.json}`（1.3MB）。API 实测 `from=2026-12-28&to=2026-12-28&domain=pack_agent` 返回 27 records，新指标 `pack.monitoring_executable_rules_total=0 (ok)`，`pack.usage_tokens_total/usage_cost_usd_total` 因 null 默认不入导出（显式 `quality=unavailable` 可取）。
+
+### 10.6 目录发布与本机部署状态
+
+- `pack-observation-v1` 新 release digest `cb788202477adcda472c893c907afa14150e4af07dd66ebd3c1b3bc098d5bacc`（35 定义，新增 `pack.usage_cost_usd_total`、`pack.monitoring_executable_rules_total`、`pack.monitoring_rules_triggered`、`pack.monitoring_rules_unavailable`）；最新目录合计 **228 定义**（tide 64 + collab 35 + solution_ops 74 + pack 35 + platform 20）。
+- bench_obs API 重启于重建的 `zhiyantai-internal-obs-p0-wt`（原路径工作树被移走，launchd plist 未改；已 `git worktree add --detach ... 4a55b3c` 恢复并 kickstart）；`collect-pack-agent` 实采 35 facts / 35 snapshots，`collect-solution-ops` 74 新快照、`stale_fallbacks=[]`（current 无缓存域仍 unavailable），`collect` Tide 正常。
+- 备注：历史文档第 9.4 节写的 31 定义是本轮前状态；现行定义数/行为以本节为准。

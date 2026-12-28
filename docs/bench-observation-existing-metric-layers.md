@@ -160,3 +160,13 @@
 - 既有台账复用（不另造）：`main.subagent_usage_events`（仍无行）、`task_flows.task_costs`（0 行 → 指标 `unavailable/no_task_cost_rows`，未写假 0）、`packs.billing_snapshots`（24 行、3 个用户，最新余额合计 `$101,039,995.66`，含 1 亿 trial 余额）。
 - 之前文档中“`packs.billing_snapshots=0` / `pack_usage_events=0` / `monitoring-adapter 未接线”的实查结论是 2026-12-27 状态；截至 2026-12-28：`pack_usage_events=1`（真实 ACP 回合写入）、`billing_snapshots=24`、`monitoring-adapter` 已接线并持续写入 `facet_monitoring.agent_events/agent_alerts/agent_snapshots`。
 - bench_obs 已发布 `pack-observation-v1`（31 定义）并实采 31 facts / 31 snapshots；缺失指标分别记为 `no_denominator`（无 token 样本）或 `unavailable`（无 task_costs 行），见 `docs/bench-observation-dogfood.md` 第 9.4 节。
+
+---
+
+## 9. Pack/Agent 增强接线（2026-12-28 晚）
+
+- `main.pack_usage_events` 已由 FACET `facet/agent-monitoring.js` 幂等加 8 列：`prompt_tokens/completion_tokens/total_tokens/cache_read_tokens/cache_write_tokens/model/cost_usd/cost_basis`；`facet/acp-chat.js` 的回合监控写真实 token/成本（缺 usage 或模型无价 → null + cost_basis null/partial，不写假 0）。
+- `POST /api/agent/monitoring/subagent-usage` 与 runtime `recordSubagentUsage` 已接通 `main.subagent_usage_events` 写入；读面 `subagent_turns_total/subagent_tokens_total` 复用既有口径。
+- `monitoring.anomaly_criteria` / `monitoring.rules` 支持结构化规则（metric/op/threshold/severity）；`evaluatePackMonitoringRules` 对 `/api/solution/pack-monitoring/ops` 报告自身指标求值，命中规则幂等写 `facet_monitoring.agent_alerts`，缺失指标/值记 `unavailable` + gap；存量 12 Pack 60 条自由文本保持 `executable=false`，以 `blocked` + `no_executable_rules` 明示待 owner 迁移。
+- 读面新增 `usage_cost_usd_total`、`monitoring_executable_rules_total`、`monitoring_rules_triggered`、`monitoring_rules_unavailable`（pack catalog 已由 31→35 定义并发布 digest `cb788202477a…`）；bench_obs 增补训练导出层（默认 ok/partial，显式排除 null/unavailable/stale 并写 manifest limitations）。
+- 详细验证见 `docs/bench-observation-dogfood.md` 第 10 节。
