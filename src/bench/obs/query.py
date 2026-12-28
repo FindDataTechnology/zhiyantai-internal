@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from . import store
 from .catalog import release_summary
-from .contracts import API_SCHEMA, iso_utc, parse_ts
+from .contracts import API_SCHEMA, ObsContractError, iso_utc, parse_ts, validate_catalog
+from .export import CATALOG_DOMAINS
+
+SH_TZ = ZoneInfo("Asia/Shanghai")
+COVERAGE_QUALITY_STATUSES = ("ok", "partial", "stale", "unavailable", "no_denominator")
 
 _SNAPSHOT_COLUMNS = (
     "snapshot_id, revision, definition_id, definition_version, catalog_digest, tenant_id, "
@@ -279,6 +285,304 @@ def compare(
     }
 
 
+def _coverage_range(from_date: Optional[str], to_date: Optional[str]) -> tuple[date, date]:
+    today_sh = datetime.now(timezone.utc).astimezone(SH_TZ).date()
+    try:
+        end = date.fromisoformat(to_date) if to_date else today_sh
+        start = date.fromisoformat(from_date) if from_date else end - timedelta(days=29)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("from/to must be YYYY-MM-DD dates") from exc
+    if start > end:
+        raise ValueError("from_date must be <= to_date")
+    if (end - start).days + 1 > 366:
+        raise ValueError("coverage range must be <= 366 days")
+    return start, end
+
+
+def _coverage_catalogs(conn) -> tuple[dict[str, str], dict[str, set[str]], list[dict[str, Any]], list[dict[str, Any]]]:
+    def_domains: dict[str, str] = {}
+    domain_defs: dict[str, set[str]] = {}
+    catalogs: list[dict[str, Any]] = []
+    validation_errors: list[dict[str, Any]] = []
+    for row in store.latest_catalogs(conn):
+        payload = row.get("payload") or {}
+        valid = True
+        try:
+            validate_catalog(payload)
+        except ObsContractError as exc:
+            valid = False
+            validation_errors.append(
+                {"catalog_id": row["catalog_id"], "errors": exc.errors or [str(exc)]}
+            )
+        catalog_summary = {
+            "catalog_id": row["catalog_id"],
+            "catalog_release_id": row["catalog_release_id"],
+            "version": row["version"],
+            "digest": row["digest"],
+            "published_at": row["published_at"],
+            "definition_count": len(payload.get("definitions", [])),
+            "valid": valid,
+        }
+        catalogs.append(catalog_summary)
+        domain_default = CATALOG_DOMAINS.get(row["catalog_id"])
+        for defn in payload.get("definitions", []):
+            owner = defn.get("owner") if isinstance(defn.get("owner"), dict) else {}
+            definition_id = str(defn.get("id", ""))
+            if not definition_id:
+                continue
+            domain = (
+                owner.get("domain_id")
+                or domain_default
+                or definition_id.split(".", 1)[0]
+            )
+            def_domains[definition_id] = domain
+            domain_defs.setdefault(domain, set()).add(definition_id)
+    catalogs.sort(key=lambda item: item["catalog_id"])
+    return def_domains, domain_defs, catalogs, validation_errors
+
+
+def coverage(
+    conn,
+    *,
+    tenant_id: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    domains: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Per-domain data coverage and cross-domain consistency for a tenant/date range.
+
+    Coverage describes what is actually present in active snapshots: quality
+    mix, gap codes, missing definitions/days and freshness. It never predicts
+    or fabricates missing values; null ratios mean "no observations".
+    """
+    tenant = tenant_id or store.current_tenant(conn)
+    store.set_tenant(conn, tenant)
+    start, end = _coverage_range(from_date, to_date)
+    start_s, end_s = start.isoformat(), end.isoformat()
+    def_domains, domain_defs, catalogs, validation_errors = _coverage_catalogs(conn)
+    all_domains = sorted(domain_defs)
+    requested_domains = [str(d).strip() for d in (domains or []) if str(d).strip()]
+    if requested_domains:
+        unknown = sorted(set(requested_domains) - set(all_domains))
+        if unknown:
+            raise ValueError(f"unknown domains: {unknown}; allowed={all_domains}")
+        selected_domains = sorted(set(requested_domains))
+    else:
+        selected_domains = list(all_domains)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT definition_id, bucket,
+                   COUNT(*)::int AS total,
+                   COUNT(*) FILTER (WHERE quality->>'status' = 'ok')::int AS ok,
+                   COUNT(*) FILTER (WHERE quality->>'status' = 'partial')::int AS partial,
+                   COUNT(*) FILTER (WHERE quality->>'status' = 'stale')::int AS stale,
+                   COUNT(*) FILTER (WHERE quality->>'status' = 'unavailable')::int AS unavailable,
+                   COUNT(*) FILTER (WHERE quality->>'status' = 'no_denominator')::int AS no_denominator,
+                   MAX(computed_at) AS max_computed_at
+            FROM obs_metric_snapshots_latest
+            WHERE tenant_id = %s AND invalidated_at IS NULL
+              AND bucket >= %s AND bucket <= %s
+            GROUP BY definition_id, bucket
+            """,
+            (tenant, start_s, end_s),
+        )
+        snapshot_rows = cur.fetchall()
+        cur.execute(
+            """
+            SELECT s.definition_id AS definition_id,
+                   gap->>'code' AS code,
+                   COUNT(*)::int AS n
+            FROM obs_metric_snapshots_latest s
+            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(s.quality->'gaps', '[]'::jsonb)) gap
+            WHERE s.tenant_id = %s AND s.invalidated_at IS NULL
+              AND s.bucket >= %s AND s.bucket <= %s
+            GROUP BY s.definition_id, gap->>'code'
+            """,
+            (tenant, start_s, end_s),
+        )
+        gap_rows = cur.fetchall()
+
+    unknown_domains = sorted(
+        {
+            def_domains.get(row["definition_id"], "unknown")
+            for row in snapshot_rows
+        }
+        - set(selected_domains)
+        - set(all_domains)
+    )
+    if not requested_domains:
+        selected_domains = sorted(set(selected_domains) | set(unknown_domains))
+
+    states: dict[str, dict[str, Any]] = {}
+    for domain in selected_domains:
+        states[domain] = {
+            "definitions_total": len(domain_defs.get(domain, set())),
+            "seen_definitions": set(),
+            "buckets": set(),
+            "ok_buckets": set(),
+            "by_quality": {status: 0 for status in COVERAGE_QUALITY_STATUSES},
+            "other_quality": 0,
+            "total": 0,
+            "gap_codes": {},
+            "max_computed_at": None,
+        }
+    for domain in unknown_domains:
+        if domain in states:
+            continue
+        states[domain] = {
+            "definitions_total": 0,
+            "seen_definitions": set(),
+            "buckets": set(),
+            "ok_buckets": set(),
+            "by_quality": {status: 0 for status in COVERAGE_QUALITY_STATUSES},
+            "other_quality": 0,
+            "total": 0,
+            "gap_codes": {},
+            "max_computed_at": None,
+        }
+        selected_domains.append(domain)
+
+    for row in snapshot_rows:
+        domain = def_domains.get(row["definition_id"], "unknown")
+        state = states.get(domain)
+        if state is None:
+            continue
+        state["seen_definitions"].add(row["definition_id"])
+        bucket = str(row["bucket"])
+        total = int(row["total"] or 0)
+        state["total"] += total
+        for status in COVERAGE_QUALITY_STATUSES:
+            state["by_quality"][status] += int(row.get(status) or 0)
+        counted = sum(int(row.get(status) or 0) for status in COVERAGE_QUALITY_STATUSES)
+        state["other_quality"] += max(0, total - counted)
+        if total > 0:
+            state["buckets"].add(bucket)
+        if int(row.get("ok") or 0) + int(row.get("partial") or 0) > 0:
+            state["ok_buckets"].add(bucket)
+        computed_at = row.get("max_computed_at")
+        if computed_at is not None:
+            current = state["max_computed_at"]
+            if current is None:
+                state["max_computed_at"] = computed_at
+            else:
+                if computed_at.tzinfo is None:
+                    computed_at = computed_at.replace(tzinfo=timezone.utc)
+                if current.tzinfo is None:
+                    current = current.replace(tzinfo=timezone.utc)
+                if computed_at > current:
+                    state["max_computed_at"] = computed_at
+
+    for row in gap_rows:
+        domain = def_domains.get(row["definition_id"], "unknown")
+        state = states.get(domain)
+        if state is None:
+            continue
+        code = str(row.get("code") or "unknown")
+        state["gap_codes"][code] = state["gap_codes"].get(code, 0) + int(row.get("n") or 0)
+
+    all_days = [
+        (start + timedelta(days=offset)).isoformat()
+        for offset in range((end - start).days + 1)
+    ]
+    out_domains: dict[str, Any] = {}
+    domain_buckets: dict[str, set[str]] = {}
+    for domain in selected_domains:
+        state = states[domain]
+        seen = state["seen_definitions"]
+        buckets = state["buckets"]
+        domain_buckets[domain] = buckets
+        definitions_total = state["definitions_total"]
+        total = state["total"]
+        by_quality = dict(state["by_quality"])
+        missing_definitions = (
+            sorted(domain_defs.get(domain, set()) - seen) if definitions_total > 0 else []
+        )
+        out_domains[domain] = {
+            "definitions_total": definitions_total,
+            "definitions_with_data": len(seen),
+            "definitions_missing_count": len(missing_definitions),
+            "definitions_missing": missing_definitions,
+            "days_requested": len(all_days),
+            "days_with_any_snapshot": len(buckets),
+            "days_with_ok_or_partial": len(state["ok_buckets"]),
+            "missing_days": [day for day in all_days if day not in buckets],
+            "snapshots": {
+                "total": total,
+                "by_quality": {**by_quality, "other": state["other_quality"]},
+                "ok_or_partial_ratio": (
+                    round((by_quality["ok"] + by_quality["partial"]) / total, 4)
+                    if total
+                    else None
+                ),
+                "definition_coverage_ratio": (
+                    round(len(seen) / definitions_total, 4) if definitions_total else None
+                ),
+                "gap_codes": dict(sorted(state["gap_codes"].items())),
+            },
+            "last_bucket": max(buckets) if buckets else None,
+            "last_ok_bucket": max(state["ok_buckets"]) if state["ok_buckets"] else None,
+            "last_computed_at": (
+                iso_utc(state["max_computed_at"]) if state["max_computed_at"] else None
+            ),
+        }
+
+    days_with_all = (
+        sorted(set.intersection(*(domain_buckets[d] for d in selected_domains)))
+        if selected_domains
+        else []
+    )
+    days_missing_any = [
+        day
+        for day in all_days
+        if any(day not in domain_buckets[domain] for domain in selected_domains)
+    ]
+    totals_by_quality = {status: 0 for status in COVERAGE_QUALITY_STATUSES}
+    totals_other = 0
+    totals_snapshots = 0
+    for domain in selected_domains:
+        snap = out_domains[domain]["snapshots"]
+        totals_snapshots += snap["total"]
+        for status in COVERAGE_QUALITY_STATUSES:
+            totals_by_quality[status] += snap["by_quality"][status]
+        totals_other += snap["by_quality"]["other"]
+
+    return {
+        "schema": API_SCHEMA,
+        "tenant_id": tenant,
+        "from_date": start_s,
+        "to_date": end_s,
+        "domains": out_domains,
+        "totals": {
+            "definition_count": len(def_domains),
+            "snapshots_total": totals_snapshots,
+            "by_quality": {**totals_by_quality, "other": totals_other},
+            "ok_or_partial_ratio": (
+                round(
+                    (totals_by_quality["ok"] + totals_by_quality["partial"]) / totals_snapshots,
+                    4,
+                )
+                if totals_snapshots
+                else None
+            ),
+        },
+        "cross_domain": {
+            "domains": selected_domains,
+            "days_requested": len(all_days),
+            "days_with_all_domains": len(days_with_all),
+            "days_with_all_domains_list": days_with_all,
+            "days_missing_any_domain": days_missing_any,
+            "domains_with_zero_data": [
+                domain for domain in selected_domains if not domain_buckets[domain]
+            ],
+        },
+        "catalogs": catalogs,
+        "catalog_validation_errors": validation_errors,
+        "contract_ok": not validation_errors,
+    }
+
+
 __all__ = [
     "list_definitions",
     "get_catalog_release",
@@ -286,4 +590,5 @@ __all__ = [
     "timeline",
     "health",
     "compare",
+    "coverage",
 ]

@@ -440,6 +440,43 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert r.status_code == 200, r.text
         assert r.json()["status"] == "ok"
 
+        r = client.get(
+            "/api/v1/obs/coverage",
+            params={"from": "2026-12-19", "to": "2026-12-20"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+        coverage = r.json()
+        assert coverage["tenant_id"] == "finddata"
+        assert set(coverage["domains"]) == {"tide"}
+        tide_cov = coverage["domains"]["tide"]
+        assert tide_cov["definitions_total"] == 64
+        assert tide_cov["days_with_any_snapshot"] == 2
+        assert tide_cov["last_bucket"] == "2026-12-20"
+        assert tide_cov["missing_days"] == []
+        assert tide_cov["snapshots"]["total"] == sum(tide_cov["snapshots"]["by_quality"].values())
+        assert coverage["cross_domain"]["days_with_all_domains"] == 2
+        assert coverage["contract_ok"] is True
+        r = client.get(
+            "/api/v1/obs/coverage",
+            params={"from": "2026-12-19", "to": "2026-12-20", "domain": "tide"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+        assert set(r.json()["domains"]) == {"tide"}
+        r = client.get(
+            "/api/v1/obs/coverage",
+            params={"from": "2026-12-19", "to": "2026-12-20", "domain": "nope"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 400, r.text
+        r = client.get(
+            "/api/v1/obs/coverage",
+            params={"from": "2026-12-21", "to": "2026-12-20"},
+            headers=_HEADERS,
+        )
+        assert r.status_code == 400, r.text
+
         r = client.get("/api/v1/obs/catalog-release?release_id=tide-observation-v2", headers=_HEADERS)
         assert r.status_code == 200, r.text
         assert r.json()["catalog_release_id"] == "tide-observation-v2"
@@ -520,6 +557,12 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert r.status_code == 403, r.text
         r = client.get(
             "/api/v1/obs/export/training",
+            params={"from": "2026-12-20", "to": "2026-12-20", "tenant": "acme"},
+            headers=reader_headers,
+        )
+        assert r.status_code == 403, r.text
+        r = client.get(
+            "/api/v1/obs/coverage",
             params={"from": "2026-12-20", "to": "2026-12-20", "tenant": "acme"},
             headers=reader_headers,
         )

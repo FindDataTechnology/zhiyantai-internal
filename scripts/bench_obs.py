@@ -214,6 +214,23 @@ def cmd_health(args) -> int:
     return 0
 
 
+def cmd_coverage(args) -> int:
+    try:
+        with store.connect(args.dsn or None) as conn:
+            result = obs_query.coverage(
+                conn,
+                tenant_id=args.tenant,
+                from_date=args.from_date,
+                to_date=args.to_date,
+                domains=args.domain or None,
+            )
+    except ValueError as exc:
+        print(f"coverage: {exc}", file=sys.stderr)
+        return 2
+    _print(result)
+    return 0
+
+
 def cmd_validate_catalog(args) -> int:
     payload = obs_catalog.load_seed_catalog(args.file)
     _print({"valid": True, "catalog_id": payload["catalog_id"], "definitions": len(payload["definitions"])})
@@ -354,6 +371,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tenant", default=None)
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_health)
+
+    p = sub.add_parser(
+        "coverage",
+        help="per-domain data coverage, quality mix, gaps and cross-domain consistency",
+    )
+    p.add_argument("--from", dest="from_date", default=None, help="inclusive YYYY-MM-DD (default: 29 days before --to)")
+    p.add_argument("--to", dest="to_date", default=None, help="inclusive YYYY-MM-DD (default: today Asia/Shanghai)")
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--domain", action="append", default=None)
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_coverage)
 
     p = sub.add_parser(
         "export-training",

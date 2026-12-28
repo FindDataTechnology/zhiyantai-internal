@@ -147,6 +147,26 @@ def get_health(
     return obs_query.health(db, tenant_id=tenant)
 
 
+@router.get("/coverage")
+def get_coverage(
+    from_date: Optional[str] = Query(None, alias="from"),
+    to_date: Optional[str] = Query(None, alias="to"),
+    domain: Optional[list[str]] = Query(None),
+    tenant: str = Depends(resolve_obs_tenant),
+    db=Depends(get_obs_db),
+) -> dict[str, Any]:
+    try:
+        return obs_query.coverage(
+            db,
+            tenant_id=tenant,
+            from_date=from_date,
+            to_date=to_date,
+            domains=domain or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/export/training")
 def get_export_training(
     from_date: str = Query(..., alias="from"),
