@@ -13,6 +13,9 @@ from .export import CATALOG_DOMAINS
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
 COVERAGE_QUALITY_STATUSES = ("ok", "partial", "stale", "unavailable", "no_denominator")
+COVERAGE_ALERTS_SCHEMA = "bench-observation-coverage-alerts/v1"
+DEFAULT_COVERAGE_MIN_OK_RATIO = 0.5
+DEFAULT_COVERAGE_MAX_STALE_DAYS = 2
 
 _SNAPSHOT_COLUMNS = (
     "snapshot_id, revision, definition_id, definition_version, catalog_digest, tenant_id, "
@@ -348,6 +351,8 @@ def coverage(
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
     domains: Optional[list[str]] = None,
+    min_ok_ratio: float = DEFAULT_COVERAGE_MIN_OK_RATIO,
+    max_stale_days: int = DEFAULT_COVERAGE_MAX_STALE_DAYS,
 ) -> dict[str, Any]:
     """Per-domain data coverage and cross-domain consistency for a tenant/date range.
 
@@ -355,6 +360,10 @@ def coverage(
     mix, gap codes, missing definitions/days and freshness. It never predicts
     or fabricates missing values; null ratios mean "no observations".
     """
+    if not isinstance(min_ok_ratio, (int, float)) or isinstance(min_ok_ratio, bool) or not (0 <= min_ok_ratio <= 1):
+        raise ValueError("min_ok_ratio must be between 0 and 1")
+    if not isinstance(max_stale_days, int) or isinstance(max_stale_days, bool) or not (0 <= max_stale_days <= 30):
+        raise ValueError("max_stale_days must be an integer between 0 and 30")
     tenant = tenant_id or store.current_tenant(conn)
     store.set_tenant(conn, tenant)
     start, end = _coverage_range(from_date, to_date)
@@ -403,6 +412,29 @@ def coverage(
             (tenant, start_s, end_s),
         )
         gap_rows = cur.fetchall()
+        cur.execute(
+            """
+            SELECT definition_id,
+                   MIN(bucket) AS first_bucket,
+                   MAX(bucket) AS last_bucket
+            FROM obs_metric_snapshots_latest
+            WHERE tenant_id = %s AND invalidated_at IS NULL
+            GROUP BY definition_id
+            """,
+            (tenant,),
+        )
+        all_time_rows = cur.fetchall()
+
+    domain_first_ever: dict[str, str] = {}
+    domain_last_ever: dict[str, str] = {}
+    for row in all_time_rows:
+        domain = def_domains.get(row["definition_id"], "unknown")
+        first_bucket = str(row["first_bucket"]) if row["first_bucket"] is not None else None
+        last_bucket = str(row["last_bucket"]) if row["last_bucket"] is not None else None
+        if first_bucket and (domain not in domain_first_ever or first_bucket < domain_first_ever[domain]):
+            domain_first_ever[domain] = first_bucket
+        if last_bucket and (domain not in domain_last_ever or last_bucket > domain_last_ever[domain]):
+            domain_last_ever[domain] = last_bucket
 
     unknown_domains = sorted(
         {
@@ -488,17 +520,21 @@ def coverage(
     ]
     out_domains: dict[str, Any] = {}
     domain_buckets: dict[str, set[str]] = {}
+    domain_ok_buckets: dict[str, set[str]] = {}
     for domain in selected_domains:
         state = states[domain]
         seen = state["seen_definitions"]
         buckets = state["buckets"]
+        ok_buckets = state["ok_buckets"]
         domain_buckets[domain] = buckets
+        domain_ok_buckets[domain] = ok_buckets
         definitions_total = state["definitions_total"]
         total = state["total"]
         by_quality = dict(state["by_quality"])
         missing_definitions = (
             sorted(domain_defs.get(domain, set()) - seen) if definitions_total > 0 else []
         )
+        days_without_ok = [day for day in all_days if day not in ok_buckets]
         out_domains[domain] = {
             "definitions_total": definitions_total,
             "definitions_with_data": len(seen),
@@ -506,8 +542,10 @@ def coverage(
             "definitions_missing": missing_definitions,
             "days_requested": len(all_days),
             "days_with_any_snapshot": len(buckets),
-            "days_with_ok_or_partial": len(state["ok_buckets"]),
+            "days_with_ok_or_partial": len(ok_buckets),
             "missing_days": [day for day in all_days if day not in buckets],
+            "days_without_ok_or_partial": days_without_ok,
+            "days_without_ok_or_partial_count": len(days_without_ok),
             "snapshots": {
                 "total": total,
                 "by_quality": {**by_quality, "other": state["other_quality"]},
@@ -521,23 +559,62 @@ def coverage(
                 ),
                 "gap_codes": dict(sorted(state["gap_codes"].items())),
             },
+            "first_bucket": min(buckets) if buckets else None,
             "last_bucket": max(buckets) if buckets else None,
-            "last_ok_bucket": max(state["ok_buckets"]) if state["ok_buckets"] else None,
+            "first_ok_bucket": min(ok_buckets) if ok_buckets else None,
+            "last_ok_bucket": max(ok_buckets) if ok_buckets else None,
+            "observed_since": domain_first_ever.get(domain),
+            "latest_observed_bucket": domain_last_ever.get(domain),
             "last_computed_at": (
                 iso_utc(state["max_computed_at"]) if state["max_computed_at"] else None
             ),
         }
 
-    days_with_all = (
-        sorted(set.intersection(*(domain_buckets[d] for d in selected_domains)))
+    intersection_buckets = (
+        set.intersection(*(domain_buckets[d] for d in selected_domains))
         if selected_domains
-        else []
+        else set()
     )
+    intersection_ok = (
+        set.intersection(*(domain_ok_buckets[d] for d in selected_domains))
+        if selected_domains
+        else set()
+    )
+    days_with_all = [day for day in all_days if day in intersection_buckets]
+    days_with_all_ok = [day for day in all_days if day in intersection_ok]
     days_missing_any = [
         day
         for day in all_days
         if any(day not in domain_buckets[domain] for domain in selected_domains)
     ]
+    days_missing_any_ok = [
+        day
+        for day in all_days
+        if any(day not in domain_ok_buckets[domain] for domain in selected_domains)
+    ]
+
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    effective_days: list[str] = []
+    if selected_domains:
+        firsts = [domain_first_ever.get(domain) for domain in selected_domains]
+        lasts = [domain_last_ever.get(domain) for domain in selected_domains]
+        if all(firsts) and all(lasts):
+            try:
+                eff_start = max(start, max(date.fromisoformat(value) for value in firsts if value))
+                eff_end = min(end, min(date.fromisoformat(value) for value in lasts if value))
+            except ValueError:
+                eff_start = eff_end = None
+            if eff_start is not None and eff_end is not None and eff_start <= eff_end:
+                effective_from = eff_start.isoformat()
+                effective_to = eff_end.isoformat()
+                effective_days = [
+                    (eff_start + timedelta(days=offset)).isoformat()
+                    for offset in range((eff_end - eff_start).days + 1)
+                ]
+    effective_all_days = [day for day in effective_days if day in intersection_buckets]
+    effective_ok_days = [day for day in effective_days if day in intersection_ok]
+
     totals_by_quality = {status: 0 for status in COVERAGE_QUALITY_STATUSES}
     totals_other = 0
     totals_snapshots = 0
@@ -548,7 +625,7 @@ def coverage(
             totals_by_quality[status] += snap["by_quality"][status]
         totals_other += snap["by_quality"]["other"]
 
-    return {
+    report: dict[str, Any] = {
         "schema": API_SCHEMA,
         "tenant_id": tenant,
         "from_date": start_s,
@@ -573,13 +650,179 @@ def coverage(
             "days_with_all_domains": len(days_with_all),
             "days_with_all_domains_list": days_with_all,
             "days_missing_any_domain": days_missing_any,
+            "days_with_all_domains_ok_or_partial": len(days_with_all_ok),
+            "days_with_all_domains_ok_or_partial_list": days_with_all_ok,
+            "days_missing_any_domain_ok_or_partial": days_missing_any_ok,
             "domains_with_zero_data": [
                 domain for domain in selected_domains if not domain_buckets[domain]
             ],
+            "domains_with_zero_ok_or_partial": [
+                domain for domain in selected_domains if not domain_ok_buckets[domain]
+            ],
+            "observed_since_by_domain": {
+                domain: domain_first_ever.get(domain) for domain in selected_domains
+            },
+            "latest_bucket_by_domain": {
+                domain: domain_last_ever.get(domain) for domain in selected_domains
+            },
+            "effective_window": {
+                "from": effective_from,
+                "to": effective_to,
+                "days": len(effective_days),
+                "days_with_all_domains": len(effective_all_days),
+                "days_with_all_domains_ok_or_partial": len(effective_ok_days),
+                "missing_any_domain": [
+                    day for day in effective_days if day not in intersection_buckets
+                ],
+                "missing_any_domain_ok_or_partial": [
+                    day for day in effective_days if day not in intersection_ok
+                ],
+            },
         },
         "catalogs": catalogs,
         "catalog_validation_errors": validation_errors,
         "contract_ok": not validation_errors,
+    }
+    report["alerts"] = build_coverage_alerts(
+        report, min_ok_ratio=min_ok_ratio, max_stale_days=max_stale_days
+    )
+    return report
+
+
+def build_coverage_alerts(
+    report: dict[str, Any],
+    *,
+    min_ok_ratio: float = DEFAULT_COVERAGE_MIN_OK_RATIO,
+    max_stale_days: int = DEFAULT_COVERAGE_MAX_STALE_DAYS,
+) -> dict[str, Any]:
+    """Deterministic, threshold-explicit alerts derived from a coverage report."""
+    items: list[dict[str, Any]] = []
+    if not report.get("contract_ok", True):
+        items.append(
+            {
+                "code": "catalog_contract_invalid",
+                "severity": "critical",
+                "message": "one or more latest catalog releases failed validation",
+                "details": {
+                    "catalog_validation_errors": report.get("catalog_validation_errors", []),
+                },
+            }
+        )
+    to_date_s = report.get("to_date")
+    try:
+        to_date = date.fromisoformat(str(to_date_s))
+    except (TypeError, ValueError):
+        to_date = None
+
+    for domain, data in sorted((report.get("domains") or {}).items()):
+        snapshots = data.get("snapshots") or {}
+        total = int(snapshots.get("total") or 0)
+        if total == 0:
+            items.append(
+                {
+                    "code": "domain_zero_data",
+                    "severity": "critical",
+                    "domain": domain,
+                    "message": f"domain {domain} has no active snapshots in the requested window",
+                    "details": {
+                        "from_date": report.get("from_date"),
+                        "to_date": to_date_s,
+                        "definitions_total": data.get("definitions_total"),
+                    },
+                }
+            )
+            continue
+        missing_defs = int(data.get("definitions_missing_count") or 0)
+        if missing_defs > 0:
+            items.append(
+                {
+                    "code": "domain_missing_definitions",
+                    "severity": "warning",
+                    "domain": domain,
+                    "message": f"domain {domain} has {missing_defs} declared definitions without data",
+                    "details": {
+                        "definitions_missing_count": missing_defs,
+                        "definitions_missing": data.get("definitions_missing", []),
+                    },
+                }
+            )
+        ratio = snapshots.get("ok_or_partial_ratio")
+        if ratio is not None and ratio < min_ok_ratio:
+            items.append(
+                {
+                    "code": "domain_ok_ratio_low",
+                    "severity": "warning",
+                    "domain": domain,
+                    "message": f"domain {domain} ok/partial ratio {ratio} is below {min_ok_ratio}",
+                    "details": {
+                        "ok_or_partial_ratio": ratio,
+                        "threshold": min_ok_ratio,
+                        "snapshots_total": total,
+                    },
+                }
+            )
+        last_ok = data.get("last_ok_bucket")
+        stale_reason = None
+        age_days = None
+        if last_ok is None:
+            stale_reason = "no_ok_or_partial_snapshot_in_window"
+        elif to_date is not None:
+            try:
+                age_days = (to_date - date.fromisoformat(str(last_ok))).days
+            except ValueError:
+                age_days = None
+            if age_days is not None and age_days > max_stale_days:
+                stale_reason = "last_ok_snapshot_too_old"
+        if stale_reason:
+            items.append(
+                {
+                    "code": "domain_no_recent_ok",
+                    "severity": "warning",
+                    "domain": domain,
+                    "message": f"domain {domain} has no recent ok/partial snapshot",
+                    "details": {
+                        "last_ok_bucket": last_ok,
+                        "as_of": to_date_s,
+                        "age_days": age_days,
+                        "max_stale_days": max_stale_days,
+                        "reason": stale_reason,
+                    },
+                }
+            )
+
+    effective = (report.get("cross_domain") or {}).get("effective_window") or {}
+    eff_days = int(effective.get("days") or 0)
+    eff_ok = int(effective.get("days_with_all_domains_ok_or_partial") or 0)
+    if eff_days > 0 and eff_ok < eff_days:
+        items.append(
+            {
+                "code": "cross_domain_gap",
+                "severity": "warning",
+                "message": "not all domains have ok/partial snapshots on every day of the effective window",
+                "details": {
+                    "effective_window": {"from": effective.get("from"), "to": effective.get("to")},
+                    "days": eff_days,
+                    "days_with_all_domains_ok_or_partial": eff_ok,
+                    "missing_any_domain_ok_or_partial": effective.get(
+                        "missing_any_domain_ok_or_partial", []
+                    ),
+                },
+            }
+        )
+    status = "ok"
+    if any(item["severity"] == "critical" for item in items):
+        status = "critical"
+    elif items:
+        status = "warning"
+    return {
+        "schema": COVERAGE_ALERTS_SCHEMA,
+        "status": status,
+        "as_of": to_date_s,
+        "policy": {
+            "min_ok_ratio_warn_below": min_ok_ratio,
+            "max_stale_days": max_stale_days,
+        },
+        "items": items,
     }
 
 
@@ -591,4 +834,5 @@ __all__ = [
     "health",
     "compare",
     "coverage",
+    "build_coverage_alerts",
 ]

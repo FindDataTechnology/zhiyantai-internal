@@ -152,6 +152,8 @@ def get_coverage(
     from_date: Optional[str] = Query(None, alias="from"),
     to_date: Optional[str] = Query(None, alias="to"),
     domain: Optional[list[str]] = Query(None),
+    min_ok_ratio: float = Query(0.5, ge=0.0, le=1.0),
+    max_stale_days: int = Query(2, ge=0, le=30),
     tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
@@ -162,6 +164,8 @@ def get_coverage(
             from_date=from_date,
             to_date=to_date,
             domains=domain or None,
+            min_ok_ratio=min_ok_ratio,
+            max_stale_days=max_stale_days,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -223,6 +223,8 @@ def cmd_coverage(args) -> int:
                 from_date=args.from_date,
                 to_date=args.to_date,
                 domains=args.domain or None,
+                min_ok_ratio=args.min_ok_ratio,
+                max_stale_days=args.max_stale_days,
             )
     except ValueError as exc:
         print(f"coverage: {exc}", file=sys.stderr)
@@ -374,12 +376,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "coverage",
-        help="per-domain data coverage, quality mix, gaps and cross-domain consistency",
+        help="per-domain data coverage, quality mix, gaps, baseline and cross-domain alerts",
     )
     p.add_argument("--from", dest="from_date", default=None, help="inclusive YYYY-MM-DD (default: 29 days before --to)")
     p.add_argument("--to", dest="to_date", default=None, help="inclusive YYYY-MM-DD (default: today Asia/Shanghai)")
     p.add_argument("--tenant", default="finddata")
     p.add_argument("--domain", action="append", default=None)
+    p.add_argument("--min-ok-ratio", type=float, default=0.5, help="warn when ok/partial ratio is below this (0..1)")
+    p.add_argument("--max-stale-days", type=int, default=2, help="warn when last ok/partial bucket is older than N days")
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_coverage)
 

@@ -456,7 +456,31 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
         assert tide_cov["missing_days"] == []
         assert tide_cov["snapshots"]["total"] == sum(tide_cov["snapshots"]["by_quality"].values())
         assert coverage["cross_domain"]["days_with_all_domains"] == 2
+        assert coverage["cross_domain"]["effective_window"]["from"] == "2026-12-19"
+        assert coverage["cross_domain"]["effective_window"]["to"] == "2026-12-20"
+        assert coverage["cross_domain"]["effective_window"]["days"] == 2
+        assert coverage["alerts"]["schema"] == "bench-observation-coverage-alerts/v1"
+        assert coverage["alerts"]["policy"] == {
+            "min_ok_ratio_warn_below": 0.5,
+            "max_stale_days": 2,
+        }
+        assert isinstance(coverage["alerts"]["items"], list)
         assert coverage["contract_ok"] is True
+        r = client.get(
+            "/api/v1/obs/coverage",
+            params={
+                "from": "2026-12-19",
+                "to": "2026-12-20",
+                "min_ok_ratio": 0.9,
+                "max_stale_days": 1,
+            },
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["alerts"]["policy"] == {
+            "min_ok_ratio_warn_below": 0.9,
+            "max_stale_days": 1,
+        }
         r = client.get(
             "/api/v1/obs/coverage",
             params={"from": "2026-12-19", "to": "2026-12-20", "domain": "tide"},
@@ -573,6 +597,80 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
             headers=_HEADERS,
         )
         assert r.status_code == 200, r.text
+
+
+def test_coverage_alerts_unit():
+    clean = {
+        "contract_ok": True,
+        "from_date": "2026-12-20",
+        "to_date": "2026-12-20",
+        "catalog_validation_errors": [],
+        "domains": {
+            "tide": {
+                "definitions_total": 1,
+                "definitions_with_data": 1,
+                "definitions_missing_count": 0,
+                "definitions_missing": [],
+                "last_ok_bucket": "2026-12-20",
+                "snapshots": {"total": 1, "ok_or_partial_ratio": 1.0},
+            }
+        },
+        "cross_domain": {
+            "effective_window": {
+                "from": "2026-12-20",
+                "to": "2026-12-20",
+                "days": 1,
+                "days_with_all_domains_ok_or_partial": 1,
+                "missing_any_domain_ok_or_partial": [],
+            }
+        },
+    }
+    result = obs_query.build_coverage_alerts(clean, min_ok_ratio=0.5, max_stale_days=2)
+    assert result["status"] == "ok"
+    assert result["items"] == []
+
+    broken = {
+        "contract_ok": False,
+        "from_date": "2026-12-18",
+        "to_date": "2026-12-20",
+        "catalog_validation_errors": [{"catalog_id": "bad", "errors": ["oops"]}],
+        "domains": {
+            "empty": {
+                "definitions_total": 2,
+                "definitions_with_data": 0,
+                "definitions_missing_count": 2,
+                "definitions_missing": ["empty.a", "empty.b"],
+                "last_ok_bucket": None,
+                "snapshots": {"total": 0, "ok_or_partial_ratio": None},
+            },
+            "partial": {
+                "definitions_total": 2,
+                "definitions_with_data": 1,
+                "definitions_missing_count": 1,
+                "definitions_missing": ["partial.b"],
+                "last_ok_bucket": "2026-12-15",
+                "snapshots": {"total": 10, "ok_or_partial_ratio": 0.2},
+            },
+        },
+        "cross_domain": {
+            "effective_window": {
+                "from": "2026-12-18",
+                "to": "2026-12-20",
+                "days": 3,
+                "days_with_all_domains_ok_or_partial": 1,
+                "missing_any_domain_ok_or_partial": ["2026-12-18", "2026-12-19"],
+            }
+        },
+    }
+    alerts = obs_query.build_coverage_alerts(broken, min_ok_ratio=0.5, max_stale_days=2)
+    assert alerts["status"] == "critical"
+    codes = {(item["code"], item.get("domain")) for item in alerts["items"]}
+    assert ("catalog_contract_invalid", None) in codes
+    assert ("domain_zero_data", "empty") in codes
+    assert ("domain_missing_definitions", "partial") in codes
+    assert ("domain_ok_ratio_low", "partial") in codes
+    assert ("domain_no_recent_ok", "partial") in codes
+    assert ("cross_domain_gap", None) in codes
 
 
 def test_obs_tenant_policy_unit(monkeypatch):
