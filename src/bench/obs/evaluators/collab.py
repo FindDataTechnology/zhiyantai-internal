@@ -14,6 +14,7 @@ import math
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
+from .. import store
 from ..contracts import SNAPSHOT_SCHEMA, canonical_json, iso_utc
 
 
@@ -109,6 +110,7 @@ def compute_collab_snapshots(
     metric_ids: Iterable[str] | None = None,
     now_ms: int | None = None,
 ) -> list[dict[str, Any]]:
+    store.set_tenant(conn, tenant_id)
     start = date.fromisoformat(start_date) if isinstance(start_date, str) else start_date
     end = date.fromisoformat(end_date) if isinstance(end_date, str) else end_date
     if end < start:

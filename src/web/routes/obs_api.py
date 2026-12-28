@@ -140,6 +140,8 @@ def get_export_training(
     domain: Optional[list[str]] = Query(None),
     quality: Optional[list[str]] = Query(None),
     include_stale: bool = False,
+    include_incomplete: bool = False,
+    generated_at: Optional[str] = None,
     since_computed_at: Optional[str] = None,
     max_records: Optional[int] = Query(None, ge=0),
     tenant: str = "finddata",
@@ -154,6 +156,8 @@ def get_export_training(
             domains=domain or None,
             include_quality_statuses=quality or obs_export.DEFAULT_QUALITY_STATUSES,
             include_stale=include_stale,
+            include_incomplete=include_incomplete,
+            generated_at=generated_at,
             since_computed_at=since_computed_at,
             max_records=max_records,
         )

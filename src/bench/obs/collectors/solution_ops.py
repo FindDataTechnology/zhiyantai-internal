@@ -134,6 +134,7 @@ def collect_solution_ops(
     metric_ids: list[str] | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
+    store.set_tenant(obs_conn, tenant_id)
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     now_dt = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
     now_sh = now_dt.astimezone(SH_TZ)

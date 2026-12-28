@@ -102,6 +102,7 @@ def collect_tide(
     ``end_date`` defaults to yesterday (Asia/Shanghai) so only complete natural
     days are evaluated. Facts are collected with ``occurred_at < end_of_end_date``.
     """
+    store.set_tenant(obs_conn, tenant_id)
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     now_dt = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc)
     started_at = iso_utc(now_dt)
@@ -606,6 +607,7 @@ def rebuild_snapshots(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Recompute snapshots from existing facts for a date range (no source access)."""
+    store.set_tenant(obs_conn, tenant_id)
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     catalog = store.latest_catalog(obs_conn, CATALOG_ID)
     if catalog is None:

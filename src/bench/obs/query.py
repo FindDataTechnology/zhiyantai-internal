@@ -132,6 +132,8 @@ def list_snapshots(
     tenant_id: Optional[str] = None,
     as_of: Optional[str] = None,
 ) -> list[dict[str, Any]]:
+    if tenant_id:
+        store.set_tenant(conn, tenant_id)
     conditions = ["invalidated_at IS NULL"]
     params: list[Any] = []
     if tenant_id:
@@ -199,7 +201,7 @@ def timeline(
     return {
         "schema": API_SCHEMA,
         "definition_id": definition_id,
-        "tenant_id": tenant_id,
+        "tenant_id": tenant_id or store.current_tenant(conn),
         "from_date": from_date,
         "to_date": to_date,
         "points": points,
@@ -238,7 +240,7 @@ def health(conn, *, tenant_id: Optional[str] = None) -> dict[str, Any]:
         overall = worst[0] if worst else "ok"
     return {
         "schema": API_SCHEMA,
-        "tenant_id": tenant_id,
+        "tenant_id": tenant_id or store.current_tenant(conn),
         "status": overall,
         "collectors": collectors,
     }
@@ -271,7 +273,7 @@ def compare(
     return {
         "schema": API_SCHEMA,
         "definition_id": definition_id,
-        "tenant_id": tenant_id,
+        "tenant_id": tenant_id or store.current_tenant(conn),
         "current": {"from_date": current_from, "to_date": current_to, "snapshots": current},
         "baseline": {"from_date": baseline_from, "to_date": baseline_to, "snapshots": baseline},
     }

@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "src/bench/obs/catalogs/pack-observation-v1.yaml"
+OUT = ROOT / "src/bench/obs/catalogs/pack-observation-v2.yaml"
 
 METRICS = [
     # (id, title, unit, description)
@@ -105,8 +105,8 @@ def main():
     payload = {
         "schema": "bench-observation-catalog/v1",
         "catalog_id": "pack-observation",
-        "catalog_release_id": "pack-observation-v1",
-        "version": "1",
+        "catalog_release_id": "pack-observation-v2",
+        "version": "2",
         "published_by": "zhiyantai-observation",
         "description": (
             "Pack/Agent observation catalog: reuses FACET pack monitoring declarations, "

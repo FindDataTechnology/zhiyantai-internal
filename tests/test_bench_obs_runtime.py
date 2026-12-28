@@ -11,7 +11,9 @@ from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
+import psycopg.errors
 import pytest
+from psycopg import sql
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -576,13 +578,362 @@ def test_export_training_dataset_filters_quality_and_writes_manifest(temp_db, tm
     assert on_disk_manifest["dataset_id"] == manifest["dataset_id"]
     assert on_disk_manifest["counts"]["records"] == len(records)
 
+    # Complete-day semantics: an in-progress bucket is excluded by default and
+    # counted; explicit include_incomplete includes it with bucket_complete=false.
+    partial_day = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        generated_at="2026-12-20T10:00:00Z",
+    )
+    assert partial_day["records"]
+    assert {r["time"]["bucket"] for r in partial_day["records"]} == {"2026-12-19"}
+    assert all(r["time"]["bucket_complete"] is True for r in partial_day["records"])
+    assert partial_day["manifest"]["counts"]["skipped_incomplete"] > 0
+    assert partial_day["manifest"]["counts"]["incomplete_records"] == 0
+    assert partial_day["manifest"]["filters"]["include_incomplete"] is False
+
+    with_incomplete = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-19",
+        to_date="2026-12-20",
+        generated_at="2026-12-20T10:00:00Z",
+        include_incomplete=True,
+    )
+    buckets = {r["time"]["bucket"] for r in with_incomplete["records"]}
+    assert buckets == {"2026-12-19", "2026-12-20"}
+    day20 = [r for r in with_incomplete["records"] if r["time"]["bucket"] == "2026-12-20"]
+    assert day20 and all(r["time"]["bucket_complete"] is False for r in day20)
+    assert with_incomplete["manifest"]["counts"]["incomplete_records"] == len(day20)
+    assert with_incomplete["manifest"]["counts"]["skipped_incomplete"] == 0
+    assert with_incomplete["manifest"]["filters"]["include_incomplete"] is True
+    assert with_incomplete["manifest"]["dataset_id"] != partial_day["manifest"]["dataset_id"]
+
+
+def test_catalog_release_immutability_and_pack_v2_publish(temp_db):
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        first = obs_catalog.publish_seed_catalog(conn)
+        # Re-publishing identical payload is idempotent.
+        repeat = obs_catalog.publish_seed_catalog(conn)
+        assert repeat["digest"] == first["digest"]
+        payload = obs_catalog.load_seed_catalog()
+        mutated = dict(payload)
+        mutated["definitions"] = [dict(d) for d in payload["definitions"]]
+        mutated["definitions"][0]["title"] = mutated["definitions"][0]["title"] + " (mutated)"
+        with pytest.raises(store.ObsContractError) as excinfo:
+            store.publish_catalog_release(conn, mutated, source="test")
+        assert "immutable_conflict" in str(excinfo.value)
+        # Original release/version/digest remains the latest readable one.
+        latest = store.latest_catalog(conn, payload["catalog_id"])
+        assert latest["digest"] == first["digest"]
+        assert latest["version"] == payload["version"]
+
+        pack_v1 = (
+            Path(__file__).resolve().parents[1]
+            / "src/bench/obs/catalogs/pack-observation-v1.yaml"
+        )
+        pack_v2 = (
+            Path(__file__).resolve().parents[1]
+            / "src/bench/obs/catalogs/pack-observation-v2.yaml"
+        )
+        pub_v1 = obs_catalog.publish_seed_catalog(conn, path=pack_v1)
+        assert pub_v1["catalog_release_id"] == "pack-observation-v1"
+        pub = obs_catalog.publish_seed_catalog(conn, path=pack_v2)
+        assert pub["catalog_release_id"] == "pack-observation-v2"
+        assert pub["version"] == "2"
+        latest_pack = store.latest_catalog(conn, "pack-observation")
+        assert latest_pack["catalog_release_id"] == "pack-observation-v2"
+        assert latest_pack["digest"] == pub["digest"]
+        # Historical v1 rows are untouched.
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(DISTINCT catalog_release_id) AS n FROM obs_catalog_releases WHERE catalog_id = 'pack-observation'"
+            )
+            assert cur.fetchone()["n"] == 2
+
+
+def _bench_obs_role_dsn() -> str:
+    parsed = urlparse(_base_dsn())
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 5432
+    auth = f"bench_obs:{parsed.password}" if parsed.password else "bench_obs"
+    return f"postgresql://{auth}@{host}:{port}"
+
+
+def _rls_fact(tenant: str, event_id: str, occurred_at: str) -> dict:
+    return {
+        "event_id": event_id,
+        "schema_name": "tide.task_event",
+        "schema_version": 1,
+        "occurred_at": occurred_at,
+        "recorded_at": occurred_at,
+        "owner": {"domain_id": "tide", "workspace_id": "ws", "owner": "tester"},
+        "source": {"system": "test", "table_or_endpoint": "task_events", "collector_id": "tide"},
+        "subject": {"kind": "task", "key": f"task-{event_id}"},
+        "dimensions": {},
+        "payload": {"event_type": "task.done", "task_id": "task-rls", "at_ms": 1},
+        "evidence_refs": [],
+        "tenant_id": tenant,
+    }
+
+
+def _rls_health(tenant: str, finished_at: str, run: str) -> dict:
+    return {
+        "run_id": run,
+        "collector_id": "tide",
+        "tenant_id": tenant,
+        "started_at": finished_at,
+        "finished_at": finished_at,
+        "status": "ok",
+        "facts_written": 1,
+        "declared_dimensions": [],
+        "produced_dimensions": [],
+        "gaps": [],
+        "source_reconciliation": {},
+    }
+
+
+def _rls_snapshot(tenant: str, snapshot_id: str, computed_at: str) -> dict:
+    return {
+        "snapshot_id": snapshot_id,
+        "revision": 1,
+        "definition_id": "tide.done_cards",
+        "definition_version": 1,
+        "catalog_digest": "d" * 64,
+        "tenant_id": tenant,
+        "window_start": "2026-12-28T00:00:00Z",
+        "window_end": "2026-12-28T16:00:00Z",
+        "bucket": "2026-12-28",
+        "cohort_key": "all",
+        "value": 1.0,
+        "numerator": 1.0,
+        "denominator": 1.0,
+        "sample_count": 1,
+        "quality": {"status": "ok", "gaps": []},
+        "source_reconciliation": {},
+        "dimensions": {},
+        "computed_at": computed_at,
+        "payload": {},
+    }
+
+
+def test_bench_obs_rls_retention_and_deletion_audit():
+    name = f"bench_obs_rls_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+    admin_dsn = _with_db(_base_dsn(), "postgres")
+    parsed_base = urlparse(_base_dsn())
+    admin = psycopg.connect(admin_dsn, autocommit=True)
+    try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'bench_obs'")
+            if cur.fetchone() is None:
+                if parsed_base.password:
+                    cur.execute(
+                        sql.SQL("CREATE ROLE bench_obs LOGIN PASSWORD {}").format(
+                            sql.Literal(parsed_base.password)
+                        )
+                    )
+                else:
+                    cur.execute("CREATE ROLE bench_obs LOGIN")
+            else:
+                cur.execute("ALTER ROLE bench_obs LOGIN")
+                if parsed_base.password:
+                    cur.execute(
+                        sql.SQL("ALTER ROLE bench_obs PASSWORD {}").format(
+                            sql.Literal(parsed_base.password)
+                        )
+                    )
+            cur.execute(f'CREATE DATABASE "{name}" OWNER bench_obs')
+    finally:
+        admin.close()
+    rls_dsn = f"{_bench_obs_role_dsn()}/{name}"
+    try:
+        bootstrap = psycopg.connect(rls_dsn, row_factory=dict_row)
+        try:
+            store.ensure_schema(bootstrap)
+            bootstrap.commit()
+        finally:
+            bootstrap.close()
+
+        old = "2026-01-01T00:00:00Z"
+        new = "2026-12-28T12:00:00Z"
+        conn = psycopg.connect(rls_dsn, row_factory=dict_row)
+        try:
+            # Insert tenant_a (old + new) and tenant_b (old) data as bench_obs.
+            store.insert_facts(conn, [_rls_fact("tenant_a", "a-old", old), _rls_fact("tenant_a", "a-new", new)])
+            store.insert_facts(conn, [_rls_fact("tenant_b", "b-old", old)])
+            store.insert_snapshot_if_changed(conn, _rls_snapshot("tenant_a", "snap-a", old))
+            store.insert_snapshot_if_changed(conn, _rls_snapshot("tenant_b", "snap-b", old))
+            store.write_health(conn, _rls_health("tenant_a", old, "run-a"))
+            store.write_health(conn, _rls_health("tenant_b", old, "run-b"))
+            store.set_checkpoint(conn, "tenant_a", "tide", "src", checkpoint_value={"k": "a"})
+            store.set_checkpoint(conn, "tenant_b", "tide", "src", checkpoint_value={"k": "b"})
+            store.set_tenant(conn, "tenant_a")
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE obs_ingest_checkpoints SET updated_at = %s WHERE tenant_id = 'tenant_a'",
+                    (datetime(2026, 1, 1, tzinfo=timezone.utc),),
+                )
+            store.set_tenant(conn, "tenant_b")
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE obs_ingest_checkpoints SET updated_at = %s WHERE tenant_id = 'tenant_b'",
+                    (datetime(2026, 1, 1, tzinfo=timezone.utc),),
+                )
+            store.set_retention_policy(
+                conn, "tenant_a", facts_days=30, snapshots_days=30, health_days=30, checkpoints_days=30
+            )
+            store.set_retention_policy(conn, "tenant_b", facts_days=30)
+            conn.commit()
+
+            # A fresh connection with no tenant context sees zero rows on all
+            # tenant-scoped tables/views (fail closed).
+            anon = psycopg.connect(rls_dsn, row_factory=dict_row)
+            try:
+                assert store.current_tenant(anon) is None
+                with anon.cursor() as cur:
+                    for table in (
+                        "obs_fact_events",
+                        "obs_metric_snapshots",
+                        "obs_metric_snapshots_latest",
+                        "obs_ingest_checkpoints",
+                        "obs_collector_health",
+                        "obs_retention_policies",
+                        "obs_deletion_audit",
+                    ):
+                        cur.execute(f"SELECT count(*) AS n FROM {table}")
+                        assert cur.fetchone()["n"] == 0, table
+            finally:
+                anon.close()
+
+            # Tenant context changes see exactly one tenant's rows; security_invoker view follows RLS.
+            store.set_tenant(conn, "tenant_a")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 2
+                cur.execute("SELECT count(*) AS n FROM obs_metric_snapshots_latest")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_collector_health")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_ingest_checkpoints")
+                assert cur.fetchone()["n"] == 1
+                # Cross-tenant delete is invisible under RLS.
+                cur.execute("DELETE FROM obs_fact_events WHERE tenant_id = 'tenant_b' RETURNING 1")
+                assert cur.fetchall() == []
+            store.set_tenant(conn, "tenant_b")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_metric_snapshots_latest")
+                assert cur.fetchone()["n"] == 1
+            assert store.get_retention_policy(conn, "tenant_a")["facts_days"] == 30
+            assert store.get_retention_policy(conn, "tenant_b")["facts_days"] == 30
+            conn.commit()
+
+            # WITH CHECK rejects writing another tenant's row while bound to tenant_b.
+            probe = psycopg.connect(rls_dsn, row_factory=dict_row)
+            try:
+                store.set_tenant(probe, "tenant_b")
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with probe.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO obs_retention_policies (tenant_id, facts_days) VALUES ('tenant_a', 1)"
+                        )
+                probe.rollback()
+            finally:
+                probe.close()
+
+            now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+            dry = store.prune_retention(conn, "tenant_a", now=now, dry_run=True)
+            assert dry["counts"] == {"facts": 1, "snapshots": 1, "health": 1, "checkpoints": 1}
+            assert dry["total"] == 4
+            assert dry["audit"]["action"] == "prune_retention_dry_run"
+            assert dry["audit"]["deleted_count"] == 0
+            assert dry["audit"]["metadata"]["total"] == 4
+            assert dry["audit"]["counts"] == {"facts": 1, "snapshots": 1, "health": 1, "checkpoints": 1}
+            # Dry-run did not delete.
+            store.set_tenant(conn, "tenant_a")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 2
+
+            applied = store.prune_retention(conn, "tenant_a", now=now, dry_run=False)
+            assert applied["counts"] == {"facts": 1, "snapshots": 1, "health": 1, "checkpoints": 1}
+            assert applied["audit"]["action"] == "prune_retention"
+            store.set_tenant(conn, "tenant_a")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_metric_snapshots")
+                assert cur.fetchone()["n"] == 0
+                cur.execute("SELECT count(*) AS n FROM obs_collector_health")
+                assert cur.fetchone()["n"] == 0
+                cur.execute("SELECT count(*) AS n FROM obs_ingest_checkpoints")
+                assert cur.fetchone()["n"] == 0
+            # tenant_b untouched by tenant_a's prune.
+            store.set_tenant(conn, "tenant_b")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_metric_snapshots")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_collector_health")
+                assert cur.fetchone()["n"] == 1
+            conn.commit()
+
+            with pytest.raises(store.ObsContractError):
+                store.delete_tenant(conn, "tenant_a", confirm="wrong")
+            deleted = store.delete_tenant(conn, "tenant_a", confirm="tenant_a")
+            assert deleted["counts"] == {
+                "facts": 1,
+                "snapshots": 0,
+                "checkpoints": 0,
+                "health": 0,
+                "retention_policies": 1,
+            }
+            assert deleted["audit"]["action"] == "delete_tenant"
+            store.set_tenant(conn, "tenant_a")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 0
+                cur.execute("SELECT count(*) AS n FROM obs_retention_policies")
+                assert cur.fetchone()["n"] == 0
+            assert store.get_retention_policy(conn, "tenant_a") is None
+            audit_a = store.list_deletion_audit(conn, "tenant_a")
+            assert [row["action"] for row in audit_a] == [
+                "delete_tenant",
+                "prune_retention",
+                "prune_retention_dry_run",
+            ]
+            # Audit rows are tenant-scoped too and contain counts/digests only.
+            assert all("digest" in row and row["digest"] for row in audit_a)
+            assert all(set(row["counts"]) for row in audit_a)
+            assert store.list_deletion_audit(conn, "tenant_b") == []
+            # tenant_b remains intact after tenant_a deletion.
+            store.set_tenant(conn, "tenant_b")
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS n FROM obs_fact_events")
+                assert cur.fetchone()["n"] == 1
+                cur.execute("SELECT count(*) AS n FROM obs_metric_snapshots")
+                assert cur.fetchone()["n"] == 1
+            conn.commit()
+        finally:
+            conn.close()
+    finally:
+        admin = psycopg.connect(admin_dsn, autocommit=True)
+        try:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        finally:
+            admin.close()
+
 
 def test_collect_pack_agent_reuses_report_and_marks_null_unavailable(temp_db, monkeypatch):
     from src.bench.obs.collectors import pack_agent as pack_agent_collector
 
     pack_catalog = (
         Path(__file__).resolve().parents[1]
-        / "src/bench/obs/catalogs/pack-observation-v1.yaml"
+        / "src/bench/obs/catalogs/pack-observation-v2.yaml"
     )
     with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
         obs_catalog.publish_seed_catalog(conn, path=pack_catalog)

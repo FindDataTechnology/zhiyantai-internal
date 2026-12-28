@@ -185,6 +185,8 @@ def cmd_export_training(args) -> int:
             domains=args.domain or None,
             include_quality_statuses=args.quality or obs_export.DEFAULT_QUALITY_STATUSES,
             include_stale=args.include_stale,
+            include_incomplete=args.include_incomplete,
+            generated_at=args.generated_at,
             since_computed_at=args.since_computed_at,
             max_records=args.max_records,
         )
@@ -215,6 +217,48 @@ def cmd_health(args) -> int:
 def cmd_validate_catalog(args) -> int:
     payload = obs_catalog.load_seed_catalog(args.file)
     _print({"valid": True, "catalog_id": payload["catalog_id"], "definitions": len(payload["definitions"])})
+    return 0
+
+
+def cmd_set_retention(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        result = store.set_retention_policy(
+            conn,
+            args.tenant,
+            facts_days=args.facts_days,
+            snapshots_days=args.snapshots_days,
+            health_days=args.health_days,
+            checkpoints_days=args.checkpoints_days,
+        )
+    _print(result)
+    return 0
+
+
+def cmd_get_retention(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        policy = store.get_retention_policy(conn, args.tenant)
+    _print({"tenant_id": args.tenant, "policy": policy})
+    return 0
+
+
+def cmd_prune_retention(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        result = store.prune_retention(conn, args.tenant, dry_run=not args.apply)
+    _print(result)
+    return 0
+
+
+def cmd_delete_tenant(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        result = store.delete_tenant(conn, args.tenant, confirm=args.confirm)
+    _print(result)
+    return 0
+
+
+def cmd_deletion_audit(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        result = store.list_deletion_audit(conn, args.tenant, limit=args.limit)
+    _print({"tenant_id": args.tenant, "audit": result})
     return 0
 
 
@@ -323,6 +367,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--quality", action="append", default=None, help="quality status to include (repeatable)")
     p.add_argument("--include-stale", action="store_true", help="also include quality.status=stale")
     p.add_argument(
+        "--include-incomplete",
+        action="store_true",
+        help="also include in-progress (not yet closed) daily buckets; records carry time.bucket_complete=false",
+    )
+    p.add_argument("--generated-at", default=None, help="override generated_at ISO timestamp for deterministic exports")
+    p.add_argument(
         "--since-computed-at",
         default=None,
         help="incremental export: only snapshots with computed_at >= this ISO timestamp",
@@ -334,6 +384,38 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)
     p.set_defaults(func=cmd_validate_catalog)
+
+    p = sub.add_parser("set-retention", help="configure per-table TTL days for a tenant (null = keep forever)")
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--facts-days", type=int, default=None)
+    p.add_argument("--snapshots-days", type=int, default=None)
+    p.add_argument("--health-days", type=int, default=None)
+    p.add_argument("--checkpoints-days", type=int, default=None)
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_set_retention)
+
+    p = sub.add_parser("get-retention", help="show a tenant's retention policy")
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_get_retention)
+
+    p = sub.add_parser("prune-retention", help="dry-run or apply TTL pruning with audited counts")
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--apply", action="store_true", help="actually delete matching rows (default is dry-run)")
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_prune_retention)
+
+    p = sub.add_parser("delete-tenant", help="delete all tenant-scoped obs rows after explicit confirmation")
+    p.add_argument("--tenant", required=True)
+    p.add_argument("--confirm", required=True, help="must exactly equal --tenant")
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_delete_tenant)
+
+    p = sub.add_parser("deletion-audit", help="show deletion/prune audit rows for a tenant")
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_deletion_audit)
 
     return parser
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 import psycopg
@@ -31,6 +32,16 @@ OBS_ROLE = "bench_obs"
 OBS_DATABASE = "bench_obs"
 DEFAULT_OBS_DSN = "postgresql://bench_obs@127.0.0.1:5432/bench_obs"
 DEFAULT_ADMIN_DSN = "postgresql://chengsishi@127.0.0.1:5432/postgres"
+DEFAULT_TENANT = "finddata"
+TENANT_SETTING = "bench_obs.tenant_id"
+RLS_TENANT_TABLES = (
+    "obs_fact_events",
+    "obs_metric_snapshots",
+    "obs_ingest_checkpoints",
+    "obs_collector_health",
+    "obs_retention_policies",
+    "obs_deletion_audit",
+)
 
 DDL = [
     """
@@ -132,6 +143,30 @@ DDL = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_obs_health_collector_time ON obs_collector_health (tenant_id, collector_id, finished_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS obs_retention_policies (
+        tenant_id TEXT PRIMARY KEY,
+        facts_days INTEGER CHECK (facts_days IS NULL OR facts_days >= 0),
+        snapshots_days INTEGER CHECK (snapshots_days IS NULL OR snapshots_days >= 0),
+        health_days INTEGER CHECK (health_days IS NULL OR health_days >= 0),
+        checkpoints_days INTEGER CHECK (checkpoints_days IS NULL OR checkpoints_days >= 0),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS obs_deletion_audit (
+        audit_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        cutoff TIMESTAMPTZ,
+        deleted_count BIGINT NOT NULL DEFAULT 0,
+        counts JSONB NOT NULL DEFAULT '{}'::jsonb,
+        digest TEXT NOT NULL,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_obs_deletion_audit_tenant_time ON obs_deletion_audit (tenant_id, created_at DESC)",
 ]
 
 
@@ -151,14 +186,67 @@ def admin_dsn() -> str:
     )
 
 
-def connect(dsn: Optional[str] = None) -> psycopg.Connection:
-    return psycopg.connect(dsn or obs_dsn(), row_factory=dict_row)
+def set_tenant(conn: psycopg.Connection, tenant_id: str) -> str:
+    """Bind the connection's RLS tenant context for subsequent statements.
+
+    RLS policies on all tenant-scoped tables read ``bench_obs.tenant_id``.
+    Setting it session-level (not transaction-local) makes the binding stable
+    across implicit transactions on one connection; callers that reuse a
+    connection for another tenant must call this again (the query helpers do).
+    """
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ValueError("tenant_id must be a non-empty string")
+    tenant = tenant_id.strip()
+    with conn.cursor() as cur:
+        cur.execute("SELECT set_config(%s, %s, false)", (TENANT_SETTING, tenant))
+    return tenant
+
+
+def current_tenant(conn: psycopg.Connection) -> Optional[str]:
+    """Return the connection's current RLS tenant context, if set."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT current_setting(%s, true) AS tenant", (TENANT_SETTING,))
+        row = cur.fetchone()
+    value = row.get("tenant") if isinstance(row, dict) else (row[0] if row else None)
+    return value or None
+
+
+def connect(dsn: Optional[str] = None, tenant_id: Optional[str] = None) -> psycopg.Connection:
+    conn = psycopg.connect(dsn or obs_dsn(), row_factory=dict_row)
+    set_tenant(conn, tenant_id or os.environ.get("BENCH_OBS_TENANT") or DEFAULT_TENANT)
+    return conn
 
 
 def ensure_schema(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         for statement in DDL:
             cur.execute(statement)
+        # Tenant isolation is enforced by PostgreSQL itself (defense in depth
+        # on top of the explicit tenant_id predicates in every query). FORCE
+        # makes it apply to the table owner too; the bench_obs role is not a
+        # superuser and has no BYPASSRLS, so a missing tenant setting fails
+        # closed (current_setting(..., true) -> NULL -> zero rows).
+        for table in RLS_TENANT_TABLES:
+            cur.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+            cur.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+            cur.execute(
+                f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_policies
+                        WHERE schemaname = 'public'
+                          AND tablename = '{table}'
+                          AND policyname = 'obs_tenant_isolation'
+                    ) THEN
+                        CREATE POLICY obs_tenant_isolation ON {table}
+                            USING (tenant_id = current_setting('{TENANT_SETTING}', true))
+                            WITH CHECK (tenant_id = current_setting('{TENANT_SETTING}', true));
+                    END IF;
+                END $$
+                """
+            )
+        cur.execute("ALTER VIEW obs_metric_snapshots_latest SET (security_invoker = true)")
 
 
 def bootstrap_role_and_database(*, admin_url: Optional[str] = None, obs_url: Optional[str] = None) -> dict[str, Any]:
@@ -191,10 +279,36 @@ def publish_catalog_release(
     validate_catalog(payload)
     digest = digest_of(payload)
     with conn.cursor() as cur:
+        # Catalog releases are immutable: the same catalog release/version
+        # must never silently change meaning under an existing digest/id.
+        # (Legacy duplicate rows created before this guard remain readable;
+        # new conflicts are rejected and require a new version/release id.)
         cur.execute(
             """
-            INSERT INTO obs_catalog_releases (catalog_release_id, catalog_id, version, digest, payload, source)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            SELECT catalog_release_id, catalog_id, version, digest
+            FROM obs_catalog_releases
+            WHERE catalog_release_id = %s
+               OR (catalog_id = %s AND version = %s)
+            """,
+            (
+                payload["catalog_release_id"],
+                payload["catalog_id"],
+                payload["version"],
+            ),
+        )
+        existing = cur.fetchall()
+        conflicts = [row["digest"] for row in existing if row["digest"] != digest]
+        if conflicts:
+            raise ObsContractError(
+                "catalog_release_immutable_conflict: "
+                f"{payload['catalog_id']} version={payload['version']} "
+                f"release_id={payload['catalog_release_id']} already published with "
+                f"different digest(s) {conflicts}; bump version and catalog_release_id instead"
+            )
+        cur.execute(
+            """
+            INSERT INTO obs_catalog_releases (catalog_release_id, catalog_id, version, digest, payload, source, published_at)
+            VALUES (%s, %s, %s, %s, %s, %s, clock_timestamp())
             ON CONFLICT (catalog_release_id, digest) DO NOTHING
             RETURNING catalog_release_id, digest, published_at
             """,
@@ -311,6 +425,7 @@ ON CONFLICT (tenant_id, fact_id) DO NOTHING
 
 def insert_facts(conn: psycopg.Connection, facts: Iterable[dict[str, Any]], *, validate: bool = True) -> int:
     rows = []
+    tenants: set[str] = set()
     for fact in facts:
         if validate:
             validate_fact(fact)
@@ -319,15 +434,22 @@ def insert_facts(conn: psycopg.Connection, facts: Iterable[dict[str, Any]], *, v
             fact["fact_id"] = f"{fact['schema_name']}:{fact['event_id']}"
         fact.setdefault("recorded_at", fact["occurred_at"])
         fact.setdefault("tenant_id", "finddata")
+        tenants.add(str(fact["tenant_id"]))
         rows.append(_fact_row(fact))
     if not rows:
         return 0
+    if len(tenants) != 1:
+        raise ObsContractError(
+            f"insert_facts requires a single tenant per batch for RLS safety; got {sorted(tenants)}"
+        )
+    set_tenant(conn, next(iter(tenants)))
     with conn.cursor() as cur:
         cur.executemany(_FACT_SQL, rows)
     return len(rows)
 
 
 def count_facts(conn: psycopg.Connection, tenant_id: str) -> int:
+    set_tenant(conn, tenant_id)
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) AS n FROM obs_fact_events WHERE tenant_id = %s", (tenant_id,))
         return int(cur.fetchone()["n"])
@@ -355,6 +477,7 @@ def _snapshot_signature(row: dict[str, Any]) -> str:
 
 def insert_snapshot_if_changed(conn: psycopg.Connection, snapshot: dict[str, Any]) -> dict[str, Any]:
     validate_snapshot(snapshot)
+    set_tenant(conn, snapshot["tenant_id"])
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -447,6 +570,7 @@ def insert_snapshot_if_changed(conn: psycopg.Connection, snapshot: dict[str, Any
 def get_checkpoint(
     conn: psycopg.Connection, tenant_id: str, collector_id: str, source_key: str
 ) -> Optional[dict[str, Any]]:
+    set_tenant(conn, tenant_id)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -476,6 +600,7 @@ def set_checkpoint(
     watermark_at: Any = None,
     high_watermark: Optional[str] = None,
 ) -> None:
+    set_tenant(conn, tenant_id)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -500,6 +625,7 @@ def set_checkpoint(
 
 
 def write_health(conn: psycopg.Connection, health: dict[str, Any]) -> None:
+    set_tenant(conn, health["tenant_id"])
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -529,6 +655,8 @@ def write_health(conn: psycopg.Connection, health: dict[str, Any]) -> None:
 
 
 def latest_health(conn: psycopg.Connection, tenant_id: Optional[str] = None) -> list[dict[str, Any]]:
+    if tenant_id:
+        set_tenant(conn, tenant_id)
     with conn.cursor() as cur:
         if tenant_id:
             cur.execute(
@@ -557,10 +685,300 @@ def latest_health(conn: psycopg.Connection, tenant_id: Optional[str] = None) -> 
     return result
 
 
+def _parse_retention_days(value: Any, name: str) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ObsContractError(f"{name} must be a non-negative integer or null")
+    if value < 0:
+        raise ObsContractError(f"{name} must be a non-negative integer or null")
+    return value
+
+
+def set_retention_policy(
+    conn: psycopg.Connection,
+    tenant_id: str,
+    *,
+    facts_days: Optional[int] = None,
+    snapshots_days: Optional[int] = None,
+    health_days: Optional[int] = None,
+    checkpoints_days: Optional[int] = None,
+) -> dict[str, Any]:
+    """Create or replace a tenant's retention TTLs (``None`` = keep forever)."""
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ObsContractError("tenant_id must be a non-empty string")
+    tenant = tenant_id.strip()
+    policy = {
+        "tenant_id": tenant,
+        "facts_days": _parse_retention_days(facts_days, "facts_days"),
+        "snapshots_days": _parse_retention_days(snapshots_days, "snapshots_days"),
+        "health_days": _parse_retention_days(health_days, "health_days"),
+        "checkpoints_days": _parse_retention_days(checkpoints_days, "checkpoints_days"),
+    }
+    set_tenant(conn, tenant)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO obs_retention_policies (
+                tenant_id, facts_days, snapshots_days, health_days, checkpoints_days, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, now())
+            ON CONFLICT (tenant_id) DO UPDATE SET
+                facts_days = EXCLUDED.facts_days,
+                snapshots_days = EXCLUDED.snapshots_days,
+                health_days = EXCLUDED.health_days,
+                checkpoints_days = EXCLUDED.checkpoints_days,
+                updated_at = now()
+            RETURNING tenant_id, facts_days, snapshots_days, health_days, checkpoints_days, updated_at
+            """,
+            (
+                tenant,
+                policy["facts_days"],
+                policy["snapshots_days"],
+                policy["health_days"],
+                policy["checkpoints_days"],
+            ),
+        )
+        row = cur.fetchone()
+    row["updated_at"] = iso_utc(row["updated_at"])
+    return row
+
+
+def get_retention_policy(conn: psycopg.Connection, tenant_id: str) -> Optional[dict[str, Any]]:
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ObsContractError("tenant_id must be a non-empty string")
+    tenant = tenant_id.strip()
+    set_tenant(conn, tenant)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT tenant_id, facts_days, snapshots_days, health_days, checkpoints_days, updated_at
+            FROM obs_retention_policies
+            WHERE tenant_id = %s
+            """,
+            (tenant,),
+        )
+        row = cur.fetchone()
+    if row:
+        row["updated_at"] = iso_utc(row["updated_at"])
+    return row
+
+
+def _record_deletion_audit(
+    conn: psycopg.Connection,
+    *,
+    tenant_id: str,
+    action: str,
+    cutoff: Optional[datetime],
+    counts: dict[str, int],
+    metadata: dict[str, Any],
+    deleted_count: Optional[int] = None,
+) -> dict[str, Any]:
+    total = int(sum(int(v) for v in counts.values())) if deleted_count is None else int(deleted_count)
+    digest = digest_of(
+        {
+            "tenant_id": tenant_id,
+            "action": action,
+            "cutoff": iso_utc(cutoff) if cutoff else None,
+            "counts": counts,
+            "metadata": metadata,
+        }
+    )
+    set_tenant(conn, tenant_id)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO obs_deletion_audit (
+                tenant_id, action, cutoff, deleted_count, counts, digest, metadata
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING audit_id, tenant_id, action, cutoff, deleted_count, counts, digest, metadata, created_at
+            """,
+            (
+                tenant_id,
+                action,
+                cutoff,
+                total,
+                Jsonb(counts),
+                digest,
+                Jsonb(metadata),
+            ),
+        )
+        row = cur.fetchone()
+    row["cutoff"] = iso_utc(row["cutoff"]) if row["cutoff"] else None
+    row["created_at"] = iso_utc(row["created_at"])
+    return row
+
+
+def prune_retention(
+    conn: psycopg.Connection,
+    tenant_id: str,
+    *,
+    now: Optional[datetime] = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Delete rows older than the tenant's retention TTLs and audited.
+
+    ``dry_run=True`` only counts matching rows. Audit rows never store row
+    contents, only per-table counts / cutoffs / policy digest inputs.
+    """
+    tenant = tenant_id.strip()
+    policy = get_retention_policy(conn, tenant)
+    if policy is None:
+        raise ObsContractError(
+            f"no retention policy configured for tenant {tenant}; set one before pruning"
+        )
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    table_specs = [
+        ("facts", "obs_fact_events", "occurred_at", policy["facts_days"], "facts_days"),
+        ("snapshots", "obs_metric_snapshots", "computed_at", policy["snapshots_days"], "snapshots_days"),
+        ("health", "obs_collector_health", "finished_at", policy["health_days"], "health_days"),
+        ("checkpoints", "obs_ingest_checkpoints", "updated_at", policy["checkpoints_days"], "checkpoints_days"),
+    ]
+    cutoffs: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    set_tenant(conn, tenant)
+    for name, table, time_col, days, policy_key in table_specs:
+        if days is None:
+            counts[name] = 0
+            continue
+        cutoff = now_dt - timedelta(days=int(days))
+        cutoffs[name] = iso_utc(cutoff)
+        with conn.cursor() as cur:
+            if dry_run:
+                cur.execute(
+                    f"SELECT count(*) AS n FROM {table} WHERE tenant_id = %s AND {time_col} < %s",
+                    (tenant, cutoff),
+                )
+                counts[name] = int(cur.fetchone()["n"])
+            else:
+                cur.execute(
+                    f"DELETE FROM {table} WHERE tenant_id = %s AND {time_col} < %s RETURNING 1",
+                    (tenant, cutoff),
+                )
+                counts[name] = len(cur.fetchall())
+    cutoff_values = [datetime.fromisoformat(v.replace("Z", "+00:00")) for v in cutoffs.values()]
+    audit_cutoff = max(cutoff_values) if cutoff_values else None
+    metadata = {
+        "dry_run": bool(dry_run),
+        "policy": {
+            "facts_days": policy["facts_days"],
+            "snapshots_days": policy["snapshots_days"],
+            "health_days": policy["health_days"],
+            "checkpoints_days": policy["checkpoints_days"],
+        },
+        "cutoffs": cutoffs,
+        "total": int(sum(counts.values())),
+    }
+    action = "prune_retention_dry_run" if dry_run else "prune_retention"
+    audit = _record_deletion_audit(
+        conn,
+        tenant_id=tenant,
+        action=action,
+        cutoff=audit_cutoff,
+        counts=counts,
+        metadata=metadata,
+        deleted_count=0 if dry_run else None,
+    )
+    return {
+        "tenant_id": tenant,
+        "action": action,
+        "dry_run": bool(dry_run),
+        "counts": counts,
+        "total": metadata["total"],
+        "cutoffs": cutoffs,
+        "policy": metadata["policy"],
+        "audit": audit,
+    }
+
+
+def delete_tenant(
+    conn: psycopg.Connection,
+    tenant_id: str,
+    *,
+    confirm: str,
+    audit_metadata: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Delete all tenant-scoped obs rows after explicit ``confirm == tenant_id``.
+
+    Deletion is audited with counts only (``obs_deletion_audit``); audit rows
+    remain as the deletion record and are not removed by this operation.
+    """
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ObsContractError("tenant_id must be a non-empty string")
+    tenant = tenant_id.strip()
+    if confirm != tenant:
+        raise ObsContractError(
+            f"delete_tenant requires confirm to exactly equal tenant_id ({tenant!r}); got {confirm!r}"
+        )
+    set_tenant(conn, tenant)
+    counts: dict[str, int] = {}
+    tables = [
+        ("facts", "obs_fact_events"),
+        ("snapshots", "obs_metric_snapshots"),
+        ("checkpoints", "obs_ingest_checkpoints"),
+        ("health", "obs_collector_health"),
+        ("retention_policies", "obs_retention_policies"),
+    ]
+    with conn.cursor() as cur:
+        for name, table in tables:
+            cur.execute(f"DELETE FROM {table} WHERE tenant_id = %s RETURNING 1", (tenant,))
+            counts[name] = len(cur.fetchall())
+    metadata = {"confirm_matched": True}
+    if audit_metadata:
+        metadata["details"] = audit_metadata
+    audit = _record_deletion_audit(
+        conn,
+        tenant_id=tenant,
+        action="delete_tenant",
+        cutoff=datetime.now(timezone.utc),
+        counts=counts,
+        metadata=metadata,
+    )
+    return {
+        "tenant_id": tenant,
+        "action": "delete_tenant",
+        "counts": counts,
+        "total": int(sum(counts.values())),
+        "audit": audit,
+    }
+
+
+def list_deletion_audit(
+    conn: psycopg.Connection, tenant_id: str, *, limit: int = 20
+) -> list[dict[str, Any]]:
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ObsContractError("tenant_id must be a non-empty string")
+    tenant = tenant_id.strip()
+    set_tenant(conn, tenant)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT audit_id, tenant_id, action, cutoff, deleted_count, counts, digest, metadata, created_at
+            FROM obs_deletion_audit
+            WHERE tenant_id = %s
+            ORDER BY audit_id DESC
+            LIMIT %s
+            """,
+            (tenant, max(1, min(200, int(limit)))),
+        )
+        rows = cur.fetchall()
+    for row in rows:
+        row["cutoff"] = iso_utc(row["cutoff"]) if row["cutoff"] else None
+        row["created_at"] = iso_utc(row["created_at"])
+    return rows
+
+
 __all__ = [
     "OBS_ROLE",
     "OBS_DATABASE",
+    "DEFAULT_TENANT",
+    "TENANT_SETTING",
     "connect",
+    "set_tenant",
+    "current_tenant",
     "ensure_schema",
     "bootstrap_role_and_database",
     "publish_catalog_release",
@@ -574,4 +992,9 @@ __all__ = [
     "set_checkpoint",
     "write_health",
     "latest_health",
+    "set_retention_policy",
+    "get_retention_policy",
+    "prune_retention",
+    "delete_tenant",
+    "list_deletion_audit",
 ]

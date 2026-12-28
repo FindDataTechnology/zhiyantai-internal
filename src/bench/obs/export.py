@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
+from zoneinfo import ZoneInfo
 
 from psycopg.rows import dict_row
 
@@ -44,8 +45,11 @@ DOMAIN_ABILITIES = {
 EXPORT_LIMITATIONS = [
     "无 decision/outcome 标签关联：当前记录是观测样例（label.value 是观测值/代理标签），决策结果表尚未建立。",
     "数据集按当前 active 快照导出，不含历史 revision 或已失效快照。",
+    "默认仅导出已收口完整日（Asia/Shanghai 桶结束时间 <= generated_at）；当日进行中桶需显式 include_incomplete 才会纳入，且记录 time.bucket_complete=false。",
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
 ]
+
+SH_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def _parse_iso(value: str) -> datetime:
@@ -54,6 +58,25 @@ def _parse_iso(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def bucket_end_utc(bucket: str) -> Optional[datetime]:
+    """Exclusive UTC end of a YYYY-MM-DD Asia/Shanghai bucket (None if unparsable)."""
+    try:
+        day = date.fromisoformat(str(bucket))
+    except (TypeError, ValueError):
+        return None
+    end_sh = datetime.combine(day + timedelta(days=1), time.min, tzinfo=SH_TZ)
+    return end_sh.astimezone(timezone.utc)
+
+
+def bucket_is_complete(bucket: str, generated_at: datetime) -> bool:
+    end = bucket_end_utc(bucket)
+    if end is None:
+        return False
+    if generated_at.tzinfo is None:
+        generated_at = generated_at.replace(tzinfo=timezone.utc)
+    return end <= generated_at.astimezone(timezone.utc)
 
 
 def _definition_index(conn) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
@@ -100,6 +123,7 @@ def _snapshot_rows(
     to_date: str,
     since_computed_at: Optional[str],
 ) -> list[dict[str, Any]]:
+    store.set_tenant(conn, tenant_id)
     where = ["tenant_id = %s", "bucket >= %s", "bucket <= %s"]
     params: list[Any] = [tenant_id, from_date, to_date]
     if since_computed_at:
@@ -132,15 +156,22 @@ def build_training_dataset(
     since_computed_at: Optional[str] = None,
     max_records: Optional[int] = None,
     generated_at: Optional[str] = None,
+    include_incomplete: bool = False,
 ) -> dict[str, Any]:
     """Build a deterministic training export from active bench_obs snapshots.
 
     Returns ``{"manifest": {...}, "records": [...]}`` without writing files.
     Empty datasets are valid (manifest counts.records == 0, digest of empty
-    payload) and never padded with synthetic rows.
+    payload) and never padded with synthetic rows.  By default only complete
+    natural-day buckets are exported; incomplete (in-progress) buckets are
+    skipped and counted unless ``include_incomplete=True``.
     """
+    store.set_tenant(conn, tenant_id)
     if not from_date or not to_date or from_date > to_date:
         raise ValueError("from_date and to_date are required and from_date <= to_date")
+    generated_dt = _parse_iso(generated_at) if generated_at else datetime.now(timezone.utc)
+    if generated_dt.tzinfo is None:
+        generated_dt = generated_dt.replace(tzinfo=timezone.utc)
     statuses = set(include_quality_statuses)
     if include_stale:
         statuses.add("stale")
@@ -162,7 +193,12 @@ def build_training_dataset(
     records: list[dict[str, Any]] = []
     skipped_quality = 0
     skipped_domain = 0
+    skipped_incomplete = 0
     for row in rows:
+        bucket_complete = bucket_is_complete(row["bucket"], generated_dt)
+        if not bucket_complete and not include_incomplete:
+            skipped_incomplete += 1
+            continue
         meta = definitions.get(row["definition_id"], {})
         domain = meta.get("domain") or "unknown"
         if domain_filter and domain not in domain_filter:
@@ -202,6 +238,7 @@ def build_training_dataset(
                 "window_end": row["window_end"],
                 "computed_at": row["computed_at"],
                 "cohort_key": row["cohort_key"],
+                "bucket_complete": bucket_complete,
             },
             "label": {
                 "value": row["value"],
@@ -241,7 +278,13 @@ def build_training_dataset(
     by_quality: dict[str, int] = {}
     by_metric: dict[str, int] = {}
     gap_counts: dict[str, int] = {}
+    complete_records = 0
+    incomplete_records = 0
     for rec in records:
+        if rec["time"]["bucket_complete"]:
+            complete_records += 1
+        else:
+            incomplete_records += 1
         by_domain[rec["domain"]] = by_domain.get(rec["domain"], 0) + 1
         by_ability[rec["ability"]] = by_ability.get(rec["ability"], 0) + 1
         qs = rec["label"]["quality_status"]
@@ -262,6 +305,7 @@ def build_training_dataset(
             "domains": sorted(domain_filter) if domain_filter else None,
             "include_quality_statuses": sorted(statuses),
             "since_computed_at": since_computed_at,
+            "include_incomplete": bool(include_incomplete),
             "digest": digest,
         },
         ensure_ascii=False,
@@ -271,7 +315,7 @@ def build_training_dataset(
     manifest = {
         "schema": TRAINING_MANIFEST_SCHEMA,
         "dataset_id": dataset_id,
-        "generated_at": generated_at or iso_utc(datetime.now(timezone.utc)),
+        "generated_at": iso_utc(generated_dt),
         "tenant_id": tenant_id,
         "filters": {
             "from_date": from_date,
@@ -280,6 +324,7 @@ def build_training_dataset(
             "include_quality_statuses": sorted(statuses),
             "since_computed_at": since_computed_at,
             "max_records": max_records,
+            "include_incomplete": bool(include_incomplete),
         },
         "catalogs": catalog_summary,
         "counts": {
@@ -290,6 +335,9 @@ def build_training_dataset(
             "by_metric": dict(sorted(by_metric.items())),
             "skipped_by_quality": skipped_quality,
             "skipped_by_domain": skipped_domain,
+            "skipped_incomplete": skipped_incomplete,
+            "complete_records": complete_records,
+            "incomplete_records": incomplete_records,
             "quality_gaps": dict(sorted(gap_counts.items())),
         },
         "watermark": {

@@ -93,6 +93,7 @@ def collect_facet_metrics(
     FACET overwrites the same bucket on each collection; pass
     ``include_partial=True`` only for manual inspection.
     """
+    store.set_tenant(obs_conn, tenant_id)
     started_at = iso_utc(datetime.now(timezone.utc))
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     now_dt = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)

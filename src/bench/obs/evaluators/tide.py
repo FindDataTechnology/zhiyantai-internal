@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from .. import store
 from ..contracts import SNAPSHOT_SCHEMA, canonical_json, iso_utc
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -285,6 +286,7 @@ def compute_tide_snapshots(
     now_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """Compute the 41 daily Tide v2 snapshot fields from bench_obs facts."""
+    store.set_tenant(conn, tenant_id)
     days = day_range(start_date, end_date)
     if not days:
         return []
@@ -698,6 +700,7 @@ def compute_tide_batch_snapshots(
     now_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """Turn ingested Tide eval v2 rolling-7d batch_metrics facts into snapshots."""
+    store.set_tenant(conn, tenant_id)
     days = day_range(start_date, end_date)
     if not days:
         return []
