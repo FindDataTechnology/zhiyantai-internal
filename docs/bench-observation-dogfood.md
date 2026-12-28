@@ -571,3 +571,45 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 下一层：基于 `decisions.jsonl` 与指标记录做按 `(domain, bucket)` 的确定性 join / 聚合标签（如某日 wave review block 率、change archived/landed 分布），并保持当前“无自动关联”限制说明在未实现前不被误读。
 - 保留缺口：`solution_ops/investment-research` `upstream_http_503`；decisions 源数据最新决策日 12-27 与指标快照 12-28 的日期差在 coverage/导出中显式保留，不补零。
+
+## 21. P13 决策层确定性聚合、Join 元数据与导出契约审计（2026-12-29）
+
+- 代码提交 `35b11ca feat(obs): add decision summaries, join metadata and export audit`，已推送 `origin/main`；部署 worktree 同步到 `35b11ca` 并重启 8110 API；`/api/v1/obs/health` 200。
+- 全量验证：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **24 passed**（285.52s，退出码 0）。
+
+### 21.1 新增聚合与关联层
+
+- `export.py` 新增 `DECISION_SUMMARY_SCHEMA=bench-observation-decision-summary.v1` 与 `_build_decision_summaries()`：以导出后的指标记录与决策记录为范围，按 `(tenant_id, domain, bucket)` 生成确定性聚合摘要 `decision_summaries.jsonl`：
+  - 每格字段：`schema/tenant_id/domain/ability/bucket/decision_count/decision_types/metric_record_count/metric_definition_count`；
+  - `decision_types.<type>` 含 `count/by_decision/by_outcome`；
+  - 只聚合导出范围内的数据（`manifest.decision_join.scope=exported_dataset`），不把“无决策事件”推断为业务上不存在决策。
+- manifest 新增 `decision_join`：`keys=["tenant_id","domain","bucket"]`、`summary_file`、`summary_digest`、`cells`、`joined_cells`、`decision_only_cells`、`metric_only_cells`，以及最多 10 条 decision-only / metric-only 样本；
+- `counts` 新增 `decision_summaries`、`decisions_invalid_skipped`；`files`/`digest` 新增 `decision_summaries`；`dataset_seed` 纳入 `decision_summaries_digest` 与 `decision_audit_invalid`；`write_training_dataset` 落盘 `decision_summaries.jsonl` 并返回路径与计数；
+- API `/api/v1/obs/export/training` 响应新增 `decisions` 与 `decision_summaries`，训练读面不再只有 records/manifest；CLI `export-training` 输出新增 `decision_summaries_path`、`decision_audit`、`decision_join`；
+- `EXPORT_LIMITATIONS` 更新为如实说明：指标记录 label 仍不自动写入决策结果，已提供 `decisions.jsonl` + `decision_summaries.jsonl` + `manifest.decision_join`，下游按 join key 关联决策层。
+
+### 21.2 决策导出契约审计
+
+- `build_training_dataset` 在过滤/聚合前审计每条 `decision.event`，校验并通过才进入导出：
+  - `decision_required_field_missing`：decision_id/domain/decision_type/subject_type/subject_id/bucket/decision/outcome 或 occurred_at 缺失；
+  - `bucket_time_mismatch`：`payload.bucket` 必须等于 `occurred_at` 的 Asia/Shanghai 自然日；
+  - `decided_at_in_future`：决策时间晚于 `generated_at`；
+  - `decision_domain_unknown`：domain 不在已知 `DOMAIN_ABILITIES`。
+- 违约决策不进入 `decisions.jsonl`/`decision_summaries.jsonl`，manifest `decision_audit` 记录 `checked/valid/invalid/invalid_by_code/sample_invalid(最多 5 条)`，`counts.decisions_invalid_skipped` 同步计数；测试注入一条 bucket 与 decided_at 跨上海日的坏 fact，确认 `checked=5/valid=4/invalid=1/invalid_by_code={bucket_time_mismatch:1}`、导出剔除且 dataset_id 变化。
+
+### 21.3 本机真实结果（2026-12-21..29 导出）
+
+- 重跑 `export-training --from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29` → exit 0：
+  - `dataset_id=obs-train-8b20a85d3691862b`（P12 为 `obs-train-52d8a4c40e46d3e6`，因 dataset_seed 纳入 summaries digest 与 audit 计数而变化；records/decisions digest 保持不变）；
+  - `records=636`、`decisions=3453`、`decision_summaries=20`、`decisions_invalid_skipped=0`；
+  - `decision_audit={checked:3453, valid:3453, invalid:0, invalid_by_code:{}, sample_invalid:[]}`；
+  - `decision_join`: `cells=20`、`joined_cells=9`、`decision_only_cells=0`、`metric_only_cells=11`；
+  - 9 个 joined 格：tide 12-21..27 共 7 格（逐日 wave_review/change_disposition 摘要，如 12-25 共 1618 决策 = change_disposition 1508 + wave_review 110）、collab 12-26（1 条 attention_decision，34 条指标记录）、platform 12-26（1 条 goal_round_outcome，20 条指标记录）；11 个 metric-only 格为 collab 12-27/28、platform 12-22/23/24/25/27/28、pack_agent 12-28、solution_ops 12-28、tide 12-28（源数据确实无决策行，如实呈现为 0 决策而非补齐）；
+  - 新 `decision_summaries.jsonl` sha256 `d44354a6ec54e32ac1438aa09b4f256695effba69739431b48433c3a546aa633`，与 manifest `digest.decision_summaries_jsonl` 和 `decision_join.summary_digest` 一致；`records.jsonl` 与 `decisions.jsonl` digest 保持 P12 值。
+- API `/api/v1/obs/export/training?from=2026-12-21&to=2026-12-29` → 200：响应含 `records/decisions/decision_summaries/manifest`，条数与磁盘一致（636/3453/20），审计与 join 计数一致；磁盘三份 JSONL sha256 与 manifest digest 全部一致。
+- 本机 health 保持 `dimension_consistent=true, stale_collectors=[]`；整体 `degraded` 仍只因已知 `solution_ops/investment-research` 上游 503。
+
+### 21.4 后续
+
+- 训练侧现在可稳定用 `(tenant_id, domain, bucket)` 将指标记录与 `decision_summaries.jsonl`/`decisions.jsonl` 关联；下一步可按业务语义设计真正写入 record label 的决策标签（需明确哪些决策类型映射到哪些指标/时间窗口，避免用同日事件误因果替代）。
+- 保留缺口不变：`solution_ops/investment-research` `upstream_http_503`；决策源数据最新到 12-27，metrics 到 12-28，按日 join 时 12-28 为 metric-only 格。
