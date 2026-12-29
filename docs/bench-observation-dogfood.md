@@ -776,3 +776,30 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - `673cbe06-96d9-4bec-bb87-04a8b70b720c`：latest_evidence `success=true`、`output="fake acp ok"`、`verdict_outcome=pass`、`facts.stopReason=end_turn`；ledger `latency_ms=0`（fake ACP 真实写值，tokens/cost 为 null 不补 0）。
 - 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `95a908193c0a2f0e25ccd464921e5320e91a513db9c37ab246fc8023a93f96db`（`ability_snapshots.jsonl`/`ability_lineage.jsonl` 与前版一致）。
 - 保留边界：`execution_evidence` 当前包含最新输出/失败分类/verdict 项与 token/cost/latency 字段，不含完整多轮会话 transcript 与 prompt 原文（框架 `promptDigest`/`promptChars` 仍固定在 `runtime`）；后续可继续把 ACP 会话 transcript 与真实多轮 tool loop 纳入证据。
+
+## 29. Ability 训练数据 v5：work task 卡与 spawn 实际 prompt 文本采集（2026-12-29）
+
+### 29.1 work collector 0.3.0 采集任务卡
+
+- 新增事实契约 `facet.work_task`（required payload `task_id, space, state, updated_at_ms, task`），`work` collector version 升至 `0.3.0`，`DECLARED_DIMENSIONS` 增加 `facet.work_tasks`。
+- 独立读取 `fleet.work_tasks`（`id, space, state, updated_at, json`）按窗口过滤并写入 `fact_id=work:task:{task_id}:{updated_ms}`；缺表时显式 `source_table_missing` gap（dimension `facet.work_tasks`）并 degraded，不伪造 0。
+- `source_counts` 增加 `work_tasks_total/work_tasks_in_window`；`collect-work` CLI help 更新为包含 task cards。
+
+### 29.2 导出补齐 task_input 与实际 prompt 文本
+
+- `spawn_executions.jsonl` 每条执行新增 `task_input`：按 `task_id` 取最新 `facet.work_task` 快照，包含 `source/task_id/space/state/updated_at/prompt/prompt_chars/card/acceptance/ability_refs/task_snapshot`；缺失或无对应 task 时显式 `status=unavailable, source=null`。
+- 平台 `facet/cli/work-session.mjs` 在 spawn runtime 快照中记录 `promptText`（真实传给 ACP 的 `combinedSystemPrompt`）；旧执行仍保留 `promptDigest`/`promptChars`，不反推文本。
+- `manifest.ability_summary` 新增 `task_input_status_counts`、`task_input={with_prompt, with_acceptance, with_ability_refs}`、`runtime_prompt_counts={prompt_text, digest_only, none}`；`ability_join` 增加 `task_input_field/task_input_sources/prompt_text_field`。
+- `EXPORT_LIMITATIONS` 更新：当前已含任务卡 prompt 与 spawn 实际系统提示词，仍不复制多轮 ACP transcript，也不补造缺失 prompt/指标。
+
+### 29.3 本机真实 dogfood 与 live 导出
+
+- 平台 worktree 单元测试：`node --test facet/cli/work-session.test.mjs lib/ability-context.test.mjs test/facet-work-ability-refs.test.mjs` → **19 passed**；新增断言 platform runtime `promptText` 与 fake ACP 收到的 `_meta.systemPrompt.append` 完全相等、`promptChars` 等于其长度。
+- 真实 `facet work declare` + `run-now` v4 任务卡（id `ability-dogfood-work-v4-20261229`，单 ability `commercial-analysis-research@1.0.0`，prompt `请用商业分析-研究能力输出 v4 简要结论，用于验证任务卡与提示词快照采集。`）：task `committed`，verdict `pass`（ran/out 两项 pass），生成 spawn execution `a007e93a-41cd-4e20-9eab-e4958b1fe1f3`，`runtime.promptChars=3682`、`promptText` 长度 3682、`promptDigest=87e3c33488184fc388d917ea6acf8636970afc99061604ff57a54e10fa4608c8`；promptText 首段即真实挂载的 `## 已挂载能力（Ability 层）` 完整内容。
+- bench 单元测试：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py`（`DATABASE_URL=postgresql://chengsishi@127.0.0.1:5432/postgres`）→ **28 passed**；覆盖 work_tasks 表采集、缺失表双 gap、task_input 导出、runtime.promptText 透传与 `runtime_prompt_counts`。
+- 本机 live `collect-work --work-dsn 'postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet' --days 30`：produced **1412**（窗口内 967 条执行记录 + 445 条 task 卡），`facts_total_after=85334`，`health=ok, gaps=[]`。
+- 本机 live `collect-ability --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet --days 90`：produced **14**（4 versions + 4 relations + 6 spawn executions），`facts_total_after=85335`，`health=ok, gaps=[]`。
+- 导出 `/Users/chengsishi/finddata/obs-training-exports/2026-12-29-ability-v5`：`dataset_id=obs-train-b431398d82b59703`，`records=751`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=6`；`task_input_status_counts={available:3, unavailable:3}`、`task_input={with_prompt:3, with_acceptance:3, with_ability_refs:3}`、`runtime_prompt_counts={prompt_text:1, digest_only:5, none:0}`、`outcome_status_counts={passed:2, failed:1, unavailable:3}`、`outcome_source_counts={facet.work_record:3, tide.task_event:3}`、`execution_evidence_status_counts={available:3, unavailable:3}`、`execution_evidence={with_output:2, with_failure_evidence:1, with_latency_ms:3, with_tokens:0, with_cost_usd:0}`。
+- 新增 v4 dogfood 执行在导出中：`task_input.status=available` 且 prompt/acceptance/abilityRefs 与任务卡一致；`runtime.promptText` 3682 字符；outcome `passed`（source `facet.work_record`，work_state `committed`，work_verdict `pass`）；latest_evidence `success=true, output="fake acp ok"`。
+- 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `aef8d23b3405fb9d0cac5aa7e51055b688e965d405196e4a4da7c517ad88564e`、`ability_snapshots.jsonl` `7bfe3af4…`、`ability_lineage.jsonl` `58ac4e72…`（后两者与前版一致）。
+- 保留边界：真实多轮 ACP transcript/tool loop 与真实模型 token/cost 仍未采集（当前 fake ACP 的 tokens/cost 为 null，latency_ms=0 是真实写值）；provider/model 级语义与更多业务领域输入继续如实等待真实执行数据接入。

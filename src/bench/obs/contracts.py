@@ -152,6 +152,10 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
         "version": 1,
         "required_payload": ["record_seq", "kind", "task_id", "at_ms", "record"],
     },
+    "facet.work_task": {
+        "version": 1,
+        "required_payload": ["task_id", "space", "state", "updated_at_ms", "task"],
+    },
 }
 
 _REQUIRED_DEFINITION_FIELDS = [

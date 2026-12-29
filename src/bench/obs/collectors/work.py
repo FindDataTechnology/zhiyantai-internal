@@ -6,10 +6,12 @@ same work task). Records are append-only and keyed by ``seq``.
 
 All execution-bearing kinds are collected: ``evidence`` (executor output,
 verdict items/failures), ``ledger`` (tokens/cost/latency/model), ``run`` and
-``settlement`` (state/verdict/reason). An empty/missing table is an explicit
-gap and never coerced into a zero. Outcome and evidence derivation from these
-facts lives in ``export.py`` (``_work_task_details``), so real ``facet work``
-pass/fail verdicts, outputs, failure classes and token/cost/latency can be
+``settlement`` (state/verdict/reason). Task cards from ``fleet.work_tasks``
+are also collected (``facet.work_task``) so exported spawn samples can carry
+the actual prompt/acceptance input. An empty/missing table is an explicit gap
+and never coerced into a zero. Outcome, task input and execution evidence
+derivation from these facts lives in ``export.py``, so real ``facet work``
+verdicts, outputs, failure classes, token/cost/latency and task prompts can be
 joined to ability spawn executions by ``task_id``.
 """
 
@@ -30,8 +32,9 @@ from .. import store
 from ..contracts import iso_utc
 
 COLLECTOR_ID = "work"
-COLLECTOR_VERSION = "0.2.0"
+COLLECTOR_VERSION = "0.3.0"
 WORK_RECORD_SCHEMA = "facet.work_record"
+WORK_TASK_SCHEMA = "facet.work_task"
 WORK_KINDS = ("evidence", "ledger", "run", "settlement")
 SH_TZ = ZoneInfo("Asia/Shanghai")
 OWNER = {
@@ -40,7 +43,7 @@ OWNER = {
     "owner": "observation",
 }
 
-DECLARED_DIMENSIONS = ["facet.work_records"]
+DECLARED_DIMENSIONS = ["facet.work_records", "facet.work_tasks"]
 
 
 def _chunks(items: list[dict[str, Any]], size: int = 1000) -> Iterable[list[dict[str, Any]]]:
@@ -91,7 +94,7 @@ def collect_work(
     days: int = 30,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
-    """Ingest work-record evidence/ledger/run/settlement facts within ``[now-days, now]``."""
+    """Ingest work records and task cards within ``[now-days, now]``."""
     store.set_tenant(obs_conn, tenant_id)
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     now_dt = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc)
@@ -202,6 +205,99 @@ def collect_work(
                     }
                 )
             source_counts["work_records_in_window"] = in_window
+
+        task_rows: list[dict[str, Any]] = []
+        if not _table_exists(src, "work_tasks"):
+            gaps.append(
+                {
+                    "code": "source_table_missing",
+                    "dimension": "facet.work_tasks",
+                    "detail": "fleet.work_tasks is not present in work source database",
+                }
+            )
+        else:
+            with src.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, space, state, updated_at, json
+                    FROM fleet.work_tasks
+                    ORDER BY updated_at, id
+                    """
+                )
+                task_rows = cur.fetchall()
+            source_counts["work_tasks_total"] = len(task_rows)
+            produced_dims.append("facet.work_tasks")
+            tasks_in_window = 0
+            for row in task_rows:
+                task_id = str(row.get("id") or "")
+                updated_ms = row.get("updated_at")
+                try:
+                    updated_int = int(updated_ms)
+                except (TypeError, ValueError):
+                    gaps.append(
+                        {
+                            "code": "invalid_work_task_row",
+                            "dimension": "facet.work_tasks",
+                            "detail": f"id={task_id!r} updated_at={updated_ms!r}",
+                        }
+                    )
+                    continue
+                if updated_int < start_ms or updated_int > now_ms:
+                    continue
+                tasks_in_window += 1
+                if not task_id:
+                    gaps.append(
+                        {
+                            "code": "invalid_work_task_row",
+                            "dimension": "facet.work_tasks",
+                            "detail": f"updated_at={updated_int} has empty id",
+                        }
+                    )
+                    continue
+                task = _parse_json(row.get("json"))
+                if not isinstance(task, dict):
+                    task = {} if task is None else {"value": task}
+                bucket = (
+                    datetime.fromtimestamp(updated_int / 1000.0, tz=timezone.utc)
+                    .astimezone(SH_TZ)
+                    .date()
+                    .isoformat()
+                )
+                fact_id = f"work:task:{task_id}:{updated_int}"
+                occurred = datetime.fromtimestamp(updated_int / 1000.0, tz=timezone.utc)
+                produced.append(
+                    {
+                        "fact_id": fact_id,
+                        "tenant_id": tenant_id,
+                        "event_id": fact_id,
+                        "schema_name": WORK_TASK_SCHEMA,
+                        "schema_version": 1,
+                        "occurred_at": occurred,
+                        "recorded_at": now_dt,
+                        "owner": dict(OWNER),
+                        "source": {
+                            "system": "facet_work",
+                            "table_or_endpoint": "fleet.work_tasks",
+                            "collector_id": COLLECTOR_ID,
+                            "collector_version": COLLECTOR_VERSION,
+                            "record_key": f"{task_id}:{updated_int}",
+                        },
+                        "subject": {"kind": "work_task", "key": task_id},
+                        "dimensions": {
+                            "bucket": bucket,
+                        },
+                        "payload": {
+                            "task_id": task_id,
+                            "space": row.get("space"),
+                            "state": row.get("state"),
+                            "updated_at_ms": updated_int,
+                            "bucket": bucket,
+                            "task": task,
+                        },
+                        "evidence_refs": [f"facet_work:fleet.work_tasks:{task_id}:{updated_int}"],
+                    }
+                )
+            source_counts["work_tasks_in_window"] = tasks_in_window
 
     for chunk in _chunks(produced):
         store.insert_facts(obs_conn, chunk)

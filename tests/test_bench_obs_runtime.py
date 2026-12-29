@@ -1326,6 +1326,13 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
             "with_cost_usd": 0,
             "with_latency_ms": 0,
         },
+        "task_input_status_counts": {"unavailable": 3},
+        "task_input": {
+            "with_prompt": 0,
+            "with_acceptance": 0,
+            "with_ability_refs": 0,
+        },
+        "runtime_prompt_counts": {"prompt_text": 0, "digest_only": 3, "none": 0},
         "executions_with_decisions": 3,
         "executions_with_inferred_task_link": 1,
         "prompt_renderer_counts": {"ability-context/2": 1, "unrecorded": 2},
@@ -2975,7 +2982,10 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     conn.commit()
     assert missing["facts"]["produced"] == 0
     assert missing["health"]["status"] == "degraded"
-    assert [g["dimension"] for g in missing["health"]["gaps"]] == ["facet.work_records"]
+    assert [g["dimension"] for g in missing["health"]["gaps"]] == [
+        "facet.work_records",
+        "facet.work_tasks",
+    ]
 
     def ability_fact(suffix: str, schema: str, schema_version: int, fact_id: str, payload: dict):
         return {
@@ -3017,6 +3027,15 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         ("exec-work-only", "work-task-3"),
     ]
     for execution_id, task_id in spawn_specs:
+        runtime_payload = {"abilityPromptRenderer": "ability-context/2"}
+        if execution_id == "exec-work-only":
+            runtime_payload.update(
+                {
+                    "promptDigest": "c" * 64,
+                    "promptChars": 18,
+                    "promptText": "full spawn prompt",
+                }
+            )
         ability_facts.append(
             ability_fact(
                 execution_id,
@@ -3037,7 +3056,7 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "session_id": f"session-{execution_id}",
                     "harness": "acp",
                     "mode": "spawn",
-                    "runtime": {"abilityPromptRenderer": "ability-context/2"},
+                    "runtime": runtime_payload,
                 },
             )
         )
@@ -3072,6 +3091,17 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     kind TEXT NOT NULL,
                     task_id TEXT NOT NULL,
                     at BIGINT NOT NULL,
+                    json TEXT NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE fleet.work_tasks (
+                    id TEXT PRIMARY KEY,
+                    space TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    updated_at BIGINT NOT NULL,
                     json TEXT NOT NULL
                 )
                 """
@@ -3115,17 +3145,76 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "INSERT INTO fleet.work_records (kind, task_id, at, json) VALUES (%s,%s,%s,%s)",
                 [(k, t, a, json.dumps(j)) for k, t, a, j in rows],
             )
+            task_rows = [
+                (
+                    "work-task-1",
+                    "space-a",
+                    "predicate_failed",
+                    decided_ms + 1000,
+                    json.dumps(
+                        {
+                            "id": "work-task-1",
+                            "space": "space-a",
+                            "state": "predicate_failed",
+                            "card": {
+                                "schema": "run-card/1",
+                                "id": "work-task-1",
+                                "title": "Investigate case",
+                                "input": {"prompt": "请输出一条简要结论。"},
+                                "acceptance": [{"id": "out", "kind": "output-contains", "expect": "fake acp ok"}],
+                                "abilityRefs": [{"id": "legal-research", "range": "1.0.0"}],
+                            },
+                            "acceptance": [{"id": "out", "kind": "output-contains", "expect": "fake acp ok"}],
+                        }
+                    ),
+                ),
+                (
+                    "work-task-3",
+                    "space-a",
+                    "committed",
+                    decided_ms + 2000,
+                    json.dumps(
+                        {
+                            "id": "work-task-3",
+                            "space": "space-a",
+                            "state": "committed",
+                            "card": {
+                                "schema": "run-card/1",
+                                "id": "work-task-3",
+                                "title": "Pass case",
+                                "input": {"prompt": "输出 fake acp ok。"},
+                                "acceptance": [{"id": "out", "kind": "output-contains", "expect": "fake acp ok"}],
+                                "abilityRefs": [{"id": "legal-research", "range": "1.0.0"}],
+                            },
+                            "acceptance": [{"id": "out", "kind": "output-contains", "expect": "fake acp ok"}],
+                        }
+                    ),
+                ),
+                (
+                    "work-task-old",
+                    "space-a",
+                    "committed",
+                    decided_ms - 40 * 86_400_000,
+                    json.dumps({"id": "work-task-old", "space": "space-a", "state": "committed", "card": {}}),
+                ),
+            ]
+            cur.executemany(
+                "INSERT INTO fleet.work_tasks (id, space, state, updated_at, json) VALUES (%s,%s,%s,%s,%s)",
+                task_rows,
+            )
         source_conn.commit()
 
     collected = collect_work(conn, work_dsn=dsn + "?schema=fleet", tenant_id="finddata", days=30, now_ms=now_ms)
     conn.commit()
-    assert collected["facts"]["produced"] == 8
+    assert collected["facts"]["produced"] == 10
     assert collected["facts"]["source_counts"]["work_records_total"] == 9
     assert collected["facts"]["source_counts"]["work_records_in_window"] == 8
+    assert collected["facts"]["source_counts"]["work_tasks_total"] == 3
+    assert collected["facts"]["source_counts"]["work_tasks_in_window"] == 2
     assert collected["health"] == {"status": "ok", "gaps": []}
     again = collect_work(conn, work_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
     conn.commit()
-    assert again["facts"]["produced"] == 8
+    assert again["facts"]["produced"] == 10
 
     dataset = obs_export.build_training_dataset(
         conn,
@@ -3162,6 +3251,20 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "with_cost_usd": 2,
         "with_latency_ms": 2,
     }
+    assert manifest["ability_summary"]["task_input_status_counts"] == {
+        "available": 2,
+        "unavailable": 1,
+    }
+    assert manifest["ability_summary"]["task_input"] == {
+        "with_prompt": 2,
+        "with_acceptance": 2,
+        "with_ability_refs": 2,
+    }
+    assert manifest["ability_summary"]["runtime_prompt_counts"] == {
+        "prompt_text": 1,
+        "digest_only": 0,
+        "none": 2,
+    }
     failed_evidence = spawns["exec-work-override"]["execution_evidence"]
     assert failed_evidence["source"] == "facet.work_record"
     assert failed_evidence["status"] == "available"
@@ -3185,7 +3288,24 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert unavailable["source"] is None
     assert unavailable["records_observed"] == 0
     assert unavailable["latest_evidence"] is None
+    task_input = spawns["exec-work-override"]["task_input"]
+    assert task_input["source"] == "facet.work_task"
+    assert task_input["status"] == "available"
+    assert task_input["prompt"] == "请输出一条简要结论。"
+    assert task_input["prompt_chars"] == len("请输出一条简要结论。")
+    assert task_input["card"]["title"] == "Investigate case"
+    assert task_input["acceptance"][0]["id"] == "out"
+    assert task_input["ability_refs"] == [{"id": "legal-research", "range": "1.0.0"}]
+    assert task_input["task_snapshot"]["state"] == "predicate_failed"
+    missing_input = spawns["exec-work-tide-fallback"]["task_input"]
+    assert missing_input["status"] == "unavailable"
+    assert missing_input["source"] is None
+    assert missing_input["prompt"] is None
+    assert missing_input["task_snapshot"] is None
+    assert spawns["exec-work-only"]["runtime"]["promptText"] == "full spawn prompt"
     assert manifest["ability_join"]["outcome_sources"] == ["facet.work_record", "tide.task_event"]
     assert "facet.work_record" in manifest["ability_join"]["outcome_source"]
     assert manifest["ability_join"]["execution_evidence_sources"] == ["facet.work_record"]
     assert manifest["ability_join"]["execution_evidence_kinds"] == ["evidence", "ledger"]
+    assert manifest["ability_join"]["task_input_sources"] == ["facet.work_task"]
+    assert "promptText" in manifest["ability_join"]["prompt_text_field"]

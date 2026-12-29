@@ -57,7 +57,7 @@ EXPORT_LIMITATIONS = [
     "默认仅导出已收口完整日（Asia/Shanghai 桶结束时间 <= generated_at）；当日进行中桶需显式 include_incomplete 才会纳入，且记录 time.bucket_complete=false。",
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
-    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn outcome 从 tide.task_event facts 关联，缺少观测时报告 unavailable，不伪造成功/失败。",
+    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出与 runtime（新执行含 promptText），不从租户会话复制多轮 transcript；outcome/证据缺少观测时显式 unavailable，不伪造成功/失败或 0 值。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -463,6 +463,114 @@ def _work_empty_evidence(task_id: Optional[str]) -> dict[str, Any]:
         "ledger": [],
         "truncated": False,
     }
+
+
+def _work_task_prompt(card: Any) -> Optional[str]:
+    if not isinstance(card, dict):
+        return None
+    raw_input = card.get("input") if isinstance(card.get("input"), dict) else {}
+    prompt = raw_input.get("prompt")
+    if isinstance(prompt, str):
+        return prompt
+    if prompt is None:
+        return None
+    try:
+        return json.dumps(prompt, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(prompt)
+
+
+def _work_empty_task_input(task_id: Optional[str]) -> dict[str, Any]:
+    return {
+        "source": None,
+        "status": "unavailable",
+        "task_id": task_id,
+        "space": None,
+        "state": None,
+        "updated_at": None,
+        "prompt": None,
+        "prompt_chars": 0,
+        "card": None,
+        "acceptance": None,
+        "ability_refs": None,
+        "task_snapshot": None,
+    }
+
+
+def _work_task_inputs(
+    conn,
+    *,
+    tenant_id: str,
+    task_ids: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Load the latest collected work task card snapshot per task_id.
+
+    Task cards live in ``fleet.work_tasks`` and are collected as
+    ``facet.work_task`` facts. Newest ``(updated_at_ms, fact_id)`` wins; no
+    task fact returns no entry so callers emit explicit ``unavailable``.
+    """
+    if not task_ids:
+        return {}
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT fact_id, payload
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'facet.work_task'
+              AND payload->>'task_id' = ANY(%s)
+            ORDER BY (payload->>'updated_at_ms')::bigint, fact_id
+            """,
+            (tenant_id, sorted(task_ids)),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+
+    def iso_ms(value: Optional[int]) -> Optional[str]:
+        if value is None:
+            return None
+        return iso_utc(datetime.fromtimestamp(value / 1000.0, tz=timezone.utc))
+
+    latest: dict[str, tuple[int, str, dict[str, Any]]] = {}
+    for row in rows:
+        payload = row.get("payload") or {}
+        task_id = str(payload.get("task_id") or "")
+        if not task_id:
+            continue
+        updated_ms = payload.get("updated_at_ms")
+        try:
+            updated_int = int(updated_ms)
+        except (TypeError, ValueError):
+            continue
+        fact_id = str(row.get("fact_id") or "")
+        prev = latest.get(task_id)
+        if prev is None or (updated_int, fact_id) >= (prev[0], prev[1]):
+            latest[task_id] = (updated_int, fact_id, payload)
+
+    out: dict[str, dict[str, Any]] = {}
+    for task_id, (updated_int, _fact_id, payload) in latest.items():
+        task = payload.get("task") if isinstance(payload.get("task"), dict) else {}
+        card = task.get("card") if isinstance(task.get("card"), dict) else None
+        prompt = _work_task_prompt(card)
+        acceptance = task.get("acceptance")
+        if not isinstance(acceptance, list) and isinstance(card, dict):
+            acceptance = card.get("acceptance")
+        ability_refs = card.get("abilityRefs") if isinstance(card, dict) else None
+        out[task_id] = {
+            "source": "facet.work_task",
+            "status": "available",
+            "task_id": task_id,
+            "space": payload.get("space") or task.get("space"),
+            "state": payload.get("state") or task.get("state"),
+            "updated_at": iso_ms(updated_int),
+            "prompt": prompt,
+            "prompt_chars": len(prompt) if isinstance(prompt, str) else 0,
+            "card": card,
+            "acceptance": acceptance,
+            "ability_refs": ability_refs if isinstance(ability_refs, list) else None,
+            "task_snapshot": task,
+        }
+    return out
 
 
 def _work_task_details(
@@ -1231,6 +1339,9 @@ def build_training_dataset(
     work_outcomes, work_details = _work_task_details(
         conn, tenant_id=tenant_id, task_ids=spawn_task_ids
     )
+    work_task_inputs = _work_task_inputs(
+        conn, tenant_id=tenant_id, task_ids=spawn_task_ids
+    )
     tide_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
@@ -1241,6 +1352,9 @@ def build_training_dataset(
         spawn["execution_evidence"] = (
             work_details.get(task_id) if task_id else None
         ) or _work_empty_evidence(task_id)
+        spawn["task_input"] = (
+            work_task_inputs.get(task_id) if task_id else None
+        ) or _work_empty_task_input(task_id)
         related: set[str] = set(decision_ids_by_task.get(task_id, [])) if task_id else set()
         session_id = spawn.get("session_id")
         if session_id:
@@ -1287,6 +1401,13 @@ def build_training_dataset(
         "with_cost_usd": 0,
         "with_latency_ms": 0,
     }
+    task_input_status_counts: dict[str, int] = {}
+    task_input_feature_counts = {
+        "with_prompt": 0,
+        "with_acceptance": 0,
+        "with_ability_refs": 0,
+    }
+    runtime_prompt_counts: dict[str, int] = {"prompt_text": 0, "digest_only": 0, "none": 0}
     prompt_renderer_counts: dict[str, int] = {}
     for spawn in spawn_executions:
         outcome = spawn.get("outcome") or {}
@@ -1331,6 +1452,26 @@ def build_training_dataset(
             if isinstance(record, dict)
         ):
             evidence_feature_counts["with_latency_ms"] += 1
+        task_input = (
+            spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
+        )
+        task_input_status = str(task_input.get("status") or "unavailable")
+        task_input_status_counts[task_input_status] = (
+            task_input_status_counts.get(task_input_status, 0) + 1
+        )
+        if isinstance(task_input.get("prompt"), str) and task_input.get("prompt"):
+            task_input_feature_counts["with_prompt"] += 1
+        if isinstance(task_input.get("acceptance"), list) and task_input.get("acceptance"):
+            task_input_feature_counts["with_acceptance"] += 1
+        if isinstance(task_input.get("ability_refs"), list) and task_input.get("ability_refs"):
+            task_input_feature_counts["with_ability_refs"] += 1
+        prompt_text = runtime.get("promptText")
+        if isinstance(prompt_text, str) and prompt_text.strip():
+            runtime_prompt_counts["prompt_text"] += 1
+        elif runtime.get("promptDigest"):
+            runtime_prompt_counts["digest_only"] += 1
+        else:
+            runtime_prompt_counts["none"] += 1
     ability_summary = {
         "executions": len(spawn_executions),
         "single_ability_executions": sum(1 for s in spawn_executions if s.get("ability_count") == 1),
@@ -1341,6 +1482,9 @@ def build_training_dataset(
         "outcome_source_counts": dict(sorted(outcome_source_counts.items())),
         "execution_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
         "execution_evidence": dict(evidence_feature_counts),
+        "task_input_status_counts": dict(sorted(task_input_status_counts.items())),
+        "task_input": dict(task_input_feature_counts),
+        "runtime_prompt_counts": dict(runtime_prompt_counts),
         "executions_with_decisions": sum(
             1 for s in spawn_executions if s.get("related_decision_ids")
         ),
@@ -1497,6 +1641,9 @@ def build_training_dataset(
             "execution_evidence_field": "execution_evidence (per-task work evidence/ledger records joined by task_id; unavailable is explicit; newest 20 records per kind kept with truncated flag)",
             "execution_evidence_sources": ["facet.work_record"],
             "execution_evidence_kinds": ["evidence", "ledger"],
+            "task_input_field": "task_input (fleet.work_tasks card snapshot joined by task_id: prompt/card/acceptance/ability_refs/task_snapshot; unavailable is explicit)",
+            "task_input_sources": ["facet.work_task"],
+            "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
             "single_ability_filter": "ability_count == 1",
