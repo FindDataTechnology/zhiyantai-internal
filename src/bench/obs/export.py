@@ -385,23 +385,106 @@ def _tide_task_outcomes(
     return out
 
 
-def _work_task_outcomes(
+_WORK_DETAIL_LIMIT = 20
+_WORK_EMPTY_COUNTS = {"evidence": 0, "ledger": 0, "run": 0, "settlement": 0}
+
+
+def _work_evidence_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
+    record = item.get("record") if isinstance(item.get("record"), dict) else {}
+    evidence = record.get("evidence") if isinstance(record.get("evidence"), dict) else {}
+    verdict = record.get("verdict") if isinstance(record.get("verdict"), dict) else {}
+    failed = verdict.get("failed") if isinstance(verdict.get("failed"), list) else []
+    unknown = verdict.get("unknown") if isinstance(verdict.get("unknown"), list) else []
+    facts = evidence.get("facts") if isinstance(evidence.get("facts"), dict) else {}
+    return {
+        "record_seq": item.get("seq"),
+        "at": iso_ms(item.get("at_ms")),
+        "executor": record.get("executor"),
+        "kind": record.get("kind"),
+        "success": evidence.get("success"),
+        "output": evidence.get("output"),
+        "failure_class": evidence.get("failureClass") or record.get("failureClass"),
+        "retryable": (
+            evidence.get("retryable")
+            if evidence.get("retryable") is not None
+            else record.get("retryable")
+        ),
+        "error": evidence.get("error") or record.get("error"),
+        "facts": facts,
+        "verdict_outcome": verdict.get("outcome"),
+        "verdict_failed_ids": [
+            str(v.get("id"))
+            for v in failed
+            if isinstance(v, dict) and v.get("id") is not None
+        ],
+        "verdict_unknown_ids": [
+            str(v.get("id"))
+            for v in unknown
+            if isinstance(v, dict) and v.get("id") is not None
+        ],
+    }
+
+
+def _work_ledger_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
+    record = item.get("record") if isinstance(item.get("record"), dict) else {}
+    return {
+        "record_seq": item.get("seq"),
+        "at": iso_ms(item.get("at_ms")),
+        "run_id": record.get("run") or record.get("id"),
+        "outcome": record.get("outcome"),
+        "tool": record.get("tool"),
+        "kind": record.get("kind"),
+        "executor": record.get("executor"),
+        "provider": record.get("provider"),
+        "model": record.get("model"),
+        "tokens_in": record.get("tokensIn"),
+        "tokens_out": record.get("tokensOut"),
+        "tokens_total": record.get("tokens"),
+        "cost_usd": record.get("costUsd"),
+        "latency_ms": record.get("latency"),
+        "output": record.get("output"),
+        "started_at": record.get("startedAt"),
+        "ended_at": record.get("endedAt"),
+        "ts": record.get("ts"),
+        "source": record.get("source"),
+    }
+
+
+def _work_empty_evidence(task_id: Optional[str]) -> dict[str, Any]:
+    return {
+        "source": None,
+        "task_id": task_id,
+        "status": "unavailable",
+        "records_observed": 0,
+        "counts": dict(_WORK_EMPTY_COUNTS),
+        "latest_evidence": None,
+        "latest_ledger": None,
+        "evidence": [],
+        "ledger": [],
+        "truncated": False,
+    }
+
+
+def _work_task_details(
     conn,
     *,
     tenant_id: str,
     task_ids: set[str],
-) -> dict[str, dict[str, Any]]:
-    """Derive per-task outcomes from collected facet.work_record facts.
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Derive per-task outcomes and execution evidence from work-record facts.
 
-    `facet work` runs produce run/settlement records in the shared work ledger
-    keyed by the same task_id a work-session spawn snapshot carries. The latest
-    run's explicit verdict (pass/fail) is authoritative; settlement state is a
-    fallback (`committed` -> done, `predicate_failed` -> failed). No record
-    yields no entry, so callers can fall back to another outcome source and
-    keep `unavailable` explicit.
+    `facet work` runs produce evidence/ledger/run/settlement records in the
+    shared work ledger keyed by the same task_id a work-session spawn snapshot
+    carries. The latest run's explicit verdict (pass/fail) is authoritative;
+    settlement state is a fallback (`committed` -> done, `predicate_failed` ->
+    failed). Evidence and ledger records are returned separately as
+    `execution_evidence` (latest output/failure class/verdict items, token and
+    cost/latency signals), capped to the newest records per kind with an
+    explicit `truncated` flag. No record yields no entry, so callers can fall
+    back to another outcome source and keep `unavailable` explicit.
     """
     if not task_ids:
-        return {}
+        return {}, {}
     store.set_tenant(conn, tenant_id)
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
@@ -429,6 +512,8 @@ def _work_task_outcomes(
         if not task_id:
             continue
         kind = str(payload.get("kind") or "")
+        if kind not in ("run", "settlement", "evidence", "ledger"):
+            continue
         record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
         at_ms = payload.get("at_ms")
         if at_ms is None:
@@ -440,26 +525,47 @@ def _work_task_outcomes(
             seq_int = int(seq) if seq is not None else 0
         except (TypeError, ValueError):
             seq_int = 0
-        entry = grouped.setdefault(task_id, {"count": 0, "runs": [], "settlements": []})
+        entry = grouped.setdefault(
+            task_id,
+            {
+                "count": 0,
+                "runs": [],
+                "settlements": [],
+                "evidences": [],
+                "ledgers": [],
+            },
+        )
         entry["count"] += 1
         item = {"at_ms": int(at_ms), "seq": seq_int, "record": record}
         if kind == "run":
             entry["runs"].append(item)
         elif kind == "settlement":
             entry["settlements"].append(item)
+        elif kind == "evidence":
+            entry["evidences"].append(item)
+        elif kind == "ledger":
+            entry["ledgers"].append(item)
+
+    def by_time(item: dict[str, Any]) -> tuple[int, int]:
+        return (item["at_ms"], item["seq"])
 
     out: dict[str, dict[str, Any]] = {}
+    details: dict[str, dict[str, Any]] = {}
     for task_id in sorted(task_ids):
         entry = grouped.get(task_id)
         if entry is None:
             continue
-        runs = sorted(entry["runs"], key=lambda i: (i["at_ms"], i["seq"]))
-        settlements = sorted(entry["settlements"], key=lambda i: (i["at_ms"], i["seq"]))
+        runs = sorted(entry["runs"], key=by_time)
+        settlements = sorted(entry["settlements"], key=by_time)
+        evidences = sorted(entry["evidences"], key=by_time)
+        ledgers = sorted(entry["ledgers"], key=by_time)
         latest_run = runs[-1]["record"] if runs else {}
         latest_run_at = runs[-1]["at_ms"] if runs else None
         latest_settlement = settlements[-1]["record"] if settlements else {}
         latest_settlement_at = settlements[-1]["at_ms"] if settlements else None
-        work_verdict = latest_run.get("verdict") if latest_run.get("verdict") in ("pass", "fail") else None
+        work_verdict = (
+            latest_run.get("verdict") if latest_run.get("verdict") in ("pass", "fail") else None
+        )
         work_state = latest_run.get("state") or latest_settlement.get("state")
         latest_at = max(
             [v for v in (latest_run_at, latest_settlement_at) if v is not None],
@@ -495,7 +601,29 @@ def _work_task_outcomes(
             "reason": latest_settlement.get("reason") if settlements else None,
             "latest_at": iso_ms(latest_at),
         }
-    return out
+        evidence_items = [_work_evidence_item(item, iso_ms) for item in evidences]
+        ledger_items = [_work_ledger_item(item, iso_ms) for item in ledgers]
+        evidence_out = evidence_items[-_WORK_DETAIL_LIMIT:]
+        ledger_out = ledger_items[-_WORK_DETAIL_LIMIT:]
+        details[task_id] = {
+            "source": "facet.work_record",
+            "task_id": task_id,
+            "status": "available" if evidence_items or ledger_items else "unavailable",
+            "records_observed": entry["count"],
+            "counts": {
+                "evidence": len(evidence_items),
+                "ledger": len(ledger_items),
+                "run": len(runs),
+                "settlement": len(settlements),
+            },
+            "latest_evidence": evidence_out[-1] if evidence_out else None,
+            "latest_ledger": ledger_out[-1] if ledger_out else None,
+            "evidence": evidence_out,
+            "ledger": ledger_out,
+            "truncated": len(evidence_items) > len(evidence_out)
+            or len(ledger_items) > len(ledger_out),
+        }
+    return out, details
 
 
 def _tide_session_task_ids(
@@ -1100,7 +1228,9 @@ def build_training_dataset(
         for linked_session in linked_sessions:
             decision_ids_by_session.setdefault(linked_session, []).append(str(decision["decision_id"]))
     spawn_task_ids = {s["task_id"] for s in spawn_executions if s.get("task_id")}
-    work_outcomes = _work_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
+    work_outcomes, work_details = _work_task_details(
+        conn, tenant_id=tenant_id, task_ids=spawn_task_ids
+    )
     tide_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
@@ -1108,6 +1238,9 @@ def build_training_dataset(
             spawn["outcome"] = work_outcomes[task_id]
         elif task_id and task_id in tide_outcomes:
             spawn["outcome"] = tide_outcomes[task_id]
+        spawn["execution_evidence"] = (
+            work_details.get(task_id) if task_id else None
+        ) or _work_empty_evidence(task_id)
         related: set[str] = set(decision_ids_by_task.get(task_id, [])) if task_id else set()
         session_id = spawn.get("session_id")
         if session_id:
@@ -1146,6 +1279,14 @@ def build_training_dataset(
         lineage_by_relation[relation] = lineage_by_relation.get(relation, 0) + 1
     outcome_status_counts: dict[str, int] = {}
     outcome_source_counts: dict[str, int] = {}
+    evidence_status_counts: dict[str, int] = {}
+    evidence_feature_counts = {
+        "with_output": 0,
+        "with_failure_evidence": 0,
+        "with_tokens": 0,
+        "with_cost_usd": 0,
+        "with_latency_ms": 0,
+    }
     prompt_renderer_counts: dict[str, int] = {}
     for spawn in spawn_executions:
         outcome = spawn.get("outcome") or {}
@@ -1156,6 +1297,40 @@ def build_training_dataset(
         runtime = spawn.get("runtime") if isinstance(spawn.get("runtime"), dict) else {}
         renderer = str(runtime.get("abilityPromptRenderer") or "unrecorded")
         prompt_renderer_counts[renderer] = prompt_renderer_counts.get(renderer, 0) + 1
+        evidence = (
+            spawn.get("execution_evidence")
+            if isinstance(spawn.get("execution_evidence"), dict)
+            else {}
+        )
+        evidence_status = str(evidence.get("status") or "unavailable")
+        evidence_status_counts[evidence_status] = evidence_status_counts.get(evidence_status, 0) + 1
+        latest_evidence = evidence.get("latest_evidence") or {}
+        latest_ledger = evidence.get("latest_ledger") or {}
+        ledger_records = evidence.get("ledger") if isinstance(evidence.get("ledger"), list) else []
+        if latest_evidence.get("output") or latest_ledger.get("output"):
+            evidence_feature_counts["with_output"] += 1
+        if latest_evidence.get("success") is False:
+            evidence_feature_counts["with_failure_evidence"] += 1
+        if any(
+            record.get("tokens_in") is not None
+            or record.get("tokens_out") is not None
+            or record.get("tokens_total") is not None
+            for record in ledger_records
+            if isinstance(record, dict)
+        ):
+            evidence_feature_counts["with_tokens"] += 1
+        if any(
+            record.get("cost_usd") is not None
+            for record in ledger_records
+            if isinstance(record, dict)
+        ):
+            evidence_feature_counts["with_cost_usd"] += 1
+        if any(
+            record.get("latency_ms") is not None
+            for record in ledger_records
+            if isinstance(record, dict)
+        ):
+            evidence_feature_counts["with_latency_ms"] += 1
     ability_summary = {
         "executions": len(spawn_executions),
         "single_ability_executions": sum(1 for s in spawn_executions if s.get("ability_count") == 1),
@@ -1164,6 +1339,8 @@ def build_training_dataset(
         ),
         "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
         "outcome_source_counts": dict(sorted(outcome_source_counts.items())),
+        "execution_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
+        "execution_evidence": dict(evidence_feature_counts),
         "executions_with_decisions": sum(
             1 for s in spawn_executions if s.get("related_decision_ids")
         ),
@@ -1317,6 +1494,9 @@ def build_training_dataset(
             "decision_links": "spawn_executions[].related_decision_ids links decisions by task_id (subject.id/context.task_id) or session_id (subject.type=session/context.session_id); decisions.jsonl carries task_id/session_id context for direct join",
             "outcome_source": "facet.work_record facts first (latest work run verdict pass/fail, settlement state fallback, joined by task_id); fallback tide.task_event facts joined by resolved task_id (execution task_id or explicit tide.session_opened lookup for missing task_id); unavailable is explicit when unobserved",
             "outcome_sources": ["facet.work_record", "tide.task_event"],
+            "execution_evidence_field": "execution_evidence (per-task work evidence/ledger records joined by task_id; unavailable is explicit; newest 20 records per kind kept with truncated flag)",
+            "execution_evidence_sources": ["facet.work_record"],
+            "execution_evidence_kinds": ["evidence", "ledger"],
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
             "single_ability_filter": "ability_count == 1",

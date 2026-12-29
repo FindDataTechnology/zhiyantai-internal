@@ -747,3 +747,32 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - `export-training --from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29-ability-v3 --include-incomplete`：`dataset_id=obs-train-d839eab7909d230e`，`records=751`、`decisions=3465`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=5`；`ability_audit={checked:5, valid:5, exported:5, invalid:0}`；`ability_summary={executions:5, single:4, multi:1, outcome_status_counts:{failed:1, passed:1, unavailable:3}, outcome_source_counts:{facet.work_record:2, tide.task_event:3}, prompt_renderer_counts:{ability-context/2:3, unrecorded:2}, executions_with_decisions:0, executions_with_inferred_task_link:0, lineage_edges:4, lineage_by_relation:{deprecate:1, split:3}}`。
 - 磁盘 digest 与 manifest 一致：`spawn_executions.jsonl` `1159ab6975c4d9b762cc8c9b1810cca1406042983579e4a548224460fa7a68eb`、`ability_snapshots.jsonl` `7bfe3af4…`、`ability_lineage.jsonl` `58ac4e72…`。
 - 保留缺口：3 条早期 dogfood 执行（手动种入、非真实 work 生命周期）仍 `unavailable`；后续新增真实 `facet work` 执行的 outcome 会按 task_id 自动关联。
+
+## 28. Ability 训练数据 v4：work evidence/ledger 采集与执行证据导出（2026-12-29）
+
+### 28.1 采集器扩展（`work` 0.2.0）
+
+- `collect_work` 从只采集 `run`/`settlement` 扩展为采集 `fleet.work_records` 的全部执行类记录：`evidence`（执行器 success/output/error/failureClass/retryable/verdict items）、`ledger`（tokensIn/tokensOut/tokens/costUsd/latency/model/provider/run_id/output）、`run`、`settlement`；仍以 `seq` 为幂等键、窗口 `[now-days, now]`，缺表仍显式 `source_table_missing` gap + degraded。
+- 事实契约 `facet.work_record` 未变（`record_seq/kind/task_id/at_ms/record`），collector version 升至 `0.2.0`，已采旧 facts 自动兼容。
+- CLI help 更新为 evidence/ledger/run/settlement；`scripts/bench_obs_local_collect.sh` 每小时 `collect-work` 自动采齐四类记录。
+- 测试 `pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py`（`DATABASE_URL=postgresql://chengsishi@127.0.0.1:5432/postgres`）→ **28 passed**。
+
+### 28.2 导出执行证据（`execution_evidence`）
+
+- `export.py` 的 `_work_task_outcomes` 升级为 `_work_task_details`：按 `task_id` 同时派生 `outcome` 与 `execution_evidence`；每类记录按 `(at_ms, record_seq)` 排序保留最新 20 条，超出时 `truncated=true`（不静默丢弃）。
+- `spawn_executions.jsonl` 每条记录新增 `execution_evidence`：
+  - `source=facet.work_record`、`task_id`、`status=available|unavailable`、`records_observed`、`counts={evidence,ledger,run,settlement}`、`latest_evidence`、`latest_ledger`、`evidence[]`、`ledger[]`、`truncated`；
+  - evidence 项含 `success/output/error/failure_class/retryable/facts/verdict_outcome/verdict_failed_ids/verdict_unknown_ids`；
+  - ledger 项含 `run_id/outcome/tool/kind/executor/provider/model/tokens_in/tokens_out/tokens_total/cost_usd/latency_ms/output/started_at/ended_at/ts/source`；
+  - 无任何 work 记录的执行仍显式 `status=unavailable, source=null, records_observed=0`，不伪造 0 指标。
+- `manifest.ability_summary` 新增 `execution_evidence_status_counts` 与 `execution_evidence={with_output, with_failure_evidence, with_tokens, with_cost_usd, with_latency_ms}`；`manifest.ability_join` 新增 `execution_evidence_field/execution_evidence_sources/execution_evidence_kinds`。
+
+### 28.3 本机 live 重采与导出
+
+- `collect-work --work-dsn postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet --days 30`：produced **963**（窗口内 evidence/ledger/run/settlement 全量），`facts_total_after=84885`，`health=ok, gaps=[]`（v3 只采 run/settlement 时为 483）。
+- 导出 `--from 2026-12-21 --to 2026-12-29 --include-incomplete --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29-ability-v4`：`dataset_id=obs-train-6e414ff133e8e6be`，`records=751`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=5`；`ability_summary.execution_evidence_status_counts={available:2, unavailable:3}`、`execution_evidence={with_output:1, with_failure_evidence:1, with_tokens:0, with_cost_usd:0, with_latency_ms:2}`。
+- 真实 dogfood 证据已入导出：
+  - `e8093827-d635-449e-b8ca-a0f7994a5fb9`：latest_evidence `success=false`、`failure_class=infra_failed`、`retryable=true`、`error="ACP initialize failed: ACP agent exited (code 1, signal null)"`、`verdict_failed_ids=["ran","out"]`；counts `{evidence:1,ledger:1,run:1,settlement:1}`；
+  - `673cbe06-96d9-4bec-bb87-04a8b70b720c`：latest_evidence `success=true`、`output="fake acp ok"`、`verdict_outcome=pass`、`facts.stopReason=end_turn`；ledger `latency_ms=0`（fake ACP 真实写值，tokens/cost 为 null 不补 0）。
+- 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `95a908193c0a2f0e25ccd464921e5320e91a513db9c37ab246fc8023a93f96db`（`ability_snapshots.jsonl`/`ability_lineage.jsonl` 与前版一致）。
+- 保留边界：`execution_evidence` 当前包含最新输出/失败分类/verdict 项与 token/cost/latency 字段，不含完整多轮会话 transcript 与 prompt 原文（框架 `promptDigest`/`promptChars` 仍固定在 `runtime`）；后续可继续把 ACP 会话 transcript 与真实多轮 tool loop 纳入证据。

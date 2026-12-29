@@ -1318,6 +1318,14 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "multi_ability_executions": 1,
         "outcome_status_counts": {"passed": 2, "unavailable": 1},
         "outcome_source_counts": {"tide.task_event": 3},
+        "execution_evidence_status_counts": {"unavailable": 3},
+        "execution_evidence": {
+            "with_output": 0,
+            "with_failure_evidence": 0,
+            "with_tokens": 0,
+            "with_cost_usd": 0,
+            "with_latency_ms": 0,
+        },
         "executions_with_decisions": 3,
         "executions_with_inferred_task_link": 1,
         "prompt_renderer_counts": {"ability-context/2": 1, "unrecorded": 2},
@@ -3075,6 +3083,31 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 # work-task-3: no Tide event; a real work run pass is enough.
                 ("run", "work-task-3", decided_ms + 2000, {"taskId": "work-task-3", "at": decided_ms + 2000, "state": "committed", "verdict": "pass", "executor": "harness", "executorKind": "harness"}),
                 ("settlement", "work-task-3", decided_ms + 2000, {"taskId": "work-task-3", "at": decided_ms + 2000, "state": "committed", "reason": "one_shot"}),
+                # Evidence + ledger carry real output/failure class and token/cost/latency.
+                ("evidence", "work-task-1", decided_ms + 1000, {
+                    "taskId": "work-task-1", "at": decided_ms + 1000, "executor": "harness", "kind": "harness",
+                    "evidence": {
+                        "success": False, "output": "", "facts": {"harness": "acp", "failureClass": "infra_failed"},
+                        "evidence": {"failureClass": "infra_failed", "retryable": True},
+                        "error": "ACP initialize failed", "failureClass": "infra_failed", "retryable": True,
+                    },
+                    "verdict": {"outcome": "fail", "items": [{"id": "ran", "outcome": "fail"}], "failed": [{"id": "ran", "outcome": "fail"}], "unknown": []},
+                }),
+                ("ledger", "work-task-1", decided_ms + 1000, {
+                    "run": "work-task-1:1", "id": "work-task-1:1", "taskId": "work-task-1", "outcome": "fail",
+                    "tool": "harness", "kind": "harness", "executor": "harness", "provider": "test", "model": "test-model",
+                    "tokensIn": 120, "tokensOut": 30, "tokens": 150, "costUsd": 0.0012, "latency": 450, "output": "",
+                }),
+                ("evidence", "work-task-3", decided_ms + 2000, {
+                    "taskId": "work-task-3", "at": decided_ms + 2000, "executor": "harness", "kind": "harness",
+                    "evidence": {"success": True, "output": "fake acp ok", "facts": {"harness": "acp", "stopReason": "end_turn"}},
+                    "verdict": {"outcome": "pass", "items": [{"id": "ran", "outcome": "pass"}], "failed": [], "unknown": []},
+                }),
+                ("ledger", "work-task-3", decided_ms + 2000, {
+                    "run": "work-task-3:1", "id": "work-task-3:1", "taskId": "work-task-3", "outcome": "pass",
+                    "tool": "harness", "kind": "harness", "executor": "harness", "provider": "test", "model": "test-model",
+                    "tokensIn": 100, "tokensOut": 80, "tokens": 180, "costUsd": 0.002, "latency": 900, "output": "fake acp ok",
+                }),
                 # Outside the collection window must be ignored.
                 ("run", "work-task-1", decided_ms - 40 * 86_400_000, {"taskId": "work-task-1", "state": "committed", "verdict": "pass"}),
             ]
@@ -3086,13 +3119,13 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
 
     collected = collect_work(conn, work_dsn=dsn + "?schema=fleet", tenant_id="finddata", days=30, now_ms=now_ms)
     conn.commit()
-    assert collected["facts"]["produced"] == 4
-    assert collected["facts"]["source_counts"]["work_records_total"] == 5
-    assert collected["facts"]["source_counts"]["work_records_in_window"] == 4
+    assert collected["facts"]["produced"] == 8
+    assert collected["facts"]["source_counts"]["work_records_total"] == 9
+    assert collected["facts"]["source_counts"]["work_records_in_window"] == 8
     assert collected["health"] == {"status": "ok", "gaps": []}
     again = collect_work(conn, work_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
     conn.commit()
-    assert again["facts"]["produced"] == 4
+    assert again["facts"]["produced"] == 8
 
     dataset = obs_export.build_training_dataset(
         conn,
@@ -3118,5 +3151,41 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "facet.work_record": 2,
         "tide.task_event": 1,
     }
+    assert manifest["ability_summary"]["execution_evidence_status_counts"] == {
+        "available": 2,
+        "unavailable": 1,
+    }
+    assert manifest["ability_summary"]["execution_evidence"] == {
+        "with_output": 1,
+        "with_failure_evidence": 1,
+        "with_tokens": 2,
+        "with_cost_usd": 2,
+        "with_latency_ms": 2,
+    }
+    failed_evidence = spawns["exec-work-override"]["execution_evidence"]
+    assert failed_evidence["source"] == "facet.work_record"
+    assert failed_evidence["status"] == "available"
+    assert failed_evidence["records_observed"] == 4
+    assert failed_evidence["counts"] == {"evidence": 1, "ledger": 1, "run": 1, "settlement": 1}
+    assert failed_evidence["latest_evidence"]["success"] is False
+    assert failed_evidence["latest_evidence"]["failure_class"] == "infra_failed"
+    assert failed_evidence["latest_evidence"]["retryable"] is True
+    assert failed_evidence["latest_evidence"]["verdict_outcome"] == "fail"
+    assert failed_evidence["latest_evidence"]["verdict_failed_ids"] == ["ran"]
+    assert failed_evidence["latest_ledger"]["tokens_in"] == 120
+    assert failed_evidence["latest_ledger"]["tokens_out"] == 30
+    assert failed_evidence["latest_ledger"]["cost_usd"] == 0.0012
+    assert failed_evidence["latest_ledger"]["latency_ms"] == 450
+    passed_evidence = spawns["exec-work-only"]["execution_evidence"]
+    assert passed_evidence["latest_evidence"]["output"] == "fake acp ok"
+    assert passed_evidence["latest_evidence"]["success"] is True
+    assert passed_evidence["latest_ledger"]["tokens_total"] == 180
+    unavailable = spawns["exec-work-tide-fallback"]["execution_evidence"]
+    assert unavailable["status"] == "unavailable"
+    assert unavailable["source"] is None
+    assert unavailable["records_observed"] == 0
+    assert unavailable["latest_evidence"] is None
     assert manifest["ability_join"]["outcome_sources"] == ["facet.work_record", "tide.task_event"]
     assert "facet.work_record" in manifest["ability_join"]["outcome_source"]
+    assert manifest["ability_join"]["execution_evidence_sources"] == ["facet.work_record"]
+    assert manifest["ability_join"]["execution_evidence_kinds"] == ["evidence", "ledger"]

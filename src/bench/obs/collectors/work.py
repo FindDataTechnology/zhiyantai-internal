@@ -4,11 +4,13 @@ Source of truth is the shared FACET work ledger (``fleet.work_records`` in the
 ``facet_work`` database; work-session spawns record their ``task_id`` from the
 same work task). Records are append-only and keyed by ``seq``.
 
-Only outcome-bearing kinds (``run`` and ``settlement``) are collected; an
-empty/missing table is an explicit gap and never coerced into a zero. Outcome
-derivation from these facts lives in ``export.py`` (``_work_task_outcomes``),
-so real ``facet work`` pass/fail verdicts can be joined to ability spawn
-executions by ``task_id``.
+All execution-bearing kinds are collected: ``evidence`` (executor output,
+verdict items/failures), ``ledger`` (tokens/cost/latency/model), ``run`` and
+``settlement`` (state/verdict/reason). An empty/missing table is an explicit
+gap and never coerced into a zero. Outcome and evidence derivation from these
+facts lives in ``export.py`` (``_work_task_details``), so real ``facet work``
+pass/fail verdicts, outputs, failure classes and token/cost/latency can be
+joined to ability spawn executions by ``task_id``.
 """
 
 from __future__ import annotations
@@ -28,9 +30,9 @@ from .. import store
 from ..contracts import iso_utc
 
 COLLECTOR_ID = "work"
-COLLECTOR_VERSION = "0.1.0"
+COLLECTOR_VERSION = "0.2.0"
 WORK_RECORD_SCHEMA = "facet.work_record"
-WORK_KINDS = ("run", "settlement")
+WORK_KINDS = ("evidence", "ledger", "run", "settlement")
 SH_TZ = ZoneInfo("Asia/Shanghai")
 OWNER = {
     "domain_id": "platform",
@@ -89,7 +91,7 @@ def collect_work(
     days: int = 30,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
-    """Ingest work-record run/settlement facts within ``[now-days, now]``."""
+    """Ingest work-record evidence/ledger/run/settlement facts within ``[now-days, now]``."""
     store.set_tenant(obs_conn, tenant_id)
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     now_dt = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc)
