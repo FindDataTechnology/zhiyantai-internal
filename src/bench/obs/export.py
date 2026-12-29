@@ -32,6 +32,21 @@ ABILITY_SNAPSHOT_RECORD_SCHEMA = "bench-observation-ability-snapshot.v1"
 ABILITY_LINEAGE_RECORD_SCHEMA = "bench-observation-ability-lineage.v1"
 SPAWN_EXECUTION_RECORD_SCHEMA = "bench-observation-spawn-execution.v1"
 TRAINING_MANIFEST_SCHEMA = "bench-observation-training-manifest.v1"
+TRAINING_SAMPLE_SCHEMA = "bench-observation-training-sample.v1"
+TRAINING_SIGNALS_SCHEMA = "bench-observation-training-signals.v1"
+TRAINING_SAMPLE_FLAGS = (
+    "single_ability",
+    "multi_ability",
+    "outcome_passed",
+    "outcome_failed",
+    "with_error_transcript",
+    "with_tool_events",
+    "with_observed_usage",
+    "with_observed_cost",
+    "with_observed_latency",
+    "with_build_sha",
+    "with_prompt_digest",
+)
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
 
@@ -1012,6 +1027,285 @@ def _build_decision_summaries(
     return summaries
 
 
+
+
+def _obs_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _training_signals(spawn: dict[str, Any]) -> dict[str, Any]:
+    """Normalize observed latency/tokens/cost with explicit provenance.
+
+    Transcript observations take precedence over work-ledger observations;
+    a missing value stays null.  Zero values reported by a harness (e.g.
+    opencode) are preserved as observed zeros and distinguishable by source.
+    """
+    transcript = (
+        spawn.get("execution_transcript")
+        if isinstance(spawn.get("execution_transcript"), dict)
+        else {}
+    )
+    entries = (
+        transcript.get("entries") if isinstance(transcript.get("entries"), list) else []
+    )
+    dict_entries = [entry for entry in entries if isinstance(entry, dict)]
+
+    latency_ms: Optional[float] = None
+    latency_source: Optional[str] = None
+    observed_durations = []
+    for entry in dict_entries:
+        value = _obs_number(entry.get("duration_ms"))
+        if value is not None and value >= 0:
+            observed_durations.append(value)
+    if observed_durations:
+        latency_ms = sum(observed_durations)
+        latency_source = "transcript.duration_ms"
+    else:
+        evidence = (
+            spawn.get("execution_evidence")
+            if isinstance(spawn.get("execution_evidence"), dict)
+            else {}
+        )
+        latest_ledger = (
+            evidence.get("latest_ledger")
+            if isinstance(evidence.get("latest_ledger"), dict)
+            else {}
+        )
+        value = _obs_number(latest_ledger.get("latency_ms"))
+        if value is not None:
+            latency_ms = value
+            latency_source = "execution_evidence.latest_ledger.latency_ms"
+
+    tokens: Optional[dict[str, Any]] = None
+    tokens_source: Optional[str] = None
+    token_input: list[float] = []
+    token_output: list[float] = []
+    token_total: list[float] = []
+    turns_with_usage = 0
+    for entry in dict_entries:
+        usage = entry.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        inp = _obs_number(usage.get("inputTokens"))
+        if inp is None:
+            inp = _obs_number(usage.get("input_tokens"))
+        out = _obs_number(usage.get("outputTokens"))
+        if out is None:
+            out = _obs_number(usage.get("output_tokens"))
+        total = _obs_number(usage.get("totalTokens"))
+        if total is None:
+            total = _obs_number(usage.get("total_tokens"))
+        if inp is None and out is None and total is None:
+            continue
+        turns_with_usage += 1
+        if inp is not None:
+            token_input.append(inp)
+        if out is not None:
+            token_output.append(out)
+        if total is not None:
+            token_total.append(total)
+    if turns_with_usage:
+        tokens = {
+            "input": sum(token_input) if token_input else None,
+            "output": sum(token_output) if token_output else None,
+            "total": sum(token_total) if token_total else None,
+            "turns_observed": turns_with_usage,
+        }
+        tokens_source = "transcript.usage"
+    else:
+        evidence = (
+            spawn.get("execution_evidence")
+            if isinstance(spawn.get("execution_evidence"), dict)
+            else {}
+        )
+        latest_ledger = (
+            evidence.get("latest_ledger")
+            if isinstance(evidence.get("latest_ledger"), dict)
+            else {}
+        )
+        inp = _obs_number(latest_ledger.get("tokens_in"))
+        out = _obs_number(latest_ledger.get("tokens_out"))
+        total = _obs_number(latest_ledger.get("tokens_total"))
+        if inp is not None or out is not None or total is not None:
+            tokens = {
+                "input": inp,
+                "output": out,
+                "total": total,
+                "turns_observed": None,
+            }
+            tokens_source = "execution_evidence.latest_ledger.tokens"
+
+    cost: Optional[dict[str, Any]] = None
+    cost_source: Optional[str] = None
+    cost_amounts: list[float] = []
+    cost_currencies: set[str] = set()
+    for entry in dict_entries:
+        raw_cost = entry.get("cost")
+        amount: Optional[float] = None
+        currency: Optional[str] = None
+        if isinstance(raw_cost, dict):
+            amount = _obs_number(raw_cost.get("amount"))
+            raw_currency = raw_cost.get("currency")
+            if isinstance(raw_currency, str) and raw_currency:
+                currency = raw_currency
+        else:
+            amount = _obs_number(raw_cost)
+        if amount is None:
+            continue
+        cost_amounts.append(amount)
+        if currency:
+            cost_currencies.add(currency)
+    if cost_amounts:
+        if len(cost_currencies) <= 1:
+            cost = {
+                "amount": sum(cost_amounts),
+                "currency": next(iter(cost_currencies)) if cost_currencies else None,
+            }
+        else:
+            cost = {
+                "amount": None,
+                "currency": None,
+                "currencies": sorted(cost_currencies),
+            }
+        cost_source = "transcript.cost"
+    else:
+        evidence = (
+            spawn.get("execution_evidence")
+            if isinstance(spawn.get("execution_evidence"), dict)
+            else {}
+        )
+        latest_ledger = (
+            evidence.get("latest_ledger")
+            if isinstance(evidence.get("latest_ledger"), dict)
+            else {}
+        )
+        amount = _obs_number(latest_ledger.get("cost_usd"))
+        if amount is not None:
+            cost = {"amount": amount, "currency": "USD"}
+            cost_source = "execution_evidence.latest_ledger.cost_usd"
+
+    return {
+        "schema": TRAINING_SIGNALS_SCHEMA,
+        "latency_ms": latency_ms,
+        "latency_source": latency_source,
+        "tokens": tokens,
+        "tokens_source": tokens_source,
+        "cost": cost,
+        "cost_source": cost_source,
+    }
+
+
+def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic training-sample completeness classification.
+
+    complete: task input prompt + observed outcome + transcript response with
+    no transcript error.
+    partial: at least one of task input prompt, observed outcome or transcript
+    is present, but the sample is not complete (missing component, error turn,
+    empty response or unavailable outcome).
+    unusable: none of task input prompt, observed outcome or transcript exists.
+    The tier is derived only from observed fields; ability_count == 1 is
+    reported separately as a flag/filter, never baked into the tier.
+    """
+    task_input = (
+        spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
+    )
+    prompt = task_input.get("prompt")
+    has_task_input = (
+        task_input.get("status") == "available"
+        and isinstance(prompt, str)
+        and bool(prompt.strip())
+    )
+    outcome = spawn.get("outcome") if isinstance(spawn.get("outcome"), dict) else {}
+    outcome_status = str(outcome.get("status") or "unavailable")
+    has_outcome = outcome_status not in ("", "unknown", "unavailable")
+    transcript = (
+        spawn.get("execution_transcript")
+        if isinstance(spawn.get("execution_transcript"), dict)
+        else {}
+    )
+    entries = (
+        transcript.get("entries") if isinstance(transcript.get("entries"), list) else []
+    )
+    dict_entries = [entry for entry in entries if isinstance(entry, dict)]
+    has_transcript = transcript.get("status") == "available" and bool(dict_entries)
+    has_response = any(
+        isinstance(entry.get("response"), str) and entry.get("response").strip()
+        for entry in dict_entries
+    )
+    has_error = any(bool(entry.get("error")) for entry in dict_entries)
+    has_tool_events = any(bool(entry.get("tool_events")) for entry in dict_entries)
+    has_build_sha = any(bool(entry.get("build_sha")) for entry in dict_entries)
+    has_prompt_digest = any(
+        bool(entry.get("system_prompt_digest")) for entry in dict_entries
+    )
+
+    missing: list[str] = []
+    if not has_task_input:
+        missing.append("task_input_prompt")
+    if not has_outcome:
+        missing.append("outcome")
+    if not has_transcript:
+        missing.append("transcript")
+    elif not has_response:
+        missing.append("transcript_response")
+
+    if has_task_input and has_outcome and has_response and not has_error:
+        tier = "complete"
+    elif has_task_input or has_outcome or has_transcript:
+        tier = "partial"
+    else:
+        tier = "unusable"
+
+    signals = (
+        spawn.get("training_signals")
+        if isinstance(spawn.get("training_signals"), dict)
+        else _training_signals(spawn)
+    )
+    flags: set[str] = set()
+    if spawn.get("ability_count") == 1:
+        flags.add("single_ability")
+    else:
+        flags.add("multi_ability")
+    if has_outcome:
+        if outcome_status == "passed":
+            flags.add("outcome_passed")
+        elif outcome_status == "failed":
+            flags.add("outcome_failed")
+    if has_error:
+        flags.add("with_error_transcript")
+    if has_tool_events:
+        flags.add("with_tool_events")
+    if isinstance(signals.get("tokens"), dict):
+        flags.add("with_observed_usage")
+    if isinstance(signals.get("cost"), dict):
+        flags.add("with_observed_cost")
+    if signals.get("latency_ms") is not None:
+        flags.add("with_observed_latency")
+    if has_build_sha:
+        flags.add("with_build_sha")
+    if has_prompt_digest:
+        flags.add("with_prompt_digest")
+
+    return {
+        "schema": TRAINING_SAMPLE_SCHEMA,
+        "tier": tier,
+        "single_ability": spawn.get("ability_count") == 1,
+        "has_task_input": has_task_input,
+        "has_outcome": has_outcome,
+        "outcome_status": outcome_status if has_outcome else None,
+        "outcome_scope": "task" if has_outcome else None,
+        "has_transcript": has_transcript,
+        "has_response": has_response,
+        "has_tool_events": has_tool_events,
+        "has_error_transcript": has_error,
+        "missing": missing,
+        "flags": sorted(flags),
+    }
+
+
 def build_training_dataset(
     conn,
     *,
@@ -1540,6 +1834,8 @@ def build_training_dataset(
         if session_id:
             related.update(decision_ids_by_session.get(session_id, []))
         spawn["related_decision_ids"] = sorted(related)
+        spawn["training_signals"] = _training_signals(spawn)
+        spawn["training_sample"] = _training_sample(spawn)
     spawn_executions.sort(
         key=lambda r: (r["bucket"], r["created_at"], r["spawn_execution_id"])
     )
@@ -1618,6 +1914,21 @@ def build_training_dataset(
         "by_surface": {},
         "by_harness": {},
         "by_ability": {},
+    }
+    sample_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    sample_single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    sample_missing_counts = {
+        "task_input_prompt": 0,
+        "outcome": 0,
+        "transcript": 0,
+        "transcript_response": 0,
+    }
+    sample_flag_counts = {flag: 0 for flag in TRAINING_SAMPLE_FLAGS}
+    signal_feature_counts = {"with_latency": 0, "with_tokens": 0, "with_cost": 0}
+    signal_source_counts: dict[str, dict[str, int]] = {
+        "latency": {},
+        "tokens": {},
+        "cost": {},
     }
 
     def _cov_inc(dim: str, key: Any, status: str) -> None:
@@ -1783,6 +2094,49 @@ def build_training_dataset(
         abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
         if spawn.get("ability_count") == 1 and abilities and isinstance(abilities[0], dict):
             _cov_inc("by_ability", abilities[0].get("ability_id"), transcript_status)
+        sample = (
+            spawn.get("training_sample")
+            if isinstance(spawn.get("training_sample"), dict)
+            else {}
+        )
+        tier = str(sample.get("tier") or "unusable")
+        if tier not in sample_tier_counts:
+            tier = "unusable"
+        sample_tier_counts[tier] += 1
+        if sample.get("single_ability") is True:
+            sample_single_tier_counts[tier] += 1
+        for item in sample.get("missing") if isinstance(sample.get("missing"), list) else []:
+            if item in sample_missing_counts:
+                sample_missing_counts[item] += 1
+        for flag in sample.get("flags") if isinstance(sample.get("flags"), list) else []:
+            if flag in sample_flag_counts:
+                sample_flag_counts[flag] += 1
+        signals = (
+            spawn.get("training_signals")
+            if isinstance(spawn.get("training_signals"), dict)
+            else {}
+        )
+        if signals.get("latency_ms") is not None:
+            signal_feature_counts["with_latency"] += 1
+        if signals.get("latency_source"):
+            src = str(signals["latency_source"])
+            signal_source_counts["latency"][src] = (
+                signal_source_counts["latency"].get(src, 0) + 1
+            )
+        if isinstance(signals.get("tokens"), dict):
+            signal_feature_counts["with_tokens"] += 1
+        if signals.get("tokens_source"):
+            src = str(signals["tokens_source"])
+            signal_source_counts["tokens"][src] = (
+                signal_source_counts["tokens"].get(src, 0) + 1
+            )
+        if isinstance(signals.get("cost"), dict):
+            signal_feature_counts["with_cost"] += 1
+        if signals.get("cost_source"):
+            src = str(signals["cost_source"])
+            signal_source_counts["cost"][src] = (
+                signal_source_counts["cost"].get(src, 0) + 1
+            )
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -1936,6 +2290,18 @@ def build_training_dataset(
         "ability_summary": ability_summary,
         "ability_training_quality": {
             "execution_transcript": transcript_quality,
+            "training_samples": {
+                "tier_counts": dict(sorted(sample_tier_counts.items())),
+                "single_ability_tier_counts": dict(sorted(sample_single_tier_counts.items())),
+                "missing_counts": dict(sorted(sample_missing_counts.items())),
+                "flag_counts": dict(sorted(sample_flag_counts.items())),
+            },
+            "training_signals": {
+                **signal_feature_counts,
+                "latency_source_counts": dict(sorted(signal_source_counts["latency"].items())),
+                "tokens_source_counts": dict(sorted(signal_source_counts["tokens"].items())),
+                "cost_source_counts": dict(sorted(signal_source_counts["cost"].items())),
+            },
             "by_space": {
                 k: dict(sorted(v.items()))
                 for k, v in sorted(transcript_coverage["by_space"].items())
@@ -1989,6 +2355,8 @@ def build_training_dataset(
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
+            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from task_input prompt + observed work/tide task outcome + transcript response/error; outcome_scope=task makes clear outcome is task-scoped latest verdict, not attempt-scoped; flags expose single_ability/tool_events/provenance; no synthetic labels)",
+            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null, observed zero preserved)",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
             "enforced_binding": "none",

@@ -3416,6 +3416,188 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "entries_with_system_prompt_digest": 2,
         "entries_with_surface": 2,
     }
+    assert spawns["exec-work-override"]["training_signals"] == {
+        "schema": "bench-observation-training-signals.v1",
+        "latency_ms": 10,
+        "latency_source": "transcript.duration_ms",
+        "tokens": {"input": 50, "output": 15, "total": 65, "turns_observed": 2},
+        "tokens_source": "transcript.usage",
+        "cost": {"amount": 0.0005, "currency": "USD"},
+        "cost_source": "transcript.cost",
+    }
+    assert spawns["exec-work-override"]["training_sample"] == {
+        "schema": "bench-observation-training-sample.v1",
+        "tier": "complete",
+        "single_ability": True,
+        "has_task_input": True,
+        "has_outcome": True,
+        "outcome_status": "failed",
+        "outcome_scope": "task",
+        "has_transcript": True,
+        "has_response": True,
+        "has_tool_events": True,
+        "has_error_transcript": False,
+        "missing": [],
+        "flags": [
+            "outcome_failed",
+            "single_ability",
+            "with_build_sha",
+            "with_observed_cost",
+            "with_observed_latency",
+            "with_observed_usage",
+            "with_prompt_digest",
+            "with_tool_events",
+        ],
+    }
+    assert spawns["exec-work-tide-fallback"]["training_signals"] == {
+        "schema": "bench-observation-training-signals.v1",
+        "latency_ms": None,
+        "latency_source": None,
+        "tokens": None,
+        "tokens_source": None,
+        "cost": None,
+        "cost_source": None,
+    }
+    assert spawns["exec-work-tide-fallback"]["training_sample"] == {
+        "schema": "bench-observation-training-sample.v1",
+        "tier": "partial",
+        "single_ability": True,
+        "has_task_input": False,
+        "has_outcome": True,
+        "outcome_status": "passed",
+        "outcome_scope": "task",
+        "has_transcript": False,
+        "has_response": False,
+        "has_tool_events": False,
+        "has_error_transcript": False,
+        "missing": ["task_input_prompt", "transcript"],
+        "flags": ["outcome_passed", "single_ability"],
+    }
+    assert spawns["exec-work-only"]["training_signals"] == {
+        "schema": "bench-observation-training-signals.v1",
+        "latency_ms": 900,
+        "latency_source": "execution_evidence.latest_ledger.latency_ms",
+        "tokens": {"input": 100, "output": 80, "total": 180, "turns_observed": None},
+        "tokens_source": "execution_evidence.latest_ledger.tokens",
+        "cost": {"amount": 0.002, "currency": "USD"},
+        "cost_source": "execution_evidence.latest_ledger.cost_usd",
+    }
+    assert spawns["exec-work-only"]["training_sample"]["tier"] == "partial"
+    assert spawns["exec-work-only"]["training_sample"]["missing"] == ["transcript"]
+    assert spawns["exec-work-only"]["training_sample"]["flags"] == [
+        "outcome_passed",
+        "single_ability",
+        "with_observed_cost",
+        "with_observed_latency",
+        "with_observed_usage",
+    ]
+    assert manifest["ability_training_quality"]["training_samples"] == {
+        "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+        "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+        "missing_counts": {
+            "outcome": 0,
+            "task_input_prompt": 1,
+            "transcript": 2,
+            "transcript_response": 0,
+        },
+        "flag_counts": {
+            "multi_ability": 0,
+            "outcome_failed": 1,
+            "outcome_passed": 2,
+            "single_ability": 3,
+            "with_build_sha": 1,
+            "with_error_transcript": 0,
+            "with_observed_cost": 2,
+            "with_observed_latency": 2,
+            "with_observed_usage": 2,
+            "with_prompt_digest": 1,
+            "with_tool_events": 1,
+        },
+    }
+    assert manifest["ability_training_quality"]["training_signals"] == {
+        "with_latency": 2,
+        "with_tokens": 2,
+        "with_cost": 2,
+        "latency_source_counts": {
+            "execution_evidence.latest_ledger.latency_ms": 1,
+            "transcript.duration_ms": 1,
+        },
+        "tokens_source_counts": {
+            "execution_evidence.latest_ledger.tokens": 1,
+            "transcript.usage": 1,
+        },
+        "cost_source_counts": {
+            "execution_evidence.latest_ledger.cost_usd": 1,
+            "transcript.cost": 1,
+        },
+    }
+    zero_signals = obs_export._training_signals(
+        {
+            "execution_transcript": {
+                "status": "available",
+                "entries": [
+                    {
+                        "duration_ms": 0,
+                        "usage": {
+                            "inputTokens": 0,
+                            "outputTokens": 0,
+                            "totalTokens": 0,
+                        },
+                        "cost": {"amount": 0, "currency": "USD"},
+                        "error": "boom",
+                    }
+                ],
+            }
+        }
+    )
+    assert zero_signals["latency_ms"] == 0
+    assert zero_signals["tokens"]["total"] == 0
+    assert zero_signals["cost"] == {"amount": 0, "currency": "USD"}
+    error_sample = obs_export._training_sample(
+        {
+            "ability_count": 2,
+            "task_input": {"status": "available", "prompt": "p"},
+            "outcome": {"status": "passed"},
+            "execution_transcript": {
+                "status": "available",
+                "entries": [
+                    {
+                        "response": "",
+                        "error": "boom",
+                        "tool_events": [],
+                        "duration_ms": 0,
+                        "usage": {"totalTokens": 0},
+                        "cost": {"amount": 0, "currency": "USD"},
+                    }
+                ],
+            },
+            "training_signals": zero_signals,
+        }
+    )
+    assert error_sample["tier"] == "partial"
+    assert error_sample["missing"] == ["transcript_response"]
+    assert "multi_ability" in error_sample["flags"]
+    assert "with_error_transcript" in error_sample["flags"]
+    unusable_sample = obs_export._training_sample(
+        {
+            "ability_count": 2,
+            "task_input": {"status": "unavailable"},
+            "outcome": {"status": "unavailable"},
+            "execution_transcript": {"status": "unavailable", "entries": []},
+            "training_signals": {
+                "latency_ms": None,
+                "tokens": None,
+                "cost": None,
+            },
+        }
+    )
+    assert unusable_sample["tier"] == "unusable"
+    assert unusable_sample["missing"] == [
+        "task_input_prompt",
+        "outcome",
+        "transcript",
+    ]
+    assert unusable_sample["flags"] == ["multi_ability"]
     coverage = manifest["ability_training_quality"]
     assert coverage["by_space"] == {
         "space-a": {"available": 1, "unavailable": 1, "total": 2},
@@ -3448,6 +3630,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert manifest["ability_join"]["execution_evidence_sources"] == ["facet.work_record"]
     assert manifest["ability_join"]["execution_evidence_kinds"] == ["evidence", "ledger"]
     assert manifest["ability_join"]["task_input_sources"] == ["facet.work_task"]
+    assert "training_sample" in manifest["ability_join"]["training_sample_field"]
+    assert "training_signals" in manifest["ability_join"]["training_signals_field"]
     assert manifest["ability_join"]["execution_transcript_sources"] == ["facet.work_record"]
     assert manifest["ability_join"]["execution_transcript_kinds"] == ["transcript"]
     assert "execution_id" in manifest["ability_join"]["execution_transcript_match"]
