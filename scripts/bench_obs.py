@@ -338,6 +338,35 @@ def cmd_merge_export(args) -> int:
     return 0 if result["validation"].get("valid") else 1
 
 
+def cmd_diff_export(args) -> int:
+    try:
+        result = obs_export.diff_training_exports(args.left, args.right)
+    except ValueError as exc:
+        print(f"diff-export: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _print(result)
+    validation = result.get("validation", {})
+    if not (
+        validation.get("left", {}).get("valid")
+        and validation.get("right", {}).get("valid")
+    ):
+        return 1
+    if args.fail_on_regression and result.get("regressions"):
+        print(
+            f"diff-export: {len(result['regressions'])} regression(s) found",
+            file=sys.stderr,
+        )
+        return 3
+    return 0
+
+
 def cmd_health(args) -> int:
     try:
         with store.connect(args.dsn or None) as conn:
@@ -654,6 +683,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--on-conflict", choices=["error", "delta"], default="error")
     p.set_defaults(func=cmd_merge_export)
+
+    p = sub.add_parser(
+        "diff-export",
+        help="compare two training export directories (row/split/leakage/coverage/manifest deltas) without source queries",
+    )
+    p.add_argument("--left", required=True, help="old (left) export directory")
+    p.add_argument("--right", required=True, help="new (right) export directory")
+    p.add_argument("--out", default=None, help="optional path to write the diff JSON")
+    p.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="exit 3 when regressions are detected (eligible decrease, leakage increase, new empty/below-minimum splits, invalid right export)",
+    )
+    p.set_defaults(func=cmd_diff_export)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)

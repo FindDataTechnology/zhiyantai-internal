@@ -5524,6 +5524,133 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert cli_merged_manifest["dataset_id"] == merged["dataset_id"]
     assert cli_merged_manifest["merge_provenance"]["parent_chain_verified"] is True
 
+    # Export diff: split/leakage changes between group_key and prompt basis, merge equivalence, tamper and CLI.
+    diff_prompt = obs_export.diff_training_exports(base_dir, written_la["out_dir"])
+    assert diff_prompt["schema"] == obs_export.TRAINING_DIFF_SCHEMA
+    assert diff_prompt["changes"]["dataset_changed"] is True
+    assert diff_prompt["changes"]["split_config"]["basis"] == ["group_key", "prompt"]
+    assert diff_prompt["changes"]["split_config"]["min_rows_per_split"] == [1, 1]
+    assert diff_prompt["changes"]["leakage_cross_split_clusters"]["prompt"] == {
+        "left": 1,
+        "right": 0,
+    }
+    assert diff_prompt["changes"]["leakage_cross_split_clusters"]["task_input"] == {
+        "left": 1,
+        "right": 0,
+    }
+    assert diff_prompt["changes"]["files"]["records"]["added_count"] == 0
+    assert diff_prompt["changes"]["files"]["records"]["changed_count"] == 0
+    assert diff_prompt["changes"]["files"]["spawn_executions"]["changed_count"] == 4
+    assert diff_prompt["changes"]["files"]["training_rows"]["changed_count"] == 2
+    assert diff_prompt["changes"]["training_row_split_changes"]["split_changed_count"] >= 1
+    assert diff_prompt["changes"]["training_row_split_changes"]["component_changed_count"] == 2
+    assert any(r.startswith("new_empty_splits:") for r in diff_prompt["regressions"])
+    assert diff_prompt["validation"]["left"]["valid"] is True
+    assert diff_prompt["validation"]["right"]["valid"] is True
+
+    diff_merge = obs_export.diff_training_exports(base_dir, merged["out_dir"])
+    assert diff_merge["changes"]["dataset_changed"] is True
+    for file_key in ("records", "decisions", "ability_snapshots", "ability_lineage", "spawn_executions", "training_rows"):
+        assert diff_merge["changes"]["files"][file_key]["added_count"] == 0
+        assert diff_merge["changes"]["files"][file_key]["removed_count"] == 0
+        assert diff_merge["changes"]["files"][file_key]["changed_count"] == 0
+    assert diff_merge["changes"]["training_row_split_changes"]["split_changed_count"] == 0
+    assert diff_merge["regressions"] == []
+
+    # Legacy left export without split_coverage remains valid and does not create false coverage regressions.
+    import shutil
+    legacy_cov_dir = tmp_path / "diff-legacy-no-coverage"
+    shutil.copytree(base_dir, legacy_cov_dir)
+    legacy_cov_manifest = json.loads((legacy_cov_dir / "manifest.json").read_text(encoding="utf-8"))
+    legacy_cov_manifest.pop("split_coverage")
+    (legacy_cov_dir / "manifest.json").write_text(json.dumps(legacy_cov_manifest), encoding="utf-8")
+    legacy_cov_validation = obs_export.validate_training_export(legacy_cov_dir)
+    assert legacy_cov_validation["valid"] is True
+    assert "manifest has no split_coverage block (legacy export)" in legacy_cov_validation["warnings"]
+    diff_legacy = obs_export.diff_training_exports(legacy_cov_dir, base_dir)
+    assert diff_legacy["validation"]["left"]["valid"] is True
+    assert diff_legacy["regressions"] == []
+
+    tampered_copy = tmp_path / "diff-tampered"
+    shutil.copytree(base_dir, tampered_copy)
+    tampered_rows = [
+        json.loads(line)
+        for line in (tampered_copy / "training_rows.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    tampered_rows[0]["response"] = "tampered-response"
+    (tampered_copy / "training_rows.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in tampered_rows) + "\n",
+        encoding="utf-8",
+    )
+    diff_tampered = obs_export.diff_training_exports(base_dir, tampered_copy)
+    assert diff_tampered["validation"]["right"]["valid"] is False
+    assert diff_tampered["changes"]["files"]["training_rows"]["changed_count"] == 1
+    assert diff_tampered["changes"]["files"]["training_rows"]["changed_samples"][0]["changed_fields"] == [
+        "response"
+    ]
+    assert any(r.startswith("right_export_invalid:") for r in diff_tampered["regressions"])
+
+    diff_out_path = tmp_path / "diff-cli.json"
+    cli_diff = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "diff-export",
+            "--left",
+            str(base_dir),
+            "--right",
+            str(written_la["out_dir"]),
+            "--out",
+            str(diff_out_path),
+            "--fail-on-regression",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_diff.returncode == 3, cli_diff.stderr
+    cli_diff_payload = json.loads(diff_out_path.read_text(encoding="utf-8"))
+    assert cli_diff_payload["changes"]["files"]["training_rows"]["changed_count"] == 2
+    assert cli_diff_payload["changes"]["leakage_cross_split_clusters"]["prompt"] == {
+        "left": 1,
+        "right": 0,
+    }
+    cli_diff_clean = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "diff-export",
+            "--left",
+            str(base_dir),
+            "--right",
+            str(merged["out_dir"]),
+            "--fail-on-regression",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_diff_clean.returncode == 0, cli_diff_clean.stderr
+    cli_diff_invalid = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "diff-export",
+            "--left",
+            str(base_dir),
+            "--right",
+            str(tampered_copy),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_diff_invalid.returncode == 1, cli_diff_invalid.stderr
+
     # Incremental export applies the watermark across ability layers and records lineage metadata.
     incremental = obs_export.build_training_dataset(
         conn,

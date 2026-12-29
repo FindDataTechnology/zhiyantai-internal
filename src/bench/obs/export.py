@@ -5323,6 +5323,443 @@ def merge_training_exports(
     }
 
 
+TRAINING_DIFF_SCHEMA = "bench-observation-training-diff.v1"
+TRAINING_DIFF_POLICY = {
+    "scope": "content-level diff of two validated training export directories (left=old, right=new); no semantic equivalence or quality judgement",
+    "row_keys": INCREMENTAL_EXPORT_POLICY["row_keys"],
+    "decision_summary_keys": ["tenant_id", "domain", "bucket"],
+    "changed_row_fields": "top-level field names whose JSON values differ between left and right for the same row key",
+    "split_changes": "training_rows with same sample_key whose split/group_key/split_group_key differs between left and right",
+    "regression_rules": [
+        "eligible_rows_decreased",
+        "leakage_cross_split_increased",
+        "new_empty_splits",
+        "new_below_minimum_splits",
+        "right_export_invalid",
+    ],
+    "sample_limit": 50,
+}
+DIFF_SAMPLE_LIMIT = 50
+DIFF_FILE_SPECS = (
+    ("records", "records", ("record_id",)),
+    ("decisions", "decisions", ("decision_id",)),
+    ("decision_summaries", "decision_summaries", ("tenant_id", "domain", "bucket")),
+    ("ability_snapshots", "ability_snapshots", ("ability_id", "version", "digest")),
+    ("ability_lineage", "ability_lineage", ("relation_id",)),
+    ("spawn_executions", "spawn_executions", ("spawn_execution_id",)),
+    ("training_rows", "training_rows", ("sample_key",)),
+)
+
+
+def _diff_key_list(keys: list[str], limit: int = DIFF_SAMPLE_LIMIT) -> tuple[list[str], bool]:
+    return keys[:limit], len(keys) > limit
+
+
+def _diff_jsonl_rows(
+    left_rows: list[dict[str, Any]],
+    right_rows: list[dict[str, Any]],
+    *,
+    key_fields: tuple[str, ...],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    left_map = {_merge_record_key(row, key_fields): row for row in left_rows}
+    right_map = {_merge_record_key(row, key_fields): row for row in right_rows}
+    added = sorted(set(right_map) - set(left_map))
+    removed = sorted(set(left_map) - set(right_map))
+    changed_items: list[dict[str, Any]] = []
+    unchanged = 0
+    for key in sorted(set(left_map) & set(right_map)):
+        if left_map[key] == right_map[key]:
+            unchanged += 1
+            continue
+        left = left_map[key]
+        right = right_map[key]
+        changed_fields = sorted(
+            field
+            for field in set(left) | set(right)
+            if left.get(field) != right.get(field)
+        )
+        changed_items.append(
+            {
+                "key": json.loads(key),
+                "changed_fields": changed_fields,
+            }
+        )
+    added_samples, added_truncated = _diff_key_list(added)
+    removed_samples, removed_truncated = _diff_key_list(removed)
+    changed_samples = changed_items[:DIFF_SAMPLE_LIMIT]
+    summary = {
+        "key_fields": list(key_fields),
+        "left_rows": len(left_rows),
+        "right_rows": len(right_rows),
+        "added_count": len(added),
+        "removed_count": len(removed),
+        "changed_count": len(changed_items),
+        "unchanged_count": unchanged,
+        "added_keys": added_samples,
+        "added_keys_truncated": added_truncated,
+        "removed_keys": removed_samples,
+        "removed_keys_truncated": removed_truncated,
+        "changed_samples": changed_samples,
+        "changed_samples_truncated": len(changed_items) > DIFF_SAMPLE_LIMIT,
+    }
+    return summary, changed_items
+
+
+def _manifest_diff_summary(manifest: dict[str, Any]) -> dict[str, Any]:
+    counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
+    ready = manifest.get("training_ready") if isinstance(manifest.get("training_ready"), dict) else {}
+    split_manifest = (
+        manifest.get("split_manifest") if isinstance(manifest.get("split_manifest"), dict) else {}
+    )
+    coverage = (
+        manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
+    )
+    leakage = (
+        manifest.get("training_leakage")
+        if isinstance(manifest.get("training_leakage"), dict)
+        else {}
+    )
+    dedupe = (
+        manifest.get("content_dedupe") if isinstance(manifest.get("content_dedupe"), dict) else {}
+    )
+    versioning = (
+        manifest.get("dataset_versioning")
+        if isinstance(manifest.get("dataset_versioning"), dict)
+        else {}
+    )
+
+    def _leak_bucket(kind: str) -> dict[str, Any]:
+        block = leakage.get(kind) if isinstance(leakage.get(kind), dict) else {}
+        return {
+            "cross_split_cluster_count": block.get("cross_split_cluster_count"),
+            "cross_split_row_count": block.get("cross_split_row_count"),
+        }
+
+    def _dedupe_bucket(kind: str) -> dict[str, Any]:
+        block = dedupe.get(kind) if isinstance(dedupe.get(kind), dict) else {}
+        return {
+            k: block.get(k)
+            for k in (
+                "with_fingerprint",
+                "without_fingerprint",
+                "distinct_fingerprints",
+                "duplicate_cluster_count",
+                "duplicate_spawn_count",
+                "cross_group_cluster_count",
+                "cross_group_spawn_count",
+            )
+        }
+
+    coverage_splits = {}
+    for split_name in ("train", "validation", "test"):
+        block = (
+            coverage.get("splits", {}).get(split_name)
+            if isinstance(coverage.get("splits"), dict)
+            else None
+        )
+        if isinstance(block, dict):
+            coverage_splits[split_name] = {
+                "status": block.get("status"),
+                "eligible_rows": block.get("eligible_rows"),
+                "shortfall": block.get("shortfall"),
+            }
+    components = (
+        split_manifest.get("split_components")
+        if isinstance(split_manifest.get("split_components"), dict)
+        else {}
+    )
+    return {
+        "dataset_id": manifest.get("dataset_id"),
+        "generated_at": manifest.get("generated_at"),
+        "export_mode": versioning.get("export_mode"),
+        "export_contract": (
+            manifest.get("contract_version", {}).get("export_contract")
+            if isinstance(manifest.get("contract_version"), dict)
+            else None
+        ),
+        "counts": {
+            k: counts.get(k)
+            for k in (
+                "records",
+                "decisions",
+                "decision_summaries",
+                "ability_snapshots",
+                "spawn_executions",
+                "ability_lineage",
+                "training_rows",
+            )
+        },
+        "training_ready": {
+            "eligible_count": ready.get("eligible_count"),
+            "excluded_count": ready.get("excluded_count"),
+            "rows_by_split": dict(sorted((ready.get("rows_by_split") or {}).items())),
+            "rows_by_ability_version": dict(
+                sorted((ready.get("rows_by_ability_version") or {}).items())
+            ),
+            "exclusion_reason_counts": dict(
+                sorted((ready.get("exclusion_reason_counts") or {}).items())
+            ),
+        },
+        "split": {
+            "seed": split_manifest.get("seed"),
+            "basis": split_manifest.get("basis") or ("group_key" if split_manifest else None),
+            "ratios": split_manifest.get("ratios"),
+            "sample_counts": dict(sorted((split_manifest.get("sample_counts") or {}).items())),
+            "group_counts": dict(sorted((split_manifest.get("group_counts") or {}).items())),
+            "component_count": split_manifest.get("component_count"),
+            "multi_group_cluster_count": components.get("multi_group_cluster_count"),
+        },
+        "split_coverage": {
+            "present": bool(coverage),
+            "minimum_rows_per_split": coverage.get("minimum_rows_per_split"),
+            "empty_splits": list(coverage.get("empty_splits") or []),
+            "below_minimum_splits": list(coverage.get("below_minimum_splits") or []),
+            "splits": coverage_splits,
+        },
+        "training_leakage": {
+            "present": bool(leakage),
+            "task_input": _leak_bucket("task_input"),
+            "prompt": _leak_bucket("prompt"),
+        },
+        "content_dedupe": {
+            "task_input": _dedupe_bucket("task_input"),
+            "prompt": _dedupe_bucket("prompt"),
+        },
+    }
+
+
+def _diff_int_delta(left: Any, right: Any) -> Any:
+    if isinstance(left, int) and isinstance(right, int):
+        return right - left
+    if isinstance(left, dict) and isinstance(right, dict):
+        return {
+            key: _diff_int_delta(left.get(key), right.get(key))
+            for key in sorted(set(left) | set(right))
+        }
+    return None
+
+
+def _training_row_split_changes(
+    left_rows: list[dict[str, Any]], right_rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    left_map = {str(row.get("sample_key")): row for row in left_rows if row.get("sample_key")}
+    right_map = {str(row.get("sample_key")): row for row in right_rows if row.get("sample_key")}
+    split_changes: list[dict[str, Any]] = []
+    group_changes = 0
+    component_changes = 0
+    for sample_key in sorted(set(left_map) & set(right_map)):
+        left = left_map[sample_key]
+        right = right_map[sample_key]
+        split_changed = left.get("split") != right.get("split")
+        group_changed = left.get("group_key") != right.get("group_key")
+        component_changed = left.get("split_group_key") != right.get("split_group_key")
+        if not (split_changed or group_changed or component_changed):
+            continue
+        if group_changed:
+            group_changes += 1
+        if component_changed:
+            component_changes += 1
+        ability = right.get("ability") if isinstance(right.get("ability"), dict) else {}
+        split_changes.append(
+            {
+                "sample_key": sample_key,
+                "ability": (
+                    f"{ability.get('ability_id')}@{ability.get('version')}"
+                    if ability.get("ability_id") and ability.get("version")
+                    else None
+                ),
+                "split_changed": split_changed,
+                "left_split": left.get("split"),
+                "right_split": right.get("split"),
+                "group_key_changed": group_changed,
+                "left_group_key": left.get("group_key"),
+                "right_group_key": right.get("group_key"),
+                "component_changed": component_changed,
+                "left_split_group_key": left.get("split_group_key"),
+                "right_split_group_key": right.get("split_group_key"),
+            }
+        )
+    return {
+        "split_changed_count": sum(1 for item in split_changes if item["split_changed"]),
+        "group_key_changed_count": group_changes,
+        "component_changed_count": component_changes,
+        "samples": split_changes[:DIFF_SAMPLE_LIMIT],
+        "samples_truncated": len(split_changes) > DIFF_SAMPLE_LIMIT,
+    }
+
+
+def _diff_regressions(
+    left_summary: dict[str, Any],
+    right_summary: dict[str, Any],
+    right_validation: dict[str, Any],
+) -> list[str]:
+    regressions: list[str] = []
+    left_ready = left_summary.get("training_ready", {})
+    right_ready = right_summary.get("training_ready", {})
+    if (
+        isinstance(left_ready.get("eligible_count"), int)
+        and isinstance(right_ready.get("eligible_count"), int)
+        and right_ready["eligible_count"] < left_ready["eligible_count"]
+    ):
+        regressions.append(
+            f"eligible_rows_decreased: {left_ready['eligible_count']} -> {right_ready['eligible_count']}"
+        )
+    left_leak = left_summary.get("training_leakage", {})
+    right_leak = right_summary.get("training_leakage", {})
+    for kind in ("task_input", "prompt"):
+        left_block = left_leak.get(kind) if isinstance(left_leak.get(kind), dict) else {}
+        right_block = right_leak.get(kind) if isinstance(right_leak.get(kind), dict) else {}
+        left_count = left_block.get("cross_split_cluster_count")
+        right_count = right_block.get("cross_split_cluster_count")
+        if isinstance(left_count, int) and isinstance(right_count, int) and right_count > left_count:
+            regressions.append(
+                f"leakage_cross_split_increased:{kind}: {left_count} -> {right_count}"
+            )
+    left_cov = left_summary.get("split_coverage", {})
+    right_cov = right_summary.get("split_coverage", {})
+    if left_cov.get("present") and right_cov.get("present"):
+        left_empty = set(left_cov.get("empty_splits") or [])
+        right_empty = set(right_cov.get("empty_splits") or [])
+        new_empty = sorted(right_empty - left_empty)
+        if new_empty:
+            regressions.append(f"new_empty_splits: {','.join(new_empty)}")
+        left_below = set(left_cov.get("below_minimum_splits") or [])
+        right_below = set(right_cov.get("below_minimum_splits") or [])
+        new_below = sorted(right_below - left_below)
+        if new_below:
+            regressions.append(f"new_below_minimum_splits: {','.join(new_below)}")
+    if not right_validation.get("valid"):
+        failures = ",".join(str(item) for item in right_validation.get("failed_checks") or [])
+        regressions.append(f"right_export_invalid: {failures}")
+    return regressions
+
+
+def diff_training_exports(left_dir: str | Path, right_dir: str | Path) -> dict[str, Any]:
+    """Compare two training export directories without re-querying source facts."""
+    left_validation = validate_training_export(left_dir)
+    right_validation = validate_training_export(right_dir)
+    left_path = Path(left_dir)
+    right_path = Path(right_dir)
+    left_manifest = json.loads((left_path / "manifest.json").read_text(encoding="utf-8"))
+    right_manifest = json.loads((right_path / "manifest.json").read_text(encoding="utf-8"))
+    left_summary = _manifest_diff_summary(left_manifest)
+    right_summary = _manifest_diff_summary(right_manifest)
+
+    files_diff: dict[str, Any] = {}
+    loaded_rows: dict[str, dict[str, list[dict[str, Any]]]] = {"left": {}, "right": {}}
+
+    def _diff_file_path(root: Path, manifest: dict[str, Any], file_key: str) -> Path:
+        files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        filename = files.get(file_key) if isinstance(files.get(file_key), str) else f"{file_key}.jsonl"
+        return root / filename
+
+    for file_key, manifest_file_key, key_fields in DIFF_FILE_SPECS:
+        for side, directory, manifest in (
+            ("left", left_path, left_manifest),
+            ("right", right_path, right_manifest),
+        ):
+            path = _diff_file_path(directory, manifest, manifest_file_key)
+            loaded_rows[side][file_key] = (
+                _read_jsonl_records(path) if Path(path).exists() else []
+            )
+        summary, _ = _diff_jsonl_rows(
+            loaded_rows["left"][file_key],
+            loaded_rows["right"][file_key],
+            key_fields=key_fields,
+        )
+        files_diff[file_key] = summary
+
+    split_changes = _training_row_split_changes(
+        loaded_rows["left"]["training_rows"], loaded_rows["right"]["training_rows"]
+    )
+    left_ready = left_summary.get("training_ready", {})
+    right_ready = right_summary.get("training_ready", {})
+    left_versions = left_ready.get("rows_by_ability_version") or {}
+    right_versions = right_ready.get("rows_by_ability_version") or {}
+    version_counts_delta = {
+        key: {
+            "left": left_versions.get(key, 0),
+            "right": right_versions.get(key, 0),
+            "delta": right_versions.get(key, 0) - left_versions.get(key, 0),
+        }
+        for key in sorted(set(left_versions) | set(right_versions))
+    }
+    counts_delta = _diff_int_delta(left_summary.get("counts"), right_summary.get("counts")) or {}
+    rows_by_split_delta = _diff_int_delta(
+        left_ready.get("rows_by_split"), right_ready.get("rows_by_split")
+    ) or {}
+    leakage_delta = {
+        kind: {
+            "left": (left_summary.get("training_leakage", {}).get(kind) or {}).get(
+                "cross_split_cluster_count"
+            ),
+            "right": (right_summary.get("training_leakage", {}).get(kind) or {}).get(
+                "cross_split_cluster_count"
+            ),
+        }
+        for kind in ("task_input", "prompt")
+    }
+    regressions = _diff_regressions(left_summary, right_summary, right_validation)
+    return {
+        "schema": TRAINING_DIFF_SCHEMA,
+        "policy": TRAINING_DIFF_POLICY,
+        "left": {"dir": str(left_path), "manifest": left_summary},
+        "right": {"dir": str(right_path), "manifest": right_summary},
+        "changes": {
+            "dataset_changed": left_manifest.get("dataset_id") != right_manifest.get("dataset_id"),
+            "counts_delta": counts_delta,
+            "eligible_rows_delta": (
+                right_ready.get("eligible_count", 0) - left_ready.get("eligible_count", 0)
+                if isinstance(left_ready.get("eligible_count"), int)
+                and isinstance(right_ready.get("eligible_count"), int)
+                else None
+            ),
+            "rows_by_split_delta": rows_by_split_delta,
+            "rows_by_ability_version": version_counts_delta,
+            "leakage_cross_split_clusters": leakage_delta,
+            "split_config": {
+                "basis": [
+                    left_summary.get("split", {}).get("basis"),
+                    right_summary.get("split", {}).get("basis"),
+                ],
+                "seed": [
+                    left_summary.get("split", {}).get("seed"),
+                    right_summary.get("split", {}).get("seed"),
+                ],
+                "min_rows_per_split": [
+                    left_summary.get("split_coverage", {}).get("minimum_rows_per_split"),
+                    right_summary.get("split_coverage", {}).get("minimum_rows_per_split"),
+                ],
+            },
+            "split_coverage": {
+                "left_empty_splits": left_summary.get("split_coverage", {}).get("empty_splits"),
+                "right_empty_splits": right_summary.get("split_coverage", {}).get("empty_splits"),
+                "left_below_minimum_splits": left_summary.get("split_coverage", {}).get(
+                    "below_minimum_splits"
+                ),
+                "right_below_minimum_splits": right_summary.get("split_coverage", {}).get(
+                    "below_minimum_splits"
+                ),
+            },
+            "files": files_diff,
+            "training_row_split_changes": split_changes,
+        },
+        "validation": {
+            "left": {
+                "valid": left_validation.get("valid"),
+                "failed_checks": left_validation.get("failed_checks"),
+                "warnings": left_validation.get("warnings"),
+            },
+            "right": {
+                "valid": right_validation.get("valid"),
+                "failed_checks": right_validation.get("failed_checks"),
+                "warnings": right_validation.get("warnings"),
+            },
+        },
+        "regressions": regressions,
+    }
+
+
 __all__ = [
     "DEFAULT_QUALITY_STATUSES",
     "DOMAIN_ABILITIES",
@@ -5340,4 +5777,5 @@ __all__ = [
     "write_training_dataset",
     "validate_training_export",
     "merge_training_exports",
+    "diff_training_exports",
 ]
