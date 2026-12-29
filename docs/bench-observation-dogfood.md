@@ -721,3 +721,29 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 本机 live 导出：`--from 2026-12-21 --to 2026-12-29 --include-incomplete` → `dataset_id=obs-train-f49683b15099799b`，`records=762`、`decisions=3465`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=3`、`audit={checked:3, valid:3, exported:3, invalid:0}`，`ability_summary={executions:3, single:2, multi:1, outcome_status_counts:{unavailable:3}, executions_with_decisions:0, executions_with_inferred_task_link:0, prompt_renderer_counts:{ability-context/2:1, unrecorded:2}, lineage_edges:4, lineage_by_relation:{deprecate:1, split:3}}`；三份 JSONL sha256 与 manifest 一致（`spawn_executions.jsonl` `65b12e7720e60644ef40dd89a85c1eecbada94dcf6efd060747c42a6f050e5cc`、`ability_snapshots.jsonl` 与 `ability_lineage.jsonl` 同 v1）。
 - API `GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 200：`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=3`，`manifest.ability_summary` 与磁盘一致，`manifest.ability_join` 新增 `task_id_source` / `prompt_renderer_field` 说明。
 - 保留缺口：3 条本机 dogfood 执行的 task_id 尚无真实 `tide.task_event` 观测，outcome 仍显式 `unavailable`；下一步可把 work-session 的 ability 执行接入真实 Tide 任务生命周期，获得真实 passed/failed 标签。
+
+## 27. Ability 训练数据 v3：FACET work 真实 outcome 采集与关联（2026-12-29）
+
+### 27.1 新采集器 `work`（`facet.work_record`）
+
+- 来源：`facet_work` 共享工作账本的 `fleet.work_records`（run/settlement），按 `[now-days, now]` 窗口增量读取 `kind in ('run','settlement')`，以 `seq` 为幂等键。
+- 事实：`schema_name=facet.work_record`，`fact_id=work:record:{seq}`，payload 含 `record_seq/kind/task_id/at_ms/bucket/record`；缺表显式 `source_table_missing` gap 并 degraded，不伪造 0。
+- CLI：`scripts/bench_obs.py collect-work --work-dsn <dsn> --days 30`（自动剥离 FACET work-store 专用 `?schema=fleet` 查询参数供 psycopg 连接，SQL 内显式 `fleet.work_records`）；`scripts/bench_obs_local_collect.sh` 已加入每小时 `collect-work` 步骤；contracts 注册 `facet.work_record` schema。
+- 测试：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py`（带 `database_url=postgresql://chengsishi@127.0.0.1:5432/postgres`）→ **28 passed**；新增覆盖：缺表 degraded gap、窗口过滤、幂等重跑、`?schema=fleet` DSN 兼容。
+
+### 27.2 导出 outcome 关联优先级
+
+- `export.py` 新增 `_work_task_outcomes`：按 `task_id` 读 `facet.work_record` facts；最新 `run.verdict`（`pass`→`passed`、`fail`→`failed`）为权威，`settlement.state` 兜底（`committed`→`done`、`predicate_failed`→`failed`），无记录返回空让上游 fallback。
+- `spawn_executions.jsonl` 的 `outcome` 优先 `facet.work_record`，缺失时 fallback `tide.task_event`；新增 `work_state/work_verdict/executor/executor_kind/reason/latest_at` 字段，`source` 标明来源；无任何观测仍显式 `unavailable`。
+- `manifest.ability_summary` 新增 `outcome_source_counts`；`manifest.ability_join` 更新 `outcome_source` 说明并新增 `outcome_sources=["facet.work_record","tide.task_event"]`。
+
+### 27.3 本机 live 采集与导出
+
+- `collect-ability --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet --days 90`：produced 13（4 versions + 4 relations + 5 spawn executions），`facts_total_after=83881`，health ok。
+- `collect-work --work-dsn postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet --days 30`：produced 483（窗口内全部 run/settlement），health ok, gaps=[]。
+- 本机真实两次 `facet work` dogfood 执行已带真实 pass/fail：
+  - `e8093827-d635-449e-b8ca-a0f7994a5fb9`（task `ability-dogfood-work-v2-20261229`）：outcome `failed`，`source=facet.work_record`，`work_state=predicate_failed`，`work_verdict=fail`，`reason=one_shot`（fake ACP 相对路径 initialize 失败）；
+  - `673cbe06-96d9-4bec-bb87-04a8b70b720c`（task `ability-dogfood-work-v3-20261229`）：outcome `passed`，`source=facet.work_record`，`work_state=committed`，`work_verdict=pass`，`reason=one_shot`（fake ACP 返回 `fake acp ok`，真实 work 验收通过）。
+- `export-training --from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29-ability-v3 --include-incomplete`：`dataset_id=obs-train-d839eab7909d230e`，`records=751`、`decisions=3465`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=5`；`ability_audit={checked:5, valid:5, exported:5, invalid:0}`；`ability_summary={executions:5, single:4, multi:1, outcome_status_counts:{failed:1, passed:1, unavailable:3}, outcome_source_counts:{facet.work_record:2, tide.task_event:3}, prompt_renderer_counts:{ability-context/2:3, unrecorded:2}, executions_with_decisions:0, executions_with_inferred_task_link:0, lineage_edges:4, lineage_by_relation:{deprecate:1, split:3}}`。
+- 磁盘 digest 与 manifest 一致：`spawn_executions.jsonl` `1159ab6975c4d9b762cc8c9b1810cca1406042983579e4a548224460fa7a68eb`、`ability_snapshots.jsonl` `7bfe3af4…`、`ability_lineage.jsonl` `58ac4e72…`。
+- 保留缺口：3 条早期 dogfood 执行（手动种入、非真实 work 生命周期）仍 `unavailable`；后续新增真实 `facet work` 执行的 outcome 会按 task_id 自动关联。

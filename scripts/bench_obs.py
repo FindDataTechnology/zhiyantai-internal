@@ -36,6 +36,7 @@ from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
 from src.bench.obs.collectors.collab import collect_collab  # noqa: E402
 from src.bench.obs.collectors.decisions import collect_decisions  # noqa: E402
 from src.bench.obs.collectors.ability import collect_ability  # noqa: E402
+from src.bench.obs.collectors.work import collect_work  # noqa: E402
 from src.bench.obs.collectors.solution_ops import collect_solution_ops  # noqa: E402
 from src.bench.obs.collectors.pack_agent import collect_pack_agent  # noqa: E402
 from src.bench.obs.collectors.tide import collect_tide, rebuild_snapshots  # noqa: E402
@@ -43,6 +44,7 @@ from src.bench.obs.contracts import validate_catalog  # noqa: E402
 
 DEFAULT_TIDE_DSN = "postgresql://chengsishi@127.0.0.1:5432/tide"
 DEFAULT_FACET_DSN = "postgresql://chengsishi@127.0.0.1:5432/facet"
+DEFAULT_WORK_DSN = "postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet"
 
 
 def _print(payload) -> None:
@@ -152,6 +154,24 @@ def cmd_collect_ability(args) -> int:
         result = collect_ability(
             obs_conn,
             facet_dsn=facet_dsn,
+            tenant_id=args.tenant,
+            days=args.days,
+        )
+    _print(result)
+    return 0
+
+
+def cmd_collect_work(args) -> int:
+    work_dsn = (
+        args.work_dsn
+        or os.environ.get("FACET_WORK_DSN")
+        or os.environ.get("FACET_WORK_STORE_URL")
+        or DEFAULT_WORK_DSN
+    )
+    with store.connect(args.dsn or None) as obs_conn:
+        result = collect_work(
+            obs_conn,
+            work_dsn=work_dsn,
             tenant_id=args.tenant,
             days=args.days,
         )
@@ -427,6 +447,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tenant", default="finddata")
     p.add_argument("--days", type=int, default=90)
     p.set_defaults(func=cmd_collect_ability)
+
+    p = sub.add_parser(
+        "collect-work",
+        help="collect FACET work-store run/settlement outcome records",
+    )
+    p.add_argument("--work-dsn", default=None)
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=30)
+    p.set_defaults(func=cmd_collect_work)
 
     p = sub.add_parser("collect-solution-ops", help="collect existing solution-ops/v1 domain reports")
     p.add_argument("--base-url", default=None, help="FACET HTTP base (default http://127.0.0.1:3155)")

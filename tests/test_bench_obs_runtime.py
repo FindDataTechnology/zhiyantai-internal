@@ -26,6 +26,7 @@ from src.bench.obs.collectors.facet_metrics import collect_facet_metrics
 from src.bench.obs.collectors.tide import collect_tide
 from src.bench.obs.collectors.decisions import collect_decisions
 from src.bench.obs.collectors.ability import collect_ability
+from src.bench.obs.collectors.work import collect_work
 from src.bench.obs.evaluators.tide import DAY_MS, day_start_ms
 from src.web.auth import logto
 from src.web.deps import get_db
@@ -1316,6 +1317,7 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "single_ability_executions": 2,
         "multi_ability_executions": 1,
         "outcome_status_counts": {"passed": 2, "unavailable": 1},
+        "outcome_source_counts": {"tide.task_event": 3},
         "executions_with_decisions": 3,
         "executions_with_inferred_task_link": 1,
         "prompt_renderer_counts": {"ability-context/2": 1, "unrecorded": 2},
@@ -2952,3 +2954,169 @@ def test_collect_solution_ops_fetches_domains_concurrently(temp_db, monkeypatch)
     assert result["facts"]["produced"] == 6
     assert len(result["gaps"]) == 6
     assert result["http"] == {"timeout_s": 7.5, "max_workers": 6}
+
+
+def test_collect_work_outcomes_and_ability_join_priority(temp_db):
+    conn = temp_db["conn"]
+    dsn = temp_db["dsn"]
+    decided_ms = int(datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime(2026, 12, 20, 5, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    # Missing work table is an explicit degraded gap, never silent zero.
+    missing = collect_work(conn, work_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms)
+    conn.commit()
+    assert missing["facts"]["produced"] == 0
+    assert missing["health"]["status"] == "degraded"
+    assert [g["dimension"] for g in missing["health"]["gaps"]] == ["facet.work_records"]
+
+    def ability_fact(suffix: str, schema: str, schema_version: int, fact_id: str, payload: dict):
+        return {
+            "fact_id": fact_id,
+            "event_id": fact_id,
+            "tenant_id": "finddata",
+            "schema_name": schema,
+            "schema_version": schema_version,
+            "occurred_at": datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc),
+            "recorded_at": datetime(2026, 12, 20, 4, 0, 1, tzinfo=timezone.utc),
+            "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+            "source": {"system": "test", "table_or_endpoint": "test", "collector_id": "test", "collector_version": "0.1.0", "record_key": suffix},
+            "subject": {"kind": "spawn_execution", "key": suffix},
+            "dimensions": {"bucket": "2026-12-20"},
+            "payload": payload,
+            "evidence_refs": [],
+        }
+
+    ability_digest = "a" * 64
+    ability_facts = [
+        ability_fact(
+            "legal-research@1.0.0",
+            "ability.snapshot",
+            1,
+            "ability:version:legal-research@1.0.0",
+            {
+                "ability_id": "legal-research",
+                "version": "1.0.0",
+                "digest": ability_digest,
+                "published_at_ms": decided_ms,
+                "bucket": "2026-12-20",
+                "manifest": {"id": "legal-research", "version": "1.0.0"},
+            },
+        )
+    ]
+    spawn_specs = [
+        ("exec-work-override", "work-task-1"),
+        ("exec-work-tide-fallback", "work-task-2"),
+        ("exec-work-only", "work-task-3"),
+    ]
+    for execution_id, task_id in spawn_specs:
+        ability_facts.append(
+            ability_fact(
+                execution_id,
+                "ability.spawn_execution",
+                1,
+                f"ability:spawn_execution:{execution_id}",
+                {
+                    "execution_id": execution_id,
+                    "mount_id": f"mount-{execution_id}",
+                    "ability_count": 1,
+                    "ability_set_digest": "b" * 64,
+                    "abilities": [
+                        {"ability_id": "legal-research", "version": "1.0.0", "digest": ability_digest}
+                    ],
+                    "created_at_ms": decided_ms,
+                    "bucket": "2026-12-20",
+                    "task_id": task_id,
+                    "session_id": f"session-{execution_id}",
+                    "harness": "acp",
+                    "mode": "spawn",
+                    "runtime": {"abilityPromptRenderer": "ability-context/2"},
+                },
+            )
+        )
+    for task_id in ("work-task-1", "work-task-2"):
+        ability_facts.append(
+            {
+                "fact_id": f"tide.task_event:gate:{task_id}",
+                "event_id": f"task_events:gate:{task_id}",
+                "tenant_id": "finddata",
+                "schema_name": "tide.task_event",
+                "schema_version": 1,
+                "occurred_at": datetime(2026, 12, 20, 4, 0, 10, tzinfo=timezone.utc),
+                "recorded_at": datetime(2026, 12, 20, 4, 0, 11, tzinfo=timezone.utc),
+                "owner": {"domain_id": "tide", "workspace_id": "tide-exec", "owner": "tide-team"},
+                "source": {"system": "tide", "table_or_endpoint": "public.task_events", "collector_id": "tide.collector", "collector_version": "0.2.0", "record_key": f"gate:{task_id}"},
+                "subject": {"kind": "task", "key": task_id},
+                "dimensions": {},
+                "payload": {"event_type": "task.gate_settled", "task_id": task_id, "at_ms": decided_ms + 5000, "verdict": "pass"},
+                "evidence_refs": [],
+            }
+        )
+    store.insert_facts(conn, ability_facts)
+    conn.commit()
+
+    with psycopg.connect(dsn, row_factory=dict_row) as source_conn:
+        with source_conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS fleet")
+            cur.execute(
+                """
+                CREATE TABLE fleet.work_records (
+                    seq BIGSERIAL PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    at BIGINT NOT NULL,
+                    json TEXT NOT NULL
+                )
+                """
+            )
+            rows = [
+                # work-task-1: Tide says pass, work run explicitly fails -> work wins.
+                ("run", "work-task-1", decided_ms + 1000, {"taskId": "work-task-1", "at": decided_ms + 1000, "state": "predicate_failed", "verdict": "fail", "executor": "harness", "executorKind": "harness"}),
+                ("settlement", "work-task-1", decided_ms + 1000, {"taskId": "work-task-1", "at": decided_ms + 1000, "state": "predicate_failed", "reason": "one_shot"}),
+                # work-task-3: no Tide event; a real work run pass is enough.
+                ("run", "work-task-3", decided_ms + 2000, {"taskId": "work-task-3", "at": decided_ms + 2000, "state": "committed", "verdict": "pass", "executor": "harness", "executorKind": "harness"}),
+                ("settlement", "work-task-3", decided_ms + 2000, {"taskId": "work-task-3", "at": decided_ms + 2000, "state": "committed", "reason": "one_shot"}),
+                # Outside the collection window must be ignored.
+                ("run", "work-task-1", decided_ms - 40 * 86_400_000, {"taskId": "work-task-1", "state": "committed", "verdict": "pass"}),
+            ]
+            cur.executemany(
+                "INSERT INTO fleet.work_records (kind, task_id, at, json) VALUES (%s,%s,%s,%s)",
+                [(k, t, a, json.dumps(j)) for k, t, a, j in rows],
+            )
+        source_conn.commit()
+
+    collected = collect_work(conn, work_dsn=dsn + "?schema=fleet", tenant_id="finddata", days=30, now_ms=now_ms)
+    conn.commit()
+    assert collected["facts"]["produced"] == 4
+    assert collected["facts"]["source_counts"]["work_records_total"] == 5
+    assert collected["facts"]["source_counts"]["work_records_in_window"] == 4
+    assert collected["health"] == {"status": "ok", "gaps": []}
+    again = collect_work(conn, work_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
+    conn.commit()
+    assert again["facts"]["produced"] == 4
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    manifest = dataset["manifest"]
+    spawns = {s["spawn_execution_id"]: s for s in dataset["spawn_executions"]}
+    assert spawns["exec-work-override"]["outcome"]["status"] == "failed"
+    assert spawns["exec-work-override"]["outcome"]["source"] == "facet.work_record"
+    assert spawns["exec-work-override"]["outcome"]["work_state"] == "predicate_failed"
+    assert spawns["exec-work-override"]["outcome"]["work_verdict"] == "fail"
+    assert spawns["exec-work-override"]["outcome"]["executor_kind"] == "harness"
+    assert spawns["exec-work-override"]["outcome"]["reason"] == "one_shot"
+    assert spawns["exec-work-tide-fallback"]["outcome"]["status"] == "passed"
+    assert spawns["exec-work-tide-fallback"]["outcome"]["source"] == "tide.task_event"
+    assert spawns["exec-work-only"]["outcome"]["status"] == "passed"
+    assert spawns["exec-work-only"]["outcome"]["source"] == "facet.work_record"
+    assert manifest["ability_summary"]["outcome_status_counts"] == {"failed": 1, "passed": 2}
+    assert manifest["ability_summary"]["outcome_source_counts"] == {
+        "facet.work_record": 2,
+        "tide.task_event": 1,
+    }
+    assert manifest["ability_join"]["outcome_sources"] == ["facet.work_record", "tide.task_event"]
+    assert "facet.work_record" in manifest["ability_join"]["outcome_source"]

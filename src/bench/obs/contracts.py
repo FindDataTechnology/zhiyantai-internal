@@ -148,6 +148,10 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
             "bucket",
         ],
     },
+    "facet.work_record": {
+        "version": 1,
+        "required_payload": ["record_seq", "kind", "task_id", "at_ms", "record"],
+    },
 }
 
 _REQUIRED_DEFINITION_FIELDS = [

@@ -385,6 +385,119 @@ def _tide_task_outcomes(
     return out
 
 
+def _work_task_outcomes(
+    conn,
+    *,
+    tenant_id: str,
+    task_ids: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Derive per-task outcomes from collected facet.work_record facts.
+
+    `facet work` runs produce run/settlement records in the shared work ledger
+    keyed by the same task_id a work-session spawn snapshot carries. The latest
+    run's explicit verdict (pass/fail) is authoritative; settlement state is a
+    fallback (`committed` -> done, `predicate_failed` -> failed). No record
+    yields no entry, so callers can fall back to another outcome source and
+    keep `unavailable` explicit.
+    """
+    if not task_ids:
+        return {}
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT fact_id, occurred_at, payload
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'facet.work_record'
+              AND payload->>'task_id' = ANY(%s)
+            ORDER BY occurred_at, fact_id
+            """,
+            (tenant_id, sorted(task_ids)),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+
+    def iso_ms(value: Optional[int]) -> Optional[str]:
+        if value is None:
+            return None
+        return iso_utc(datetime.fromtimestamp(value / 1000.0, tz=timezone.utc))
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        payload = row.get("payload") or {}
+        task_id = str(payload.get("task_id") or "")
+        if not task_id:
+            continue
+        kind = str(payload.get("kind") or "")
+        record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        at_ms = payload.get("at_ms")
+        if at_ms is None:
+            at_ms = _iso_ms(row.get("occurred_at"))
+        if at_ms is None:
+            continue
+        seq = payload.get("record_seq")
+        try:
+            seq_int = int(seq) if seq is not None else 0
+        except (TypeError, ValueError):
+            seq_int = 0
+        entry = grouped.setdefault(task_id, {"count": 0, "runs": [], "settlements": []})
+        entry["count"] += 1
+        item = {"at_ms": int(at_ms), "seq": seq_int, "record": record}
+        if kind == "run":
+            entry["runs"].append(item)
+        elif kind == "settlement":
+            entry["settlements"].append(item)
+
+    out: dict[str, dict[str, Any]] = {}
+    for task_id in sorted(task_ids):
+        entry = grouped.get(task_id)
+        if entry is None:
+            continue
+        runs = sorted(entry["runs"], key=lambda i: (i["at_ms"], i["seq"]))
+        settlements = sorted(entry["settlements"], key=lambda i: (i["at_ms"], i["seq"]))
+        latest_run = runs[-1]["record"] if runs else {}
+        latest_run_at = runs[-1]["at_ms"] if runs else None
+        latest_settlement = settlements[-1]["record"] if settlements else {}
+        latest_settlement_at = settlements[-1]["at_ms"] if settlements else None
+        work_verdict = latest_run.get("verdict") if latest_run.get("verdict") in ("pass", "fail") else None
+        work_state = latest_run.get("state") or latest_settlement.get("state")
+        latest_at = max(
+            [v for v in (latest_run_at, latest_settlement_at) if v is not None],
+            default=None,
+        )
+        settlement_state = latest_settlement.get("state")
+        if work_verdict == "pass":
+            status = "passed"
+        elif work_verdict == "fail":
+            status = "failed"
+        elif work_state == "predicate_failed" or settlement_state == "predicate_failed":
+            status = "failed"
+        elif work_state == "committed" or settlement_state == "committed":
+            status = "done"
+        else:
+            status = "unknown"
+        done = status in ("passed", "failed", "done")
+        executor_kind = latest_run.get("executorKind")
+        if executor_kind is None:
+            executor_kind = latest_run.get("executor_kind")
+        out[task_id] = {
+            "status": status,
+            "gate_verdict": work_verdict,
+            "done": done,
+            "done_at": iso_ms(latest_at) if done else None,
+            "gate_settled_at": iso_ms(latest_run_at) if work_verdict else None,
+            "source": "facet.work_record",
+            "observed_events": entry["count"],
+            "work_state": work_state,
+            "work_verdict": work_verdict,
+            "executor": latest_run.get("executor"),
+            "executor_kind": executor_kind,
+            "reason": latest_settlement.get("reason") if settlements else None,
+            "latest_at": iso_ms(latest_at),
+        }
+    return out
+
+
 def _tide_session_task_ids(
     conn,
     *,
@@ -987,11 +1100,14 @@ def build_training_dataset(
         for linked_session in linked_sessions:
             decision_ids_by_session.setdefault(linked_session, []).append(str(decision["decision_id"]))
     spawn_task_ids = {s["task_id"] for s in spawn_executions if s.get("task_id")}
-    task_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
+    work_outcomes = _work_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
+    tide_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
-        if task_id and task_id in task_outcomes:
-            spawn["outcome"] = task_outcomes[task_id]
+        if task_id and task_id in work_outcomes:
+            spawn["outcome"] = work_outcomes[task_id]
+        elif task_id and task_id in tide_outcomes:
+            spawn["outcome"] = tide_outcomes[task_id]
         related: set[str] = set(decision_ids_by_task.get(task_id, [])) if task_id else set()
         session_id = spawn.get("session_id")
         if session_id:
@@ -1029,10 +1145,14 @@ def build_training_dataset(
         relation = str(edge.get("relation") or "unknown")
         lineage_by_relation[relation] = lineage_by_relation.get(relation, 0) + 1
     outcome_status_counts: dict[str, int] = {}
+    outcome_source_counts: dict[str, int] = {}
     prompt_renderer_counts: dict[str, int] = {}
     for spawn in spawn_executions:
-        outcome_status = str((spawn.get("outcome") or {}).get("status") or "unknown")
+        outcome = spawn.get("outcome") or {}
+        outcome_status = str(outcome.get("status") or "unknown")
         outcome_status_counts[outcome_status] = outcome_status_counts.get(outcome_status, 0) + 1
+        outcome_source = str(outcome.get("source") or "unknown")
+        outcome_source_counts[outcome_source] = outcome_source_counts.get(outcome_source, 0) + 1
         runtime = spawn.get("runtime") if isinstance(spawn.get("runtime"), dict) else {}
         renderer = str(runtime.get("abilityPromptRenderer") or "unrecorded")
         prompt_renderer_counts[renderer] = prompt_renderer_counts.get(renderer, 0) + 1
@@ -1043,6 +1163,7 @@ def build_training_dataset(
             1 for s in spawn_executions if int(s.get("ability_count") or 0) > 1
         ),
         "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
+        "outcome_source_counts": dict(sorted(outcome_source_counts.items())),
         "executions_with_decisions": sum(
             1 for s in spawn_executions if s.get("related_decision_ids")
         ),
@@ -1194,7 +1315,8 @@ def build_training_dataset(
             "task_join_key": "task_id",
             "session_join_key": "session_id",
             "decision_links": "spawn_executions[].related_decision_ids links decisions by task_id (subject.id/context.task_id) or session_id (subject.type=session/context.session_id); decisions.jsonl carries task_id/session_id context for direct join",
-            "outcome_source": "tide.task_event facts joined by resolved task_id (execution task_id or explicit tide.session_opened lookup for missing task_id); unavailable is explicit when unobserved",
+            "outcome_source": "facet.work_record facts first (latest work run verdict pass/fail, settlement state fallback, joined by task_id); fallback tide.task_event facts joined by resolved task_id (execution task_id or explicit tide.session_opened lookup for missing task_id); unavailable is explicit when unobserved",
+            "outcome_sources": ["facet.work_record", "tide.task_event"],
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
             "single_ability_filter": "ability_count == 1",
