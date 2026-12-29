@@ -8429,3 +8429,633 @@ def test_heldout_eval_report_directory_binding_and_legacy_jsonl_compat(tmp_path)
     cli_file_report = json.loads(cli_file.stdout)
     assert "eval_set_manifest_sha256" not in cli_file_report
     assert cli_file_report["report_id"] == file_report["report_id"]
+
+
+# ---------------------------------------------------------------------------
+# v30: active adapter consumption resolution (us-ability-training-adapter-consumption)
+# ---------------------------------------------------------------------------
+
+ACTIVE_ADAPTER_DOCUMENT_KEYS = {
+    "schema",
+    "adapter_id",
+    "adapter_digest",
+    "run_id",
+    "adapter_dir",
+    "base_model",
+    "base_model_revision",
+    "tokenizer",
+    "tokenizer_revision",
+    "adapter_format",
+    "peft_config",
+    "adapter_manifest_digest",
+    "verified_files_digest",
+}
+
+
+def _adapter_consumption_eval_inputs(tmp_path):
+    splits = _heldout_eval_default_splits()
+    eval_rows = []
+    result_rows = []
+    for split in ("train", "validation", "test"):
+        for row in splits[split]:
+            eval_rows.append(
+                {
+                    "sample_key": row["sample_key"],
+                    "ability_id": row["ability"]["ability_id"],
+                    "ability_version": row["ability"]["version"],
+                }
+            )
+            result_rows.append({"sample_key": row["sample_key"], "metrics": {"accuracy": 1.0}})
+    eval_path = tmp_path / "adapter-consumption-eval-set.jsonl"
+    eval_path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in eval_rows),
+        encoding="utf-8",
+    )
+    results_path = tmp_path / "adapter-consumption-results.jsonl"
+    results_path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in result_rows),
+        encoding="utf-8",
+    )
+    gate_path = tmp_path / "adapter-consumption-gate.json"
+    gate_path.write_text(
+        json.dumps({"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 1}),
+        encoding="utf-8",
+    )
+    return eval_path, results_path, gate_path
+
+
+def _adapter_consumption_candidate(
+    tmp_path,
+    package_dir,
+    *,
+    seed,
+    name,
+    eval_path,
+    results_path,
+    gate_path,
+    tokenizer=None,
+    tokenizer_revision=None,
+    peft_config=None,
+):
+    config = {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-30",
+        "adapter_format": "peft-lora",
+        "seed": seed,
+    }
+    if tokenizer is not None:
+        config["tokenizer"] = tokenizer
+    if tokenizer_revision is not None:
+        config["tokenizer_revision"] = tokenizer_revision
+    if peft_config is not None:
+        config["peft_config"] = peft_config
+    job_dir = tmp_path / f"job-{name}"
+    job = obs_loop.build_training_job(package_dir, config, job_dir)
+    adapter_dir = tmp_path / f"adapter-{name}"
+    adapter_dir.mkdir(parents=True, exist_ok=True)
+    canonical = obs_loop._canonical_json({"adapter": name, "seed": seed})
+    (adapter_dir / "adapter.json").write_text(canonical + "\n", encoding="utf-8")
+    (adapter_dir / "weights.bin").write_bytes(
+        hashlib.sha256(f"weights-{name}-{seed}".encode("utf-8")).digest() * 2
+    )
+    manifest = {
+        "schema": obs_loop.ADAPTER_MANIFEST_SCHEMA,
+        "base_model": config["base_model"],
+        "base_model_revision": config["base_model_revision"],
+        "adapter_format": config["adapter_format"],
+        "tokenizer": config.get("tokenizer"),
+        "tokenizer_revision": config.get("tokenizer_revision"),
+        "peft_config": peft_config,
+    }
+    (adapter_dir / "adapter_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / f"run-{name}"
+    run = obs_loop.run_training_job(job_dir, adapter_dir=adapter_dir, out_dir=run_dir)
+    report_path = tmp_path / f"report-{name}.json"
+    report = obs_loop.build_eval_report(run_dir, eval_path, results_path, report_path)
+    return {
+        "job": job,
+        "job_dir": job_dir,
+        "adapter_dir": adapter_dir,
+        "run_dir": run_dir,
+        "run": run,
+        "report_path": report_path,
+        "report": report,
+        "gate_path": gate_path,
+    }
+
+
+def _adapter_consumption_tree(root):
+    root = Path(root)
+    if not root.exists():
+        return {}
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _adapter_consumption_fingerprint(registry_dir, adapter_dirs):
+    fingerprint = {}
+    for rel, sha in _adapter_consumption_tree(registry_dir).items():
+        fingerprint[f"registry/{rel}"] = sha
+    for label, adapter_dir in adapter_dirs:
+        for rel, sha in _adapter_consumption_tree(adapter_dir).items():
+            fingerprint[f"{label}/{rel}"] = sha
+    return fingerprint
+
+
+def _adapter_consumption_run_cli(repo_root, args):
+    import subprocess
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "scripts/bench_obs.py", *args],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_adapter_consumption_resolve_switch_determinism_and_readonly(tmp_path):
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    eval_path, results_path, gate_path = _adapter_consumption_eval_inputs(tmp_path)
+    candidate_a = _adapter_consumption_candidate(
+        tmp_path,
+        package_dir,
+        seed=42,
+        name="a",
+        eval_path=eval_path,
+        results_path=results_path,
+        gate_path=gate_path,
+    )
+    candidate_b = _adapter_consumption_candidate(
+        tmp_path,
+        package_dir,
+        seed=43,
+        name="b",
+        eval_path=eval_path,
+        results_path=results_path,
+        gate_path=gate_path,
+        tokenizer="Qwen/Qwen3-8B-tokenizer",
+        tokenizer_revision="tok-rev-2026-12-30",
+        peft_config={"peft_type": "LORA", "r": 16},
+    )
+    run_a = candidate_a["run"]
+    run_b = candidate_b["run"]
+    adapter_a_dir = candidate_a["adapter_dir"]
+    adapter_b_dir = candidate_b["adapter_dir"]
+    adapter_a_id = run_a["adapter"]["adapter_id"]
+    adapter_b_id = run_b["adapter"]["adapter_id"]
+    assert adapter_a_id != adapter_b_id
+    registry = tmp_path / "registry"
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1. Register A: record gains adapter_dir / run_dir while preserving existing bindings.
+    registered = obs_loop.apply_adapter_gate(
+        registry, candidate_a["run_dir"], candidate_a["report_path"], gate_path
+    )
+    assert registered["passed"] is True and registered["applied"] is True
+    record_a_path = registry / "adapters" / f"{adapter_a_id}.json"
+    record_a = json.loads(record_a_path.read_text(encoding="utf-8"))
+    assert record_a["adapter_dir"] == run_a["adapter_dir"]
+    assert record_a["adapter_dir"] == str(adapter_a_dir.resolve())
+    assert record_a["run_dir"] == str(candidate_a["run_dir"].resolve())
+    assert record_a["adapter_manifest_digest"] == run_a["adapter_manifest_digest"]
+    for field in (
+        "adapter_id",
+        "adapter_digest",
+        "run_id",
+        "job_id",
+        "package",
+        "config_hash",
+        "seed",
+        "base_model",
+        "base_model_revision",
+        "tokenizer",
+        "tokenizer_revision",
+        "adapter_format",
+        "peft_config",
+        "adapter_manifest_digest",
+        "eval_report_id",
+        "eval_report_digest",
+        "gate_id",
+        "gate_passed",
+        "adapter_files",
+        "policy",
+    ):
+        assert field in record_a, field
+    assert record_a["adapter_id"] == adapter_a_id
+    assert record_a["adapter_digest"] == run_a["adapter"]["adapter_digest"]
+    assert record_a["run_id"] == run_a["run_id"]
+    assert record_a["job_id"] == run_a["job_id"]
+    assert record_a["package"]["package_id"] == run_a["package"]["package_id"]
+    assert record_a["package"]["dataset_id"] == run_a["package"]["dataset_id"]
+    assert record_a["config_hash"] == run_a["config_hash"]
+    assert record_a["seed"] == 42
+    assert record_a["tokenizer"] is None and record_a["tokenizer_revision"] is None
+    assert record_a["peft_config"] is None
+    assert record_a["adapter_files"] == run_a["adapter"]["files"]
+    assert record_a["gate_passed"] is True
+    assert obs_loop.validate_adapter_registry(registry)["valid"] is True
+    assert obs_loop.registry_status(registry)["valid"] is True
+
+    # 2. Resolve active A into the 13-key active_adapter.json.
+    out_dir = tmp_path / "outputs"
+    out_a = out_dir / "active-a.json"
+    doc_a = obs_loop.resolve_active_adapter(registry, out_a)
+    assert set(doc_a) == ACTIVE_ADAPTER_DOCUMENT_KEYS
+    assert doc_a["schema"] == "bench-observation-active-adapter.v1"
+    active_a = json.loads((registry / "active.json").read_text(encoding="utf-8"))
+    assert active_a["adapter_id"] == adapter_a_id
+    assert (
+        doc_a["adapter_id"]
+        == record_a["adapter_id"]
+        == active_a["adapter_id"]
+        == run_a["adapter"]["adapter_id"]
+    )
+    assert (
+        doc_a["adapter_digest"]
+        == record_a["adapter_digest"]
+        == run_a["adapter"]["adapter_digest"]
+        == active_a["adapter_digest"]
+    )
+    assert doc_a["run_id"] == record_a["run_id"] == run_a["run_id"] == active_a["run_id"]
+    assert doc_a["adapter_dir"] == record_a["adapter_dir"] == run_a["adapter_dir"]
+    for field in (
+        "base_model",
+        "base_model_revision",
+        "tokenizer",
+        "tokenizer_revision",
+        "adapter_format",
+        "peft_config",
+    ):
+        assert doc_a[field] == record_a[field], field
+        assert doc_a[field] == run_a["adapter_provenance"][field], field
+    assert doc_a["tokenizer"] is None and doc_a["tokenizer_revision"] is None
+    assert doc_a["peft_config"] is None
+    assert (
+        doc_a["adapter_manifest_digest"]
+        == record_a["adapter_manifest_digest"]
+        == run_a["adapter_manifest_digest"]
+        == active_a["adapter_manifest_digest"]
+    )
+    manifest_a_sha = hashlib.sha256((adapter_a_dir / "adapter_manifest.json").read_bytes()).hexdigest()
+    assert doc_a["adapter_manifest_digest"] == manifest_a_sha
+    _, recomputed_digest_a = obs_loop._adapter_files(adapter_a_dir)
+    assert doc_a["verified_files_digest"] == doc_a["adapter_digest"] == recomputed_digest_a
+    expected_bytes_a = (
+        json.dumps(doc_a, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    assert out_a.read_bytes() == expected_bytes_a
+    assert json.loads(out_a.read_text(encoding="utf-8")) == doc_a
+
+    # 3. Determinism: same active/disk state reproduces identical bytes (API + CLI).
+    out_a2 = out_dir / "active-a-2.json"
+    doc_a2 = obs_loop.resolve_active_adapter(registry, out_a2)
+    assert doc_a2 == doc_a
+    assert out_a2.read_bytes() == out_a.read_bytes()
+    obs_loop.resolve_active_adapter(registry, out_a)
+    assert out_a.read_bytes() == expected_bytes_a
+
+    cli_out = out_dir / "active-cli.json"
+    cli = _adapter_consumption_run_cli(
+        repo_root,
+        ["resolve-active-adapter", "--registry", str(registry), "--out", str(cli_out)],
+    )
+    assert cli.returncode == 0, cli.stderr
+    assert cli.stdout == expected_bytes_a.decode("utf-8")
+    assert cli_out.read_bytes() == expected_bytes_a
+
+    # 4. Read-only: resolve only writes --out; registry + adapter files keep fingerprints.
+    adapter_roots = [("adapter-a", adapter_a_dir), ("adapter-b", adapter_b_dir)]
+    fingerprint_before = _adapter_consumption_fingerprint(registry, adapter_roots)
+    tree_before = _adapter_consumption_tree(tmp_path)
+    out_ro = out_dir / "active-ro.json"
+    doc_ro = obs_loop.resolve_active_adapter(registry, out_ro)
+    assert doc_ro == doc_a
+    assert _adapter_consumption_fingerprint(registry, adapter_roots) == fingerprint_before
+    tree_after = _adapter_consumption_tree(tmp_path)
+    added = sorted(set(tree_after) - set(tree_before))
+    changed = sorted(
+        key for key in set(tree_before) & set(tree_after) if tree_before[key] != tree_after[key]
+    )
+    assert added == ["outputs/active-ro.json"]
+    assert changed == []
+
+    # 5. Active pointer switches immediately: promote B, then rollback to A.
+    promoted = obs_loop.apply_adapter_gate(
+        registry, candidate_b["run_dir"], candidate_b["report_path"], gate_path
+    )
+    assert promoted["passed"] is True and promoted["applied"] is True
+    assert promoted["active"]["adapter_id"] == adapter_b_id
+    assert promoted["active"]["previous_adapter_id"] == adapter_a_id
+    out_b = out_dir / "active-b.json"
+    doc_b = obs_loop.resolve_active_adapter(registry, out_b)
+    assert doc_b["adapter_id"] == adapter_b_id
+    assert doc_b["tokenizer"] == "Qwen/Qwen3-8B-tokenizer"
+    assert doc_b["tokenizer_revision"] == "tok-rev-2026-12-30"
+    assert doc_b["peft_config"] == {"peft_type": "LORA", "r": 16}
+    assert (
+        doc_b["verified_files_digest"] == doc_b["adapter_digest"] == run_b["adapter"]["adapter_digest"]
+    )
+    assert out_b.read_bytes() != out_a.read_bytes()
+
+    rolled = obs_loop.rollback_adapter(registry, reason="probe-rollback")
+    assert rolled["active"]["adapter_id"] == adapter_a_id
+    assert rolled["audit_event"]["event"] == "adapter_rolled_back"
+    audit_events = [
+        json.loads(line)
+        for line in (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert audit_events[-1]["event"] == "adapter_rolled_back"
+    out_a_again = out_dir / "active-a-again.json"
+    doc_a_again = obs_loop.resolve_active_adapter(registry, out_a_again)
+    assert doc_a_again == doc_a
+    assert out_a_again.read_bytes() == expected_bytes_a
+
+    # 6. Boundary: no active pointer → NO_ACTIVE_ADAPTER; CLI usage/--help surface.
+    empty_registry = tmp_path / "empty-registry"
+    empty_out = tmp_path / "never-created" / "nested" / "active.json"
+    with pytest.raises(obs_loop.TrainingLoopError) as no_active_exc:
+        obs_loop.resolve_active_adapter(empty_registry, empty_out)
+    assert no_active_exc.value.code == "NO_ACTIVE_ADAPTER"
+    assert not empty_out.exists() and not empty_out.parent.exists()
+
+    cli_no_active = _adapter_consumption_run_cli(
+        repo_root,
+        ["resolve-active-adapter", "--registry", str(empty_registry), "--out", str(empty_out)],
+    )
+    assert cli_no_active.returncode == 1
+    assert "NO_ACTIVE_ADAPTER" in cli_no_active.stderr
+    assert cli_no_active.stdout == ""
+    assert not empty_out.exists() and not empty_out.parent.exists()
+
+    cli_missing_out = _adapter_consumption_run_cli(
+        repo_root, ["resolve-active-adapter", "--registry", str(registry)]
+    )
+    assert cli_missing_out.returncode == 2
+    cli_help = _adapter_consumption_run_cli(repo_root, ["resolve-active-adapter", "--help"])
+    assert cli_help.returncode == 0
+    for token in ("resolve-active-adapter", "--registry", "--out"):
+        assert token in cli_help.stdout
+
+    # 7. apply-eval-gate rejects a run without a non-empty adapter_dir before writing registry.
+    active_bytes_before = (registry / "active.json").read_bytes()
+    audit_bytes_before = (registry / "audit.jsonl").read_bytes()
+    adapters_before = sorted(path.name for path in (registry / "adapters").glob("*.json"))
+    base_run = json.loads((candidate_a["run_dir"] / "training_run.json").read_text(encoding="utf-8"))
+    for label, mutated_adapter_dir in (("missing", None), ("blank", "   ")):
+        bad_run_dir = tmp_path / f"bad-run-{label}"
+        bad_run_dir.mkdir(parents=True, exist_ok=True)
+        bad_run = dict(base_run)
+        if mutated_adapter_dir is None:
+            bad_run.pop("adapter_dir", None)
+        else:
+            bad_run["adapter_dir"] = mutated_adapter_dir
+        (bad_run_dir / "training_run.json").write_text(
+            json.dumps(bad_run, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(obs_loop.TrainingLoopError) as run_invalid_exc:
+            obs_loop.apply_adapter_gate(registry, bad_run_dir, candidate_a["report_path"], gate_path)
+        assert run_invalid_exc.value.code == "RUN_INVALID", label
+        cli_invalid = _adapter_consumption_run_cli(
+            repo_root,
+            [
+                "apply-eval-gate",
+                "--registry",
+                str(registry),
+                "--run",
+                str(bad_run_dir),
+                "--report",
+                str(candidate_a["report_path"]),
+                "--gate",
+                str(gate_path),
+            ],
+        )
+        assert cli_invalid.returncode == 1, label
+        assert "RUN_INVALID" in cli_invalid.stderr, label
+    assert (registry / "active.json").read_bytes() == active_bytes_before
+    assert (registry / "audit.jsonl").read_bytes() == audit_bytes_before
+    assert sorted(path.name for path in (registry / "adapters").glob("*.json")) == adapters_before
+
+
+def test_adapter_consumption_rejects_missing_mutated_provenance_and_recovers(tmp_path):
+    import shutil
+
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    eval_path, results_path, gate_path = _adapter_consumption_eval_inputs(tmp_path)
+    candidate_a = _adapter_consumption_candidate(
+        tmp_path,
+        package_dir,
+        seed=42,
+        name="a",
+        eval_path=eval_path,
+        results_path=results_path,
+        gate_path=gate_path,
+    )
+    candidate_b = _adapter_consumption_candidate(
+        tmp_path,
+        package_dir,
+        seed=43,
+        name="b",
+        eval_path=eval_path,
+        results_path=results_path,
+        gate_path=gate_path,
+    )
+    run_a = candidate_a["run"]
+    run_b = candidate_b["run"]
+    adapter_a_dir = candidate_a["adapter_dir"]
+    adapter_a_id = run_a["adapter"]["adapter_id"]
+    adapter_b_id = run_b["adapter"]["adapter_id"]
+    registry = tmp_path / "registry"
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # Register A → promote B → default rollback (previous) back to A.
+    obs_loop.apply_adapter_gate(registry, candidate_a["run_dir"], candidate_a["report_path"], gate_path)
+    obs_loop.apply_adapter_gate(registry, candidate_b["run_dir"], candidate_b["report_path"], gate_path)
+    rolled = obs_loop.rollback_adapter(registry)
+    assert rolled["active"]["adapter_id"] == adapter_a_id
+    active_path = registry / "active.json"
+    assert json.loads(active_path.read_text(encoding="utf-8"))["adapter_id"] == adapter_a_id
+
+    record_a_path = registry / "adapters" / f"{adapter_a_id}.json"
+    run_a_path = candidate_a["run_dir"] / "training_run.json"
+
+    # guard --out already exists; fresh --out has a non-existent parent directory.
+    guard_dir = tmp_path / "guards"
+    guard_dir.mkdir(parents=True, exist_ok=True)
+    guard_out = guard_dir / "active-guard.json"
+    guard_out.write_bytes(b'{"guard": "keep-bytes"}\n')
+    fresh_out = tmp_path / "fresh-out" / "nested" / "active.json"
+
+    def expect_reject(code, label):
+        guard_before = guard_out.read_bytes()
+        tree_before = _adapter_consumption_tree(tmp_path)
+        fingerprint_before = _adapter_consumption_fingerprint(
+            registry, [("adapter-a", adapter_a_dir)]
+        )
+        with pytest.raises(obs_loop.TrainingLoopError) as api_exc:
+            obs_loop.resolve_active_adapter(registry, guard_out)
+        assert api_exc.value.code == code, f"{label}: {api_exc.value.code}"
+        with pytest.raises(obs_loop.TrainingLoopError) as api_fresh_exc:
+            obs_loop.resolve_active_adapter(registry, fresh_out)
+        assert api_fresh_exc.value.code == code, f"{label}: fresh {api_fresh_exc.value.code}"
+        for out_path, label_out in ((guard_out, "guard"), (fresh_out, "fresh")):
+            cli = _adapter_consumption_run_cli(
+                repo_root,
+                [
+                    "resolve-active-adapter",
+                    "--registry",
+                    str(registry),
+                    "--out",
+                    str(out_path),
+                ],
+            )
+            assert cli.returncode == 1, f"{label}/{label_out}: {cli.stderr}"
+            assert code in cli.stderr, f"{label}/{label_out}: {cli.stderr}"
+            assert cli.stdout == "", f"{label}/{label_out}"
+        assert guard_out.read_bytes() == guard_before, label
+        assert not fresh_out.exists() and not fresh_out.parent.exists(), label
+        assert (
+            _adapter_consumption_fingerprint(registry, [("adapter-a", adapter_a_dir)])
+            == fingerprint_before
+        ), label
+        assert _adapter_consumption_tree(tmp_path) == tree_before, label
+        assert json.loads(active_path.read_text(encoding="utf-8"))["adapter_id"] == adapter_a_id, label
+
+    # (1) missing files → ACTIVE_ADAPTER_MISSING (missing wins over digest drift)
+    weights_path = adapter_a_dir / "weights.bin"
+    weights_original = weights_path.read_bytes()
+    weights_path.unlink()
+    expect_reject("ACTIVE_ADAPTER_MISSING", "missing weights.bin")
+    weights_path.write_bytes(weights_original)
+
+    manifest_path = adapter_a_dir / "adapter_manifest.json"
+    manifest_original = manifest_path.read_bytes()
+    manifest_path.unlink()
+    expect_reject("ACTIVE_ADAPTER_MISSING", "missing adapter_manifest.json")
+    manifest_path.write_bytes(manifest_original)
+
+    # (2) content / digest drift → ACTIVE_ADAPTER_MUTATED
+    weights_path.write_bytes(weights_original + b"tampered")
+    expect_reject("ACTIVE_ADAPTER_MUTATED", "weights content drift")
+    weights_path.write_bytes(weights_original)
+
+    extra_path = adapter_a_dir / "extra.bin"
+    extra_path.write_bytes(b"unrecorded")
+    expect_reject("ACTIVE_ADAPTER_MUTATED", "unrecorded file")
+    extra_path.unlink()
+
+    manifest_path.write_bytes(manifest_original + b" ")
+    expect_reject("ACTIVE_ADAPTER_MUTATED", "manifest bytes drift")
+    manifest_path.write_bytes(manifest_original)
+
+    # (3) provenance / binding mismatches → ACTIVE_ADAPTER_PROVENANCE_MISMATCH
+    record_original = record_a_path.read_bytes()
+    record_doc = json.loads(record_original.decode("utf-8"))
+    record_a_path.write_text(
+        json.dumps({**record_doc, "base_model": "other/base-model"}, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    expect_reject("ACTIVE_ADAPTER_PROVENANCE_MISMATCH", "record base_model mismatch")
+    record_a_path.write_bytes(record_original)
+
+    alias_dir = tmp_path / "adapter-a-alias"
+    shutil.copytree(adapter_a_dir, alias_dir)
+    record_a_path.write_text(
+        json.dumps(
+            {**record_doc, "adapter_dir": str(alias_dir.resolve())},
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    expect_reject("ACTIVE_ADAPTER_PROVENANCE_MISMATCH", "record adapter_dir vs run mismatch")
+    record_a_path.write_bytes(record_original)
+
+    run_original = run_a_path.read_bytes()
+    run_doc = json.loads(run_original.decode("utf-8"))
+    run_a_path.write_text(
+        json.dumps(
+            {
+                **run_doc,
+                "adapter_provenance": {
+                    **run_doc["adapter_provenance"],
+                    "base_model": "other/base-model",
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    expect_reject("ACTIVE_ADAPTER_PROVENANCE_MISMATCH", "run adapter_provenance mismatch")
+    run_a_path.write_bytes(run_original)
+
+    active_original = active_path.read_bytes()
+    active_doc = json.loads(active_original.decode("utf-8"))
+    active_path.write_text(
+        json.dumps({**active_doc, "base_model": "other/base-model"}, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    expect_reject("ACTIVE_ADAPTER_PROVENANCE_MISMATCH", "active base_model mismatch")
+    active_path.write_bytes(active_original)
+
+    # (4) legacy record without adapter_dir/run_dir → ACTIVE_ADAPTER_MISSING, no migration.
+    old_registry = tmp_path / "registry-old"
+    shutil.copytree(registry, old_registry)
+    old_record_path = old_registry / "adapters" / f"{adapter_a_id}.json"
+    old_record = json.loads(old_record_path.read_text(encoding="utf-8"))
+    old_record.pop("adapter_dir", None)
+    old_record.pop("run_dir", None)
+    old_record_path.write_text(
+        json.dumps(old_record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    old_out = tmp_path / "old-out" / "active.json"
+    with pytest.raises(obs_loop.TrainingLoopError) as legacy_exc:
+        obs_loop.resolve_active_adapter(old_registry, old_out)
+    assert legacy_exc.value.code == "ACTIVE_ADAPTER_MISSING"
+    assert not old_out.exists() and not old_out.parent.exists()
+    old_record_after = json.loads(old_record_path.read_text(encoding="utf-8"))
+    assert "adapter_dir" not in old_record_after and "run_dir" not in old_record_after
+
+    # (5) recovery: leave A tampered, resolve fails without moving active, explicit rollback to B resolves.
+    weights_path.write_bytes(weights_original + b"tampered")
+    with pytest.raises(obs_loop.TrainingLoopError) as tampered_a_exc:
+        obs_loop.resolve_active_adapter(registry, tmp_path / "recovered-out" / "should-not-exist.json")
+    assert tampered_a_exc.value.code == "ACTIVE_ADAPTER_MUTATED"
+    assert not (tmp_path / "recovered-out").exists()
+    assert json.loads(active_path.read_text(encoding="utf-8"))["adapter_id"] == adapter_a_id
+
+    cli_rollback = _adapter_consumption_run_cli(
+        repo_root,
+        ["rollback-adapter", "--registry", str(registry), "--to", adapter_b_id],
+    )
+    assert cli_rollback.returncode == 0, cli_rollback.stderr
+    assert json.loads(active_path.read_text(encoding="utf-8"))["adapter_id"] == adapter_b_id
+    recovered_out = tmp_path / "recovered-out" / "active-b.json"
+    doc_recovered = obs_loop.resolve_active_adapter(registry, recovered_out)
+    assert doc_recovered["adapter_id"] == adapter_b_id
+    assert (
+        doc_recovered["verified_files_digest"]
+        == doc_recovered["adapter_digest"]
+        == run_b["adapter"]["adapter_digest"]
+    )
+    record_b = json.loads(
+        (registry / "adapters" / f"{adapter_b_id}.json").read_text(encoding="utf-8")
+    )
+    assert doc_recovered["adapter_dir"] == record_b["adapter_dir"]
+    assert recovered_out.exists()
+    assert json.loads(recovered_out.read_text(encoding="utf-8")) == doc_recovered

@@ -48,6 +48,7 @@ EVAL_REPORT_SCHEMA = "bench-observation-eval-report.v1"
 ADAPTER_GATE_RESULT_SCHEMA = "bench-observation-adapter-gate.v1"
 ADAPTER_RECORD_SCHEMA = "bench-observation-adapter.v1"
 ADAPTER_REGISTRY_SCHEMA = "bench-observation-adapter-registry.v1"
+ACTIVE_ADAPTER_SCHEMA = "bench-observation-active-adapter.v1"
 ADAPTER_PROVENANCE_KEYS = (
     "base_model",
     "base_model_revision",
@@ -567,7 +568,7 @@ def _validate_run_provenance(run: dict[str, Any]) -> dict[str, Any]:
 def _verify_run_adapter(run: dict[str, Any]) -> None:
     adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
     adapter_dir = run.get("adapter_dir")
-    if not adapter_dir:
+    if not isinstance(adapter_dir, str) or not adapter_dir.strip():
         raise TrainingLoopError("RUN_INVALID", "training run has no adapter_dir")
     files, digest = _adapter_files(Path(adapter_dir))
     if digest != adapter.get("adapter_digest"):
@@ -2048,6 +2049,8 @@ def apply_adapter_gate(
         "adapter_digest": adapter.get("adapter_digest"),
         "run_id": run.get("run_id"),
         "job_id": run.get("job_id"),
+        "adapter_dir": run.get("adapter_dir"),
+        "run_dir": str(_resolve_run_dir(run_dir)),
         "package": {
             "package_id": package.get("package_id"),
             "dataset_id": package.get("dataset_id"),
@@ -2359,3 +2362,238 @@ def registry_status(registry_dir: str | Path) -> dict[str, Any]:
         ],
         "audit": registry["audit"],
     }
+
+
+def _resolve_active_adapter_document(registry_dir: str | Path) -> dict[str, Any]:
+    """Verify the active adapter chain from disk and assemble active_adapter.json (read-only)."""
+    paths = _registry_paths(registry_dir)
+    active_path = paths["active"]
+    if not active_path.is_file():
+        raise TrainingLoopError(
+            "NO_ACTIVE_ADAPTER",
+            f"adapter registry has no active adapter pointer: {active_path}",
+            {"path": str(active_path)},
+        )
+    active = _read_json(active_path, "REGISTRY_INVALID", "active adapter pointer")
+    if active.get("schema") != ADAPTER_REGISTRY_SCHEMA:
+        raise TrainingLoopError(
+            "REGISTRY_INVALID",
+            "active adapter pointer schema mismatch",
+            {"field": "schema", "expected": ADAPTER_REGISTRY_SCHEMA, "actual": active.get("schema")},
+        )
+    active_adapter_id = active.get("adapter_id")
+    if not isinstance(active_adapter_id, str) or not active_adapter_id.strip():
+        raise TrainingLoopError(
+            "REGISTRY_INVALID", "active adapter pointer has no adapter_id", {"field": "adapter_id"}
+        )
+    record_path = paths["adapters"] / f"{active_adapter_id}.json"
+    if not record_path.is_file():
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING",
+            f"active adapter record does not exist: {record_path}",
+            {"adapter_id": active_adapter_id},
+        )
+    record = _read_json(record_path, "REGISTRY_INVALID", "adapter record")
+    if record.get("schema") != ADAPTER_RECORD_SCHEMA:
+        raise TrainingLoopError(
+            "REGISTRY_INVALID",
+            f"adapter record schema mismatch: {record_path.name}",
+            {"file": record_path.name, "expected": ADAPTER_RECORD_SCHEMA, "actual": record.get("schema")},
+        )
+    adapter_dir_value = record.get("adapter_dir")
+    if not isinstance(adapter_dir_value, str) or not adapter_dir_value.strip():
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING", "adapter record has no adapter_dir", {"field": "adapter_dir"}
+        )
+    run_dir_value = record.get("run_dir")
+    if not isinstance(run_dir_value, str) or not run_dir_value.strip():
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING", "adapter record has no run_dir", {"field": "run_dir"}
+        )
+    adapter_dir = Path(adapter_dir_value)
+    if not adapter_dir.is_dir():
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING",
+            f"adapter directory does not exist: {adapter_dir}",
+            {"missing": "adapter_dir"},
+        )
+    run_file = Path(run_dir_value) / "training_run.json"
+    if not run_file.is_file():
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING",
+            f"training run record does not exist: {run_file}",
+            {"missing": "training_run.json"},
+        )
+    record_files = record.get("adapter_files")
+    if not isinstance(record_files, dict) or "adapter_manifest.json" not in record_files:
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING",
+            "adapter record has no adapter_manifest.json entry in adapter_files",
+            {"missing": "adapter_manifest.json"},
+        )
+    manifest_path = adapter_dir / "adapter_manifest.json"
+    if not manifest_path.is_file():
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING",
+            f"adapter manifest does not exist: {manifest_path}",
+            {"missing": "adapter_manifest.json"},
+        )
+    missing_files = sorted(name for name in record_files if not (adapter_dir / name).is_file())
+    if missing_files:
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MISSING",
+            f"recorded adapter files missing: {missing_files}",
+            {"missing_files": missing_files},
+        )
+    try:
+        files, files_digest = _adapter_files(adapter_dir)
+    except TrainingLoopError as exc:
+        if exc.code == "ADAPTER_MISSING":
+            raise TrainingLoopError(
+                "ACTIVE_ADAPTER_MISSING", str(exc), {"missing": "adapter_dir"}
+            ) from exc
+        if exc.code == "ADAPTER_EMPTY":
+            raise TrainingLoopError(
+                "ACTIVE_ADAPTER_MUTATED", str(exc), {"field": "adapter_files"}
+            ) from exc
+        raise
+    unrecorded = sorted(set(files) - set(record_files))
+    if unrecorded:
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MUTATED",
+            f"adapter directory contains unrecorded files: {unrecorded}",
+            {"unrecorded_files": unrecorded},
+        )
+    if files != record_files:
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MUTATED",
+            "adapter files no longer match adapter record",
+            {"field": "adapter_files"},
+        )
+    if files_digest != record.get("adapter_digest"):
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MUTATED",
+            "adapter directory digest no longer matches adapter record",
+            {"expected": record.get("adapter_digest"), "actual": files_digest},
+        )
+    manifest_raw = manifest_path.read_bytes()
+    manifest_digest = _sha256_bytes(manifest_raw)
+    if manifest_digest != record.get("adapter_manifest_digest"):
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_MUTATED",
+            "adapter manifest digest no longer matches adapter record",
+            {
+                "field": "adapter_manifest_digest",
+                "expected": record.get("adapter_manifest_digest"),
+                "actual": manifest_digest,
+            },
+        )
+    try:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - normalize parse failures
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+            f"adapter manifest is not valid JSON: {exc}",
+            {"file": "adapter_manifest.json"},
+        ) from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != ADAPTER_MANIFEST_SCHEMA:
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+            "adapter manifest schema mismatch",
+            {"file": "adapter_manifest.json"},
+        )
+    for key in ADAPTER_PROVENANCE_KEYS:
+        if manifest.get(key) != record.get(key):
+            raise TrainingLoopError(
+                "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+                f"adapter manifest {key} does not match adapter record",
+                {"field": key},
+            )
+    try:
+        run = json.loads(run_file.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - normalize parse failures
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+            f"training run record is not valid JSON: {exc}",
+            {"file": "training_run.json"},
+        ) from exc
+    if not isinstance(run, dict) or run.get("schema") != TRAINING_RUN_SCHEMA:
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+            "training run record schema mismatch",
+            {"file": "training_run.json"},
+        )
+    run_adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
+    run_bindings = (
+        ("run_id", run.get("run_id"), record.get("run_id")),
+        ("adapter.adapter_id", run_adapter.get("adapter_id"), record.get("adapter_id")),
+        ("adapter.adapter_digest", run_adapter.get("adapter_digest"), record.get("adapter_digest")),
+        ("adapter.files", run_adapter.get("files"), record_files),
+        ("adapter_dir", run.get("adapter_dir"), adapter_dir_value),
+        ("adapter_manifest_digest", run.get("adapter_manifest_digest"), record.get("adapter_manifest_digest")),
+    )
+    for field, actual, expected in run_bindings:
+        if actual != expected:
+            raise TrainingLoopError(
+                "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+                f"training run {field} does not match adapter record",
+                {"field": field},
+            )
+    run_provenance = run.get("adapter_provenance")
+    if not isinstance(run_provenance, dict):
+        raise TrainingLoopError(
+            "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+            "training run has no adapter_provenance object",
+            {"field": "adapter_provenance"},
+        )
+    for key in ADAPTER_PROVENANCE_KEYS:
+        if key not in run_provenance or run_provenance.get(key) != record.get(key):
+            raise TrainingLoopError(
+                "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+                f"training run adapter_provenance.{key} does not match adapter record",
+                {"field": f"adapter_provenance.{key}"},
+            )
+    package = record.get("package") if isinstance(record.get("package"), dict) else {}
+    active_bindings = (
+        ("adapter_id", active.get("adapter_id"), record.get("adapter_id")),
+        ("adapter_digest", active.get("adapter_digest"), record.get("adapter_digest")),
+        ("run_id", active.get("run_id"), record.get("run_id")),
+        ("adapter_manifest_digest", active.get("adapter_manifest_digest"), record.get("adapter_manifest_digest")),
+        ("base_model", active.get("base_model"), record.get("base_model")),
+        ("base_model_revision", active.get("base_model_revision"), record.get("base_model_revision")),
+        ("adapter_format", active.get("adapter_format"), record.get("adapter_format")),
+        ("gate_id", active.get("gate_id"), record.get("gate_id")),
+        ("eval_report_id", active.get("eval_report_id"), record.get("eval_report_id")),
+        ("job_id", active.get("job_id"), record.get("job_id")),
+        ("package_id", active.get("package_id"), package.get("package_id")),
+        ("dataset_id", active.get("dataset_id"), package.get("dataset_id")),
+    )
+    for field, actual, expected in active_bindings:
+        if actual != expected:
+            raise TrainingLoopError(
+                "ACTIVE_ADAPTER_PROVENANCE_MISMATCH",
+                f"active adapter pointer {field} does not match adapter record",
+                {"field": field},
+            )
+    return {
+        "schema": ACTIVE_ADAPTER_SCHEMA,
+        "adapter_id": record.get("adapter_id"),
+        "adapter_digest": record.get("adapter_digest"),
+        "run_id": record.get("run_id"),
+        "adapter_dir": adapter_dir_value,
+        "base_model": record.get("base_model"),
+        "base_model_revision": record.get("base_model_revision"),
+        "tokenizer": record.get("tokenizer"),
+        "tokenizer_revision": record.get("tokenizer_revision"),
+        "adapter_format": record.get("adapter_format"),
+        "peft_config": record.get("peft_config"),
+        "adapter_manifest_digest": record.get("adapter_manifest_digest"),
+        "verified_files_digest": files_digest,
+    }
+
+
+def resolve_active_adapter(registry_dir: str | Path, out_path: str | Path) -> dict[str, Any]:
+    """Resolve and verify the active adapter, then write active_adapter.json (--out)."""
+    document = _resolve_active_adapter_document(registry_dir)
+    _write_json(_normalize_path(out_path), document)
+    return document

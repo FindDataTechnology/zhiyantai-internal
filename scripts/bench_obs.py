@@ -616,6 +616,19 @@ def cmd_validate_adapter_registry(args) -> int:
     return 0 if result.get("valid") else 1
 
 
+def cmd_resolve_active_adapter(args) -> int:
+    try:
+        result = obs_loop.resolve_active_adapter(args.registry, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(
+            f"resolve-active-adapter: {json.dumps(exc.as_dict(), ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return _loop_exit_code(exc)
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
 def cmd_validate_catalog(args) -> int:
     payload = obs_catalog.load_seed_catalog(args.file)
     _print({"valid": True, "catalog_id": payload["catalog_id"], "definitions": len(payload["definitions"])})
@@ -1056,6 +1069,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--registry", required=True, help="adapter registry directory")
     p.set_defaults(func=cmd_validate_adapter_registry)
+
+    p = sub.add_parser(
+        "resolve-active-adapter",
+        help="verify the active adapter chain from the registry and write active_adapter.json (read-only)",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--out", required=True, help="output path for active_adapter.json")
+    p.set_defaults(func=cmd_resolve_active_adapter)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)
