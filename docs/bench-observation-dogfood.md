@@ -179,7 +179,7 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 ### 9.1 Tide 全量（catalog v2，64 定义）
 
 - 新增 `scripts/export_tide_catalog_v2.py` 生成 `src/bench/obs/catalogs/tide-observation-v2.yaml`：41 个自然日定义（保留旧 9 个 ID）+ 23 个 batch 定义 = 64；`catalog.py` seed 切到 v2；已发布 `tide-observation-v2`，digest `8d2c561c0bb878da7c5a6f99d74b41384b68f08020ac24e5229181223e22d466`。
-- 重写 `evaluators/tide.py` 与 `collectors/tide.py`，对齐 `paas-tide/lib/tide-eval-v2.js` 的关键细节：百分比字段 ×100、hours/card 先 `/60`、`done_cards_aligned` 按当前上海 minute-of-day 截断、claims cutoff、session/task 事实全历史加载、batch fact_id 含 `taken_at_ms`、`tide_eval_v2_snapshots.payload` 按 `payload::jsonb ? 'batch_metrics'` 解析；`store.insert_snapshot_if_changed` 对同单元格新快照使旧 active 失效。
+- 重写 `evaluators/tide.py` 与 `collectors/tide.py`，对齐 `paas-tide/lib/tide-eval-v2.js` 的关键细节：百分比字段 ×100、hours/card 先 `/60`、`done_cards_aligned` 按当前上海 minute-of-day 截断（P15 已修正：bench_obs 只收完整日，complete-day `done_cards_aligned == done_cards`）、claims cutoff、session/task 事实全历史加载、batch fact_id 含 `taken_at_ms`、`tide_eval_v2_snapshots.payload` 按 `payload::jsonb ? 'batch_metrics'` 解析；`store.insert_snapshot_if_changed` 对同单元格新快照使旧 active 失效。
 - 回填实测：`collect --days 30 --to 2026-12-27` 后 Tide active cells = 41×30 日 + 23 batch = 1253；与 live `node scripts/tide-eval-report.mjs --days 30 --json` 在同一 `now_ms=1798420034034` 对拍 11-29..12-27 共 **1189/1189 字段完全一致**。12-28 为 partial 日，不产出日字段快照，只入 batch 滚动快照。
 
 ### 9.2 Collab（catalog v7，35 定义）
@@ -613,3 +613,49 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 
 - 训练侧现在可稳定用 `(tenant_id, domain, bucket)` 将指标记录与 `decision_summaries.jsonl`/`decisions.jsonl` 关联；下一步可按业务语义设计真正写入 record label 的决策标签（需明确哪些决策类型映射到哪些指标/时间窗口，避免用同日事件误因果替代）。
 - 保留缺口不变：`solution_ops/investment-research` `upstream_http_503`；决策源数据最新到 12-27，metrics 到 12-28，按日 join 时 12-28 为 metric-only 格。
+
+## 22. P14 决策源扩展：artifact / memory / goal-loop 决策（2026-12-29）
+
+- 代码提交 `70f665b feat(obs): expand decision sources to artifact, memory and goal-loop decisions`，已推送 `origin/main`；部署 worktree 同步到 `70f665b`。全量验证 `pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **24 passed**（293.65s，退出码 0；首次运行曾遇临时 PG 连接被服务端断开，单测与重跑均通过）。
+- 实查 FACET 源库 `facet` 补充三类真实决策表：`work_artifact_reviews`（2 行）、`goal_loops.decision`（1 条 completed 决策）、`harness_memory_reviews`（183 行，其中仅 9 行 `tenant_id='default'` 且在时间窗内）。其余 memory reviews 为 `memreview-*`/`memrq-*`/`memreviewapi-*` 等合成测试租户，或带 2027 未来时间（如 `2027-04-06`）；P14 **不导入**测试租户与未来行，也不为凑数放宽过滤。
+- `collectors/decisions.py`（`COLLECTOR_VERSION` 0.2.0）声明维度从 4 增至 7：
+  - `tide.wave_reviews`、`tide.change_outcomes`：原有 Tide 决策源；
+  - `facet.collab_attention_decisions`、`facet.goal_round_outcomes`：原有 FACET 决策源；
+  - `facet.work_artifact_reviews`：→ `domain=collab`、`decision_type=artifact_review`、`subject_type=work_artifact`；
+  - `facet.memory_reviews`：→ `domain=collab`、`decision_type=memory_review`、`subject_type=memory_entry`；SQL 层强制 `tenant_id=memory_review_tenant`（默认 `default`）且 `created_at` 落在 `[start_ms, now_ms]`，context 记录 `tenant_id/project_id/from_status/to_status/pinned_before/pinned_after/batch_id`；
+  - `facet.goal_loop_decisions`：→ `domain=platform`、`decision_type=goal_loop_decision`、`subject_type=goal_loop`，`decision=action`、`outcome=status`；解析 `goal_loops.decision.at`，仅窗口内发出，decision_id 为 `facet.goal_loop:<goal_id>:<at_ms>`。
+- CLI `collect-decisions` 新增 `--memory-review-tenant`（默认 `default`）；health `source_reconciliation.memory_review_tenant_filter` 记录实际过滤租户，避免把过滤配置藏在代码里。
+- 单测 `_SOURCE_DDL` 增补三张源表，`test_collect_decisions_and_export_decision_layer` 扩为 7 条决策并主动注入测试租户 `memreview-test` 与未来行 `mrev-future`，断言被排除；校验 source_counts 7 项、health 7/7 维度一致、导出计数/摘要/领域/类型正确、坏 fact 审计 `checked=8/valid=7/invalid=1`。
+- 本机执行 `collect-decisions --days 90` → exit 0：`facts.produced=6873`，`source_counts={tide.wave_reviews:5308, tide.change_outcomes:1551, facet.collab_attention_decisions:1, facet.goal_round_outcomes:1, facet.work_artifact_reviews:2, facet.memory_reviews:9, facet.goal_loop_decisions:1}`，`facts_total_after=83545`，`health={status:"ok", gaps:[]}`；库内 `decision.event` facts 6873 且 fact_id 全唯一（较 P12 增加 12 条真实决策）。
+- P14 当时导出快照：`decisions=3465`、`decision_summaries=20`、`decisions_by_domain={tide:3451, collab:12, platform:2}`、`by_type` 含新类型 `artifact_review:2, memory_review:9, goal_loop_decision:1`；`decisions_watermark` 仍为 12-21..12-27；`decision_audit` 3453→3465 全部 valid、invalid 0；`decision_join` 20 格中 joined 10（新增 collab 12-27 因 memory reviews 进入 join）、metric-only 10。
+
+### 22.1 验证中暴露的上游漂移
+
+- 用 P14 新采集重做导出时发现 `records=636` 但 `records.jsonl` digest 相对 P13 变化：逐条对比为 3 条 Tide `tide.done_cards_aligned`（12-21/12-22/12-24）被新 revision 替换（例如 12-21 18 → 35），且同日另一次 `collect` 继续改动 12-20 的 `harness_minutes` 等 6 个会话派生指标。继续下钻定位到两个完整日语义缺陷，分别在 P15/P16 修复（见下两节）。
+
+## 23. P15 修复完整日 `done_cards_aligned` 不稳定（2026-12-29）
+
+- 代码提交 `0de31a1 fix(obs): keep tide done_cards_aligned stable for complete days`，已推送 `origin/main`；部署 worktree 同步到 `0de31a1`。全量验证 `pytest -q ...` → **25 passed**（299.97s，退出码 0）。
+- 根因：`evaluators/tide.py` 仍按 `today_minute = minute_of_day(now_ms)` 对所有历史日截断 `task.done` 事件，导致同一个已完成自然日随墙钟推进不断生成新 revision；但 catalog `tide.done_cards_aligned` 明确约定“完整自然日只收完整日，因此等于 done_cards”，evaluator docstring/payload 也声明 `complete-day aligned window = full natural day`。这是契约与实现的直接不一致。
+- 修复：完整日 `done_cards_aligned = done_cards`；删除对 `now_ms` 的分钟截断依赖。新增回归测试 `test_done_cards_aligned_equals_done_cards_for_complete_days`：注入 20:00 的 done 事件，在次日 09:00 与 23:00 两次评估，断言 aligned=done=1 且第二次 `snapshots.inserted=0`，旧实现会因 09:00 截断漏计并在 23:00 产生 revision。
+- 本机 `collect --days 30` 实测：`snapshots={total:1253, inserted:22, unchanged:1231}`；其中 16 条为 `tide.done_cards_aligned` 历史日修正，库内全部 18 个 active 桶 `done_cards_aligned == done_cards`，mismatch=0。修复后同一日不同时刻重算不再改变 aligned。
+- 同日另一组未消项：12-20 的 `harness_minutes` 等 6 个会话派生指标仍随墙钟增长（45743 → 45824），继续定位为 P16 问题。
+
+## 24. P16 修复迟到脏会话行导致的完整日会话指标漂移（2026-12-29）
+
+- 代码提交 `13b9155 fix(obs): reconcile late invalid session bounds in tide collector`，已推送 `origin/main`；部署 worktree 同步到 `13b9155`。全量验证 `pytest -q ...` → **26 passed**（316.95s，退出码 0）。
+- 根因：Tide 源库 `session_budget` 存在 8 条 `closed_at < opened_at` 的脏行（其中 2 条 opened 在 12-20、`closed_at=200`，系合成/测试数据回填）；collector 的 closed 水位按 `closed_at > last_closed` 增量拉取，水位推进后这类回填旧行被永久跳过，evaluator 便把它们当作 open session 用 `now_ms` 计时长，导致已完成日 12-20 的 `harness_minutes/slot_util_pct/...` 每小时增长。
+- 修复：`collectors/tide.py`（`COLLECTOR_VERSION` 0.2.0）closed 查询增加 `OR closed_at < opened_at`，并结合 obs 已有 `fact_id` 去重避免重复产出；新增 `source_reconciliation.sessions_closed_invalid_bounds` 计数。evaluator 已有的 `invalid_session_bounds` 排除策略随即生效（`closed_ms < opened_ms` 的会话被剔出）。
+- 回归测试 `test_collect_tide_reconciles_late_invalid_session_bounds`：先在正常会话后推进 closed 水位，再插入 `closed_at=200` 的迟到坏会话并重算，断言 `sessions_closed_invalid_bounds=1`、`snapshots.inserted=0`、`harness_minutes` 保持 60（旧实现会增长到约 1860）。
+- 本机真实执行：首次 `collect` 产出 2 条坏会话 close facts（`sessions_closed_invalid_bounds=2`），插入 10 条快照（12-20 的 `sessions` 2571→2569、`harness_minutes` 45824→20113，以及 `session_p50_min/sessions_per_done_card/stale_reap_pct/slot_util_pct/...`）；紧接着第二次 `collect` → `snapshots={total:1253, inserted:0, unchanged:1253}`，`sessions_closed=0`，坏会话不再被重复产出。12-20 的脏行被排除后完整日指标稳定。
+
+### 24.1 P14–P16 最终合并验证（2026-12-29）
+
+- 重启本机 8110 API（`cloud.finddata.bench-obs-api`）并同步 worktree 到 `13b9155`；`/api/v1/obs/health` 200：`dimension_consistent=true, dimension_alerts=[], stale_collectors=[]`；`tide` 与 `decisions` collector 均 `status=ok`、`collector_version=0.2.0`，维度覆盖 6/6 与 7/7 一致；整体仅因已知 `solution_ops/investment-research` `upstream_http_503` 为 `degraded`。
+- 重跑最终训练导出（`from=2026-12-21&to=2026-12-29`，输出目录 `/Users/chengsishi/finddata/obs-training-exports/2026-12-29`）→ exit 0：
+  - `dataset_id=obs-train-8a6fb9ea427ed137`；`records=636`、`decisions=3465`、`decision_summaries=20`、`decisions_invalid_skipped=0`；
+  - `decision_audit={checked:3465, valid:3465, invalid:0}`；`decision_join={cells:20, joined_cells:10, decision_only_cells:0, metric_only_cells:10}`；
+  - `digest.records_jsonl=2ae49f3d39737691475354a18898952bd4dae352cebd54a7a4f28f7be59afecc`（相对 P14 变化来自 12-20 脏会话修正及 aligned 契约修正后的 active 快照）、`digest.decisions_jsonl=d218a76d02930b1152383ead52107641648c8eabd3a3a1bcfdfce03920f7b324`、`digest.decision_summaries_jsonl=d75cceda6c360b193f3aa1f4559e511dbd1e171d0d4bf050c8d06c8aefaa3e68`；
+  - 磁盘三份 JSONL 的 sha256 与 manifest digest 一致；`decisions_watermark=2026-12-21..2026-12-27`（源数据仍无 12-28 决策，不补零）。
+- API `/api/v1/obs/export/training?from=2026-12-21&to=2026-12-29` → 200：返回 `records/decisions/decision_summaries/manifest`，条数 636/3465/20、`manifest.dataset_id=obs-train-8a6fb9ea427ed137`、三份 digest 与磁盘导出完全一致。
+- 保留缺口/边界：`solution_ops/investment-research` `upstream_http_503`；Tide 源库仍有 8 条 `closed_at < opened_at` 脏行（已由 collector 显式采集并在 evaluator 排除，未改源库）；Tide 完整日 aligned 已稳定，后续可继续为 `session_budget` 之外同类回填/乱序关闭事实建立统一 late-arrival 对账审计。
