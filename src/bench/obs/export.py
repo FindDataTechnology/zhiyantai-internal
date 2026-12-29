@@ -771,6 +771,15 @@ def _work_transcript_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
         "model": record.get("model"),
         "space": record.get("space"),
         "node": record.get("node"),
+        "surface": record.get("surface"),
+        "role": record.get("role"),
+        "build_sha": record.get("buildSha"),
+        "built_at": record.get("builtAt"),
+        "prompt_renderer": record.get("promptRenderer"),
+        "runtime_assembly_id": record.get("runtimeAssemblyId"),
+        "runtime_assembly_digest": record.get("runtimeAssemblyDigest"),
+        "system_prompt_digest": record.get("systemPromptDigest"),
+        "system_prompt_chars": record.get("systemPromptChars"),
         "attempt": record.get("attempt"),
         "turn_index": record.get("turnIndex"),
         "prompt": record.get("prompt"),
@@ -1591,6 +1600,37 @@ def build_training_dataset(
     }
     runtime_prompt_counts: dict[str, int] = {"prompt_text": 0, "digest_only": 0, "none": 0}
     prompt_renderer_counts: dict[str, int] = {}
+    transcript_quality = {
+        "work_outcome_executions": 0,
+        "transcript_available_executions": 0,
+        "work_outcome_without_transcript": 0,
+        "transcript_without_work_outcome": 0,
+        "other_execution_transcript_only": 0,
+        "truncated_executions": 0,
+        "error_turns": 0,
+        "entries_with_build_sha": 0,
+        "entries_with_prompt_renderer": 0,
+        "entries_with_system_prompt_digest": 0,
+        "entries_with_surface": 0,
+    }
+    transcript_coverage: dict[str, dict[str, dict[str, int]]] = {
+        "by_space": {},
+        "by_surface": {},
+        "by_harness": {},
+        "by_ability": {},
+    }
+
+    def _cov_inc(dim: str, key: Any, status: str) -> None:
+        name = str(key) if key not in (None, "") else "unknown"
+        bucket = transcript_coverage[dim].setdefault(
+            name, {"available": 0, "unavailable": 0, "total": 0}
+        )
+        if status == "available":
+            bucket["available"] += 1
+        else:
+            bucket["unavailable"] += 1
+        bucket["total"] += 1
+
     for spawn in spawn_executions:
         outcome = spawn.get("outcome") or {}
         outcome_status = str(outcome.get("status") or "unknown")
@@ -1694,6 +1734,55 @@ def build_training_dataset(
                 if isinstance(entry, dict)
             ):
                 transcript_feature_counts["with_error_transcript"] += 1
+        # Collection quality / coverage matrix: explicit visibility into where
+        # transcripts are missing, truncated, mismatched to another attempt, or
+        # lacking provenance. Never turns missing data into a zero-success row.
+        if outcome_source == "facet.work_record":
+            transcript_quality["work_outcome_executions"] += 1
+        if transcript_status == "available":
+            transcript_quality["transcript_available_executions"] += 1
+            if outcome_source != "facet.work_record":
+                transcript_quality["transcript_without_work_outcome"] += 1
+        elif outcome_source == "facet.work_record":
+            transcript_quality["work_outcome_without_transcript"] += 1
+        if transcript.get("reason") == "no_transcript_for_execution":
+            transcript_quality["other_execution_transcript_only"] += 1
+        if transcript.get("truncated") is True:
+            transcript_quality["truncated_executions"] += 1
+        first_entry = next(
+            (e for e in transcript_entries if isinstance(e, dict)), {}
+        )
+        for entry in transcript_entries:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("error"):
+                transcript_quality["error_turns"] += 1
+            if entry.get("build_sha"):
+                transcript_quality["entries_with_build_sha"] += 1
+            if entry.get("prompt_renderer"):
+                transcript_quality["entries_with_prompt_renderer"] += 1
+            if entry.get("system_prompt_digest"):
+                transcript_quality["entries_with_system_prompt_digest"] += 1
+            if entry.get("surface"):
+                transcript_quality["entries_with_surface"] += 1
+        space_key = (
+            task_input.get("space")
+            or first_entry.get("space")
+            or "unknown"
+        )
+        _cov_inc("by_space", space_key, transcript_status)
+        _cov_inc("by_surface", first_entry.get("surface") or "unrecorded", transcript_status)
+        card = task_input.get("card") if isinstance(task_input.get("card"), dict) else {}
+        card_input = card.get("input") if isinstance(card.get("input"), dict) else {}
+        harness_key = (
+            first_entry.get("harness")
+            or card_input.get("harness")
+            or "unrecorded"
+        )
+        _cov_inc("by_harness", harness_key, transcript_status)
+        abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
+        if spawn.get("ability_count") == 1 and abilities and isinstance(abilities[0], dict):
+            _cov_inc("by_ability", abilities[0].get("ability_id"), transcript_status)
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -1845,6 +1934,25 @@ def build_training_dataset(
         },
         "ability_audit": ability_audit,
         "ability_summary": ability_summary,
+        "ability_training_quality": {
+            "execution_transcript": transcript_quality,
+            "by_space": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_space"].items())
+            },
+            "by_surface": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_surface"].items())
+            },
+            "by_harness": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_harness"].items())
+            },
+            "by_ability": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_ability"].items())
+            },
+        },
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
             "scope": "exported_dataset",

@@ -3153,6 +3153,10 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 ("transcript", "work-task-1", decided_ms + 1100, {
                     "taskId": "work-task-1", "space": "space-a", "node": "node-a", "sessionId": "session-exec-work-override",
                     "executionId": "exec-work-override", "mountId": "mount-exec-work-override", "abilityDigest": "b" * 64,
+                    "surface": "facet.work", "role": "analyst", "buildSha": "abc1234",
+                    "builtAt": "2026-12-29T00:00:00Z", "promptRenderer": "ability-context/2",
+                    "runtimeAssemblyId": "asm-1", "runtimeAssemblyDigest": "e" * 64,
+                    "systemPromptDigest": "d" * 64, "systemPromptChars": 4321,
                     "harness": "acp", "model": "test-model", "attempt": 1, "turnIndex": 1,
                     "startedAt": decided_ms + 1090, "endedAt": decided_ms + 1100, "durationMs": 10,
                     "prompt": "先读取资料", "promptChars": 5, "response": "已读取资料", "responseChars": 5,
@@ -3166,6 +3170,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 }),
                 ("transcript", "work-task-1", decided_ms + 1200, {
                     "taskId": "work-task-1", "executionId": "exec-work-override", "turnIndex": 2,
+                    "surface": "facet.work", "promptRenderer": "ability-context/2",
+                    "systemPromptDigest": "d" * 64, "systemPromptChars": 4321,
                     "prompt": "继续总结", "response": "最终结论", "stopReason": "end_turn",
                     "usage": {"inputTokens": 30, "outputTokens": 10, "totalTokens": 40},
                     "toolEvents": [], "toolEventCount": 0, "error": None,
@@ -3372,6 +3378,15 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert first_turn["usage"] == {"inputTokens": 20, "outputTokens": 5, "totalTokens": 25}
     assert first_turn["context_window"] == {"used": 100, "size": 1000}
     assert first_turn["cost"] == {"amount": 0.0005, "currency": "USD"}
+    assert first_turn["surface"] == "facet.work"
+    assert first_turn["role"] == "analyst"
+    assert first_turn["build_sha"] == "abc1234"
+    assert first_turn["built_at"] == "2026-12-29T00:00:00Z"
+    assert first_turn["prompt_renderer"] == "ability-context/2"
+    assert first_turn["runtime_assembly_id"] == "asm-1"
+    assert first_turn["runtime_assembly_digest"] == "e" * 64
+    assert first_turn["system_prompt_digest"] == "d" * 64
+    assert first_turn["system_prompt_chars"] == 4321
     assert first_turn["tool_event_count"] == 2
     assert first_turn["tool_events"][0] == {
         "type": "tool_call",
@@ -3388,6 +3403,35 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     }
     assert transcript["entries"][1]["prompt"] == "继续总结"
     assert transcript["entries"][1]["response"] == "最终结论"
+    assert manifest["ability_training_quality"]["execution_transcript"] == {
+        "work_outcome_executions": 2,
+        "transcript_available_executions": 1,
+        "work_outcome_without_transcript": 1,
+        "transcript_without_work_outcome": 0,
+        "other_execution_transcript_only": 1,
+        "truncated_executions": 0,
+        "error_turns": 0,
+        "entries_with_build_sha": 1,
+        "entries_with_prompt_renderer": 2,
+        "entries_with_system_prompt_digest": 2,
+        "entries_with_surface": 2,
+    }
+    coverage = manifest["ability_training_quality"]
+    assert coverage["by_space"] == {
+        "space-a": {"available": 1, "unavailable": 1, "total": 2},
+        "unknown": {"available": 0, "unavailable": 1, "total": 1},
+    }
+    assert coverage["by_surface"] == {
+        "facet.work": {"available": 1, "unavailable": 0, "total": 1},
+        "unrecorded": {"available": 0, "unavailable": 2, "total": 2},
+    }
+    assert coverage["by_harness"] == {
+        "acp": {"available": 1, "unavailable": 0, "total": 1},
+        "unrecorded": {"available": 0, "unavailable": 2, "total": 2},
+    }
+    assert coverage["by_ability"] == {
+        "legal-research": {"available": 1, "unavailable": 2, "total": 3},
+    }
     other_attempt = spawns["exec-work-only"]["execution_transcript"]
     assert other_attempt["status"] == "unavailable"
     assert other_attempt["source"] == "facet.work_record"
