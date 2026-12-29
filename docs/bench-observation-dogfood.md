@@ -851,3 +851,40 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 真实 ACP 失败/空响应 attempt 也已落盘并进入质量矩阵：`doubao` 一次环境继承导致的 `ACP agent exited (code 3)`（transcript 带 error）、`opencode` 空响应零 usage/context、`codex` `session/prompt Internal error`；`claude-code` 因缺少 provider credential 在 session 打开前失败，无 transcript（显式缺口，不伪造轮次）。
 - 磁盘 sha256：`spawn_executions.jsonl` `3436b6553d7a32a7809b4d49eaa8682503b732e449f6eba4dae66d59411f62c7`、`ability_snapshots.jsonl` `7bfe3af498454dbc925b8b609396059726b5362f652ddaec24d2fd92d594d198`、`ability_lineage.jsonl` `58ac4e72d59af81256841cc746912b67dd31701ff68ec1fe5749c394e5711e7a`（与 manifest 一致）。
 - 保留边界：真实 doubao ACP 成功轮次仍未上报 token usage/context/cost 与工具调用事件，当前只能确认真实输入/输出/耗时与构建 provenance；工具循环、真实 token/cost 需等支持 usage_update 与 tool_call 事件的真实 harness 或 provider 配置接入，质量矩阵将直接显示这些缺口。
+
+## 32. Ability 训练数据 v8：训练样本完整性分级、观测信号归因与真实工具调用 transcript（2026-12-29）
+
+### 32.1 每 spawn 的 training_sample 与 training_signals
+
+- `spawn_executions.jsonl` 每条执行新增 `training_sample`（schema `bench-observation-training-sample.v1`）：
+  - `tier`：`complete / partial / unusable`，完全由已观测字段确定性推导，不合成标签；
+  - `complete` = 有有效 `task_input.prompt` + 已观测 outcome（`passed/failed`）+ transcript 有非空 response 且无 error turn；
+  - `partial` = 至少有 prompt/outcome/transcript 之一，但不满足 complete（缺组件、error turn、空 response 或 outcome unavailable）；
+  - `unusable` = prompt/outcome/transcript 三者都不存在；
+  - 另含 `single_ability`、`has_task_input/has_outcome/has_transcript/has_response/has_tool_events/has_error_transcript`、`outcome_status`、`outcome_scope`（存在 outcome 时为 `task`，明确这是任务级最新 verdict、不是 attempt 级归因）、`missing[]`、`flags[]`（`single_ability/multi_ability/outcome_passed/outcome_failed/with_error_transcript/with_tool_events/with_observed_usage/with_observed_cost/with_observed_latency/with_build_sha/with_prompt_digest`）。`single_ability` 只作为 flag/过滤条件，不并入 tier。
+- 每条执行新增 `training_signals`（schema `bench-observation-training-signals.v1`）：
+  - `latency_ms/latency_source`：优先 transcript 的 `duration_ms` 求和（source `transcript.duration_ms`），否则回退 work ledger 的 `latency_ms`（source `execution_evidence.latest_ledger.latency_ms`），缺失为 null；
+  - `tokens={input,output,total,turns_observed}` / `tokens_source`：优先 transcript 各轮 `usage`（兼容 camelCase/snake_case）求和（source `transcript.usage`），否则回退 ledger `tokens_in/tokens_out/tokens_total`（source `execution_evidence.latest_ledger.tokens`）；harness 明确上报的 0 保留为 0；
+  - `cost={amount,currency}` / `cost_source`：优先 transcript `cost` 求和（多币种时 `amount=null` 并列出 `currencies`，source `transcript.cost`），否则回退 ledger `cost_usd`（source `execution_evidence.latest_ledger.cost_usd`）。
+- `manifest.ability_training_quality` 新增：
+  - `training_samples={tier_counts,single_ability_tier_counts,missing_counts,flag_counts}`；
+  - `training_signals={with_latency,with_tokens,with_cost,latency_source_counts,tokens_source_counts,cost_source_counts}`；
+  - `manifest.ability_join` 增加 `training_sample_field` / `training_signals_field` 说明。
+
+### 32.2 测试与真实工具调用 dogfood
+
+- bench 定向测试：`test_collect_work_outcomes_and_ability_join_priority` **1 passed**（断言 3 条 spawn 的 tier/flag/signal 精确值、ledger 回退与 transcript 优先、observed 0 保留、error transcript 降为 partial、unusable 分类、manifest 汇总计数）；`test_collect_ability_and_export_execution_snapshots` **1 passed**；`tests/test_bench_obs_contracts.py` **7 passed**。
+- 真实工具循环 dogfood（active release `d2082a662f6a0997a304500c0c3ea9f65b64acac`，干净最小环境，`doubao` harness，单 ability `commercial-analysis-research@1.0.0`）：任务 `ability-dogfood-real-tool-v8-20261229` → `committed/pass`，spawn execution `5abdc0ba-d6e2-4c08-b730-39b5985602b9`，transcript 1 轮、response `ABILITY-TOOL-OK-TOKEN-8421`、`toolEventCount=4`、`durationMs=35830`、`surface=facet.work`、`role=analyst`、`buildSha=d2082a66…`、`promptRenderer=ability-context/2`、`stopReason=end_turn`。
+- 该轮真实 tool events 完整落盘：`读取文件内容` 的 `tool_call` + `tool_result`（`result_text=ABILITY-TOOL-OK-TOKEN-8421\n`, `is_error=false`），以及 `继续处理任务中` 的 `tool_call` + `tool_result`（`Command 'pwd && ls -la' exited with code 127 ... ls: command not found`，harness 上报 `is_error=false`；本条保持 harness 原始上报，不重写错误语义）。真实 doubao 该轮仍未上报 token usage/context/cost，`training_signals.tokens/cost` 为 null，不补 0。
+- 该执行导出 `training_sample.tier=complete`、`outcome_scope=task`、flags 含 `single_ability/outcome_passed/with_tool_events/with_build_sha/with_observed_latency/with_prompt_digest`；`training_signals.latency_ms=35830`，tokens/cost 为 null。
+
+### 32.3 本机 live 采集、导出与校验
+
+- 本机 live `collect-work --work-dsn 'postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet' --days 30`：produced **1471**（work_records **1019**，其中 transcript **8** 条；work_tasks **452**），`facts_total_after=85550`，`health=ok, gaps=[]`。
+- 本机 live `collect-ability --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet --days 90`：produced **21**（4 versions + 4 relations + 13 spawn executions），`facts_total_after=85551`，`health=ok, gaps=[]`。
+- 导出 `obs-training-exports/2026-12-29-ability-v8`：`dataset_id=obs-train-a1a907dc69921558`，`records=735`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=13`。
+- 汇总：`execution_transcript_status_counts={available:7, unavailable:6}`；`execution_transcript={with_turns:7, with_tool_events:1, with_usage:1, with_context_window:2, with_cost:2, with_multi_turn:0, with_error_transcript:2, total_turns:7}`；`outcome_status_counts={passed:7, failed:3, unavailable:3}`；`runtime_prompt_counts={prompt_text:8, digest_only:5, none:0}`。
+- v8 训练样本质量矩阵：`tier_counts={complete:4, partial:6, unusable:3}`；`single_ability_tier_counts={complete:4, partial:6, unusable:2}`；`missing_counts={task_input_prompt:3, outcome:3, transcript:6, transcript_response:3}`；`flag_counts={single_ability:12, multi_ability:1, outcome_passed:7, outcome_failed:3, with_error_transcript:2, with_tool_events:1, with_observed_usage:1, with_observed_cost:2, with_observed_latency:10, with_build_sha:2, with_prompt_digest:6}`。
+- v8 观测信号矩阵：`with_latency=10`（`transcript.duration_ms=7`、`execution_evidence.latest_ledger.latency_ms=3`）、`with_tokens=1`（`transcript.usage=1`）、`with_cost=2`（`transcript.cost=2`）。
+- 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `c5fdbc99f18aac19467c8f9d91d5d2b405a64dbfbbd24b1f83125562dcf84cb1`、`ability_snapshots.jsonl` `7bfe3af498454dbc925b8b609396059726b5362f652ddaec24d2fd92d594d198`、`ability_lineage.jsonl` `58ac4e72d59af81256841cc746912b67dd31701ff68ec1fe5749c394e5711e7a`、`manifest.json` `8d17da99a08e67b30ac86d065589cfe8b175d3f8ed907c08b9f4ec8b49b90207`。
+- 保留边界：`outcome` 仍是任务级最新 verdict（`training_sample.outcome_scope=task` 显式标注），尚未做到按 attempt 精确归因；真实 doubao 工具轮次仍无 token/cost 上报；v8 只做导出层分类/归因，不修改平台采集面与数据库 schema。
