@@ -5418,6 +5418,40 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         "lineage:legal-research@1.0.0"
     ]
     assert merged["manifest"]["training_leakage"]["prompt"]["cross_split_cluster_count"] == 1
+    assert merged["manifest"]["merge_provenance"]["omitted_manifest_blocks"] == []
+    for recomputed_block in (
+        "ability_summary",
+        "ability_training_quality",
+        "ability_version_comparability",
+        "truncation_preservation",
+        "decision_join",
+        "catalogs",
+    ):
+        assert merged["manifest"][recomputed_block] == manifest[recomputed_block], recomputed_block
+    assert merged["manifest"]["decision_audit"]["basis"] == "merged_exported_rows"
+    assert merged["manifest"]["decision_audit"]["checked"] == len(
+        [line for line in (Path(merged["out_dir"]) / "decisions.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    )
+    assert merged["manifest"]["decision_audit"]["upstream"]["base"] == manifest["decision_audit"]
+    assert merged["manifest"]["ability_audit"]["basis"] == "merged_exported_rows"
+    assert merged["manifest"]["ability_audit"]["missing_referenced_snapshot_count"] == 0
+    assert merged["manifest"]["ability_audit"]["upstream"]["base"] == manifest["ability_audit"]
+    # Mismatched truncation limits cannot be represented as one merged manifest limit.
+    delta_limit_dir = tmp_path / "merge-delta-bad-limit"
+    delta_limit = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        split_seed="ability-v16",
+        transcript_limit=3,
+    )
+    obs_export.write_training_dataset(delta_limit, delta_limit_dir)
+    with pytest.raises(ValueError, match="truncation_limit_mismatch"):
+        obs_export.merge_training_exports(
+            base_dir, delta_limit_dir, tmp_path / "merge-bad-limit", allow_unrelated=True
+        )
     merged_again = tmp_path / "merge-out-again"
     merged2 = obs_export.merge_training_exports(
         base_dir, delta_dir, merged_again, generated_at="2026-12-21T02:00:00Z"
@@ -5694,6 +5728,22 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     package_sft_mismatch_val = obs_export.validate_training_package(package_sft_mismatch)
     assert package_sft_mismatch_val["valid"] is False
     assert "sft_matches_splits" in package_sft_mismatch_val["failed_checks"]
+
+    package_id_tampered = tmp_path / "package-tampered-id"
+    shutil.copytree(package_dir, package_id_tampered)
+    id_manifest = json.loads(
+        (package_id_tampered / "package_manifest.json").read_text(encoding="utf-8")
+    )
+    original_package_id = id_manifest["package_id"]
+    id_manifest["package_id"] = "obs-pkg-0000000000000000"
+    (package_id_tampered / "package_manifest.json").write_text(
+        json.dumps(id_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    package_id_val = obs_export.validate_training_package(package_id_tampered)
+    assert package_id_val["valid"] is False
+    assert "package_id_recomputes" in package_id_val["failed_checks"]
+    assert original_package_id != id_manifest["package_id"]
 
     # CLI package-export / validate-package paths.
     cli_package_dir = tmp_path / "cli-package"

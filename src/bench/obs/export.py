@@ -2588,6 +2588,731 @@ def _truncation_preservation_summary(
             out["evidence_full_digests_recorded"] += 1
     return out
 
+
+
+def _ability_quality_rollup(
+    spawn_executions: list[dict[str, Any]],
+    ability_snapshots: list[dict[str, Any]],
+    ability_lineage: list[dict[str, Any]],
+    lineage_family_index: dict[str, str],
+    lineage_families: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Recompute ability_summary and full ability_training_quality matrices from exported rows."""
+    lineage_by_relation: dict[str, int] = {}
+    for edge in ability_lineage:
+        relation = str(edge.get("relation") or "unknown")
+        lineage_by_relation[relation] = lineage_by_relation.get(relation, 0) + 1
+    outcome_status_counts: dict[str, int] = {}
+    outcome_source_counts: dict[str, int] = {}
+    evidence_status_counts: dict[str, int] = {}
+    evidence_feature_counts = {
+        "with_output": 0,
+        "with_failure_evidence": 0,
+        "with_tokens": 0,
+        "with_cost_usd": 0,
+        "with_latency_ms": 0,
+    }
+    task_input_status_counts: dict[str, int] = {}
+    task_input_feature_counts = {
+        "with_prompt": 0,
+        "with_acceptance": 0,
+        "with_ability_refs": 0,
+    }
+    transcript_status_counts: dict[str, int] = {}
+    transcript_feature_counts = {
+        "with_turns": 0,
+        "with_tool_events": 0,
+        "with_usage": 0,
+        "with_context_window": 0,
+        "with_cost": 0,
+        "with_multi_turn": 0,
+        "with_error_transcript": 0,
+        "total_turns": 0,
+    }
+    runtime_prompt_counts: dict[str, int] = {"prompt_text": 0, "digest_only": 0, "none": 0}
+    prompt_renderer_counts: dict[str, int] = {}
+    transcript_quality = {
+        "work_outcome_executions": 0,
+        "transcript_available_executions": 0,
+        "work_outcome_without_transcript": 0,
+        "transcript_without_work_outcome": 0,
+        "other_execution_transcript_only": 0,
+        "truncated_executions": 0,
+        "error_turns": 0,
+        "entries_with_build_sha": 0,
+        "entries_with_prompt_renderer": 0,
+        "entries_with_system_prompt_digest": 0,
+        "entries_with_surface": 0,
+    }
+    transcript_coverage: dict[str, dict[str, dict[str, int]]] = {
+        "by_space": {},
+        "by_surface": {},
+        "by_harness": {},
+        "by_ability": {},
+        "by_ability_domain": {},
+        "by_ability_version": {},
+        "by_ability_lineage_family": {},
+    }
+    sample_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    sample_single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    sample_missing_counts = {
+        "task_input_prompt": 0,
+        "outcome": 0,
+        "transcript": 0,
+        "transcript_response": 0,
+    }
+    sample_failure_class_counts: dict[str, int] = {}
+    sample_quality_issue_combination_counts: dict[str, int] = {}
+    sample_flag_counts = {flag: 0 for flag in TRAINING_SAMPLE_FLAGS}
+    sample_outcome_scope_counts = {"attempt": 0, "task": 0, "unavailable": 0}
+    signal_feature_counts = {"with_latency": 0, "with_tokens": 0, "with_cost": 0}
+    signal_source_counts: dict[str, dict[str, int]] = {
+        "latency": {},
+        "tokens": {},
+        "cost": {},
+    }
+    sample_harness_stats: dict[str, dict[str, Any]] = {}
+    signal_harness_stats: dict[str, dict[str, int]] = {}
+    sample_domain_stats: dict[str, dict[str, Any]] = {}
+    signal_domain_stats: dict[str, dict[str, int]] = {}
+    sample_ability_version_stats: dict[str, dict[str, Any]] = {}
+    signal_ability_version_stats: dict[str, dict[str, int]] = {}
+    sample_lineage_family_stats: dict[str, dict[str, Any]] = {}
+    signal_lineage_family_stats: dict[str, dict[str, int]] = {}
+    training_group_sizes: dict[str, int] = {}
+    training_group_bases: dict[str, str] = {}
+
+    def _cov_inc(dim: str, key: Any, status: str) -> None:
+        name = str(key) if key not in (None, "") else "unknown"
+        bucket = transcript_coverage[dim].setdefault(
+            name, {"available": 0, "unavailable": 0, "total": 0}
+        )
+        if status == "available":
+            bucket["available"] += 1
+        else:
+            bucket["unavailable"] += 1
+        bucket["total"] += 1
+
+    def _new_sample_stats_bucket() -> dict[str, Any]:
+        return {
+            "total": 0,
+            "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+            "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+            "outcome_status_counts": {},
+            "single_ability_total": 0,
+            "single_ability_tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+            "single_ability_outcome_scope_counts": {
+                "attempt": 0,
+                "task": 0,
+                "unavailable": 0,
+            },
+            "single_ability_outcome_status_counts": {},
+            "failure_class_counts": {},
+            "quality_issue_combination_counts": {},
+        }
+
+    def _record_sample_stats(
+        stats: dict[str, dict[str, Any]],
+        key: str,
+        sample: dict[str, Any],
+        tier: str,
+    ) -> None:
+        bucket = stats.setdefault(key, _new_sample_stats_bucket())
+        bucket["total"] += 1
+        bucket["tier_counts"][tier] += 1
+        if sample.get("has_outcome") is True:
+            scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
+            status = str(sample.get("outcome_status") or "unavailable")
+        else:
+            scope = "unavailable"
+            status = "unavailable"
+        bucket["outcome_scope_counts"][scope] += 1
+        bucket["outcome_status_counts"][status] = (
+            bucket["outcome_status_counts"].get(status, 0) + 1
+        )
+        if sample.get("single_ability") is True:
+            bucket["single_ability_total"] += 1
+            bucket["single_ability_tier_counts"][tier] += 1
+            bucket["single_ability_outcome_scope_counts"][scope] += 1
+            bucket["single_ability_outcome_status_counts"][status] = (
+                bucket["single_ability_outcome_status_counts"].get(status, 0) + 1
+            )
+        failure_class_value = sample.get("failure_class")
+        failure_class_key = (
+            str(failure_class_value).strip()
+            if isinstance(failure_class_value, str) and failure_class_value.strip()
+            else "unobserved"
+        )
+        bucket["failure_class_counts"][failure_class_key] = (
+            bucket["failure_class_counts"].get(failure_class_key, 0) + 1
+        )
+        issue_codes = (
+            sample.get("quality_issue_codes")
+            if isinstance(sample.get("quality_issue_codes"), list)
+            else []
+        )
+        issue_combo = (
+            "+".join(sorted(str(code) for code in issue_codes if str(code))) or "none"
+        )
+        bucket["quality_issue_combination_counts"][issue_combo] = (
+            bucket["quality_issue_combination_counts"].get(issue_combo, 0) + 1
+        )
+
+    def _sample_stats_manifest(bucket: dict[str, Any]) -> dict[str, Any]:
+        failure_class_counts = dict(bucket["failure_class_counts"])
+        failure_class_counts.setdefault("unobserved", 0)
+        return {
+            "total": bucket["total"],
+            "tier_counts": dict(sorted(bucket["tier_counts"].items())),
+            "outcome_scope_counts": dict(sorted(bucket["outcome_scope_counts"].items())),
+            "outcome_status_counts": dict(sorted(bucket["outcome_status_counts"].items())),
+            "single_ability_total": bucket["single_ability_total"],
+            "single_ability_tier_counts": dict(
+                sorted(bucket["single_ability_tier_counts"].items())
+            ),
+            "single_ability_outcome_scope_counts": dict(
+                sorted(bucket["single_ability_outcome_scope_counts"].items())
+            ),
+            "single_ability_outcome_status_counts": dict(
+                sorted(bucket["single_ability_outcome_status_counts"].items())
+            ),
+            "failure_class_counts": dict(sorted(failure_class_counts.items())),
+            "quality_issue_combination_counts": dict(
+                sorted(bucket["quality_issue_combination_counts"].items())
+            ),
+        }
+
+    def _record_signal_stats(
+        stats: dict[str, dict[str, int]],
+        key: str,
+        signals: dict[str, Any],
+    ) -> None:
+        bucket = stats.setdefault(
+            key,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        bucket["total"] += 1
+        if signals.get("latency_ms") is not None:
+            bucket["with_latency"] += 1
+        else:
+            bucket["without_observed_latency"] += 1
+        if isinstance(signals.get("tokens"), dict):
+            bucket["with_tokens"] += 1
+        else:
+            bucket["without_observed_tokens"] += 1
+        if isinstance(signals.get("cost"), dict):
+            bucket["with_cost"] += 1
+        else:
+            bucket["without_observed_cost"] += 1
+
+    def _seed_ability_version(version_key: str) -> None:
+        sample_ability_version_stats.setdefault(
+            version_key, _new_sample_stats_bucket()
+        )
+        signal_ability_version_stats.setdefault(
+            version_key,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        transcript_coverage["by_ability_version"].setdefault(
+            version_key, {"available": 0, "unavailable": 0, "total": 0}
+        )
+
+    def _seed_lineage_family(family_key: str) -> None:
+        sample_lineage_family_stats.setdefault(
+            family_key, _new_sample_stats_bucket()
+        )
+        signal_lineage_family_stats.setdefault(
+            family_key,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        transcript_coverage["by_ability_lineage_family"].setdefault(
+            family_key, {"available": 0, "unavailable": 0, "total": 0}
+        )
+
+    # Seed every published snapshot version (including versions without spawns)
+    # so absence of training samples is explicit rather than silently omitted.
+    for snapshot in ability_snapshots:
+        snapshot_ability_id = snapshot.get("ability_id")
+        snapshot_version = snapshot.get("version")
+        if snapshot_ability_id and snapshot_version:
+            snapshot_version_key = f"{snapshot_ability_id}@{snapshot_version}"
+            _seed_ability_version(snapshot_version_key)
+            snapshot_family = lineage_family_index.get(snapshot_version_key)
+            if snapshot_family:
+                _seed_lineage_family(snapshot_family)
+    for family_key in lineage_families:
+        _seed_lineage_family(family_key)
+
+    for spawn in spawn_executions:
+        outcome = spawn.get("outcome") or {}
+        outcome_status = str(outcome.get("status") or "unknown")
+        outcome_status_counts[outcome_status] = outcome_status_counts.get(outcome_status, 0) + 1
+        outcome_source = str(outcome.get("source") or "unknown")
+        outcome_source_counts[outcome_source] = outcome_source_counts.get(outcome_source, 0) + 1
+        runtime = spawn.get("runtime") if isinstance(spawn.get("runtime"), dict) else {}
+        renderer = str(runtime.get("abilityPromptRenderer") or "unrecorded")
+        prompt_renderer_counts[renderer] = prompt_renderer_counts.get(renderer, 0) + 1
+        evidence = (
+            spawn.get("execution_evidence")
+            if isinstance(spawn.get("execution_evidence"), dict)
+            else {}
+        )
+        evidence_status = str(evidence.get("status") or "unavailable")
+        evidence_status_counts[evidence_status] = evidence_status_counts.get(evidence_status, 0) + 1
+        latest_evidence = evidence.get("latest_evidence") or {}
+        latest_ledger = evidence.get("latest_ledger") or {}
+        ledger_records = evidence.get("ledger") if isinstance(evidence.get("ledger"), list) else []
+        if latest_evidence.get("output") or latest_ledger.get("output"):
+            evidence_feature_counts["with_output"] += 1
+        if latest_evidence.get("success") is False:
+            evidence_feature_counts["with_failure_evidence"] += 1
+        if any(
+            record.get("tokens_in") is not None
+            or record.get("tokens_out") is not None
+            or record.get("tokens_total") is not None
+            for record in ledger_records
+            if isinstance(record, dict)
+        ):
+            evidence_feature_counts["with_tokens"] += 1
+        if any(
+            record.get("cost_usd") is not None
+            for record in ledger_records
+            if isinstance(record, dict)
+        ):
+            evidence_feature_counts["with_cost_usd"] += 1
+        if any(
+            record.get("latency_ms") is not None
+            for record in ledger_records
+            if isinstance(record, dict)
+        ):
+            evidence_feature_counts["with_latency_ms"] += 1
+        task_input = (
+            spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
+        )
+        task_input_status = str(task_input.get("status") or "unavailable")
+        task_input_status_counts[task_input_status] = (
+            task_input_status_counts.get(task_input_status, 0) + 1
+        )
+        if isinstance(task_input.get("prompt"), str) and task_input.get("prompt"):
+            task_input_feature_counts["with_prompt"] += 1
+        if isinstance(task_input.get("acceptance"), list) and task_input.get("acceptance"):
+            task_input_feature_counts["with_acceptance"] += 1
+        if isinstance(task_input.get("ability_refs"), list) and task_input.get("ability_refs"):
+            task_input_feature_counts["with_ability_refs"] += 1
+        transcript = (
+            spawn.get("execution_transcript")
+            if isinstance(spawn.get("execution_transcript"), dict)
+            else {}
+        )
+        transcript_status = str(transcript.get("status") or "unavailable")
+        transcript_status_counts[transcript_status] = (
+            transcript_status_counts.get(transcript_status, 0) + 1
+        )
+        transcript_entries = (
+            transcript.get("entries") if isinstance(transcript.get("entries"), list) else []
+        )
+        if transcript_entries:
+            transcript_feature_counts["with_turns"] += 1
+            transcript_feature_counts["total_turns"] += len(transcript_entries)
+            if any(
+                isinstance(entry.get("tool_events"), list) and entry.get("tool_events")
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_tool_events"] += 1
+            if any(
+                entry.get("usage") is not None
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_usage"] += 1
+            if any(
+                entry.get("context_window") is not None
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_context_window"] += 1
+            if any(
+                entry.get("cost") is not None
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_cost"] += 1
+            if len(transcript_entries) > 1:
+                transcript_feature_counts["with_multi_turn"] += 1
+            if any(
+                entry.get("error")
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_error_transcript"] += 1
+        # Collection quality / coverage matrix: explicit visibility into where
+        # transcripts are missing, truncated, mismatched to another attempt, or
+        # lacking provenance. Never turns missing data into a zero-success row.
+        if outcome_source == "facet.work_record":
+            transcript_quality["work_outcome_executions"] += 1
+        if transcript_status == "available":
+            transcript_quality["transcript_available_executions"] += 1
+            if outcome_source != "facet.work_record":
+                transcript_quality["transcript_without_work_outcome"] += 1
+        elif outcome_source == "facet.work_record":
+            transcript_quality["work_outcome_without_transcript"] += 1
+        if transcript.get("reason") == "no_transcript_for_execution":
+            transcript_quality["other_execution_transcript_only"] += 1
+        if transcript.get("truncated") is True:
+            transcript_quality["truncated_executions"] += 1
+        first_entry = next(
+            (e for e in transcript_entries if isinstance(e, dict)), {}
+        )
+        for entry in transcript_entries:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("error"):
+                transcript_quality["error_turns"] += 1
+            if entry.get("build_sha"):
+                transcript_quality["entries_with_build_sha"] += 1
+            if entry.get("prompt_renderer"):
+                transcript_quality["entries_with_prompt_renderer"] += 1
+            if entry.get("system_prompt_digest"):
+                transcript_quality["entries_with_system_prompt_digest"] += 1
+            if entry.get("surface"):
+                transcript_quality["entries_with_surface"] += 1
+        space_key = (
+            task_input.get("space")
+            or first_entry.get("space")
+            or "unknown"
+        )
+        _cov_inc("by_space", space_key, transcript_status)
+        _cov_inc("by_surface", first_entry.get("surface") or "unrecorded", transcript_status)
+        card = task_input.get("card") if isinstance(task_input.get("card"), dict) else {}
+        card_input = card.get("input") if isinstance(card.get("input"), dict) else {}
+        harness_key = (
+            first_entry.get("harness")
+            or card_input.get("harness")
+            or "unrecorded"
+        )
+        _cov_inc("by_harness", harness_key, transcript_status)
+        abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
+        if spawn.get("ability_count") == 1 and abilities and isinstance(abilities[0], dict):
+            _cov_inc("by_ability", abilities[0].get("ability_id"), transcript_status)
+        ability_domains = (
+            spawn.get("ability_domains")
+            if isinstance(spawn.get("ability_domains"), list)
+            and spawn.get("ability_domains")
+            else ["unrecorded"]
+        )
+        for ability_domain in ability_domains:
+            _cov_inc("by_ability_domain", ability_domain, transcript_status)
+        ability_version_keys: list[str] = []
+        for ability in abilities:
+            if not isinstance(ability, dict):
+                continue
+            version_ability_id = ability.get("ability_id") or ability.get("id")
+            version_value = ability.get("version")
+            if version_ability_id and version_value:
+                ability_version_keys.append(f"{version_ability_id}@{version_value}")
+        ability_version_keys = sorted(set(ability_version_keys))
+        for version_key in ability_version_keys:
+            _seed_ability_version(version_key)
+            _cov_inc("by_ability_version", version_key, transcript_status)
+        ability_lineage_families_for_spawn = (
+            spawn.get("ability_lineage_families")
+            if isinstance(spawn.get("ability_lineage_families"), list)
+            and spawn.get("ability_lineage_families")
+            else ["unrecorded"]
+        )
+        for family_key in ability_lineage_families_for_spawn:
+            family_key = str(family_key)
+            _seed_lineage_family(family_key)
+            _cov_inc("by_ability_lineage_family", family_key, transcript_status)
+        group = (
+            spawn.get("training_group")
+            if isinstance(spawn.get("training_group"), dict)
+            else {}
+        )
+        group_key = group.get("group_key")
+        if group_key:
+            group_key = str(group_key)
+            training_group_sizes[group_key] = training_group_sizes.get(group_key, 0) + 1
+            training_group_bases[group_key] = str(
+                group.get("group_key_basis") or "unknown"
+            )
+        sample = (
+            spawn.get("training_sample")
+            if isinstance(spawn.get("training_sample"), dict)
+            else {}
+        )
+        tier = str(sample.get("tier") or "unusable")
+        if tier not in sample_tier_counts:
+            tier = "unusable"
+        sample_tier_counts[tier] += 1
+        if sample.get("single_ability") is True:
+            sample_single_tier_counts[tier] += 1
+        if sample.get("has_outcome") is True:
+            scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
+            sample_outcome_scope_counts[scope] += 1
+        else:
+            sample_outcome_scope_counts["unavailable"] += 1
+        for item in sample.get("missing") if isinstance(sample.get("missing"), list) else []:
+            if item in sample_missing_counts:
+                sample_missing_counts[item] += 1
+        raw_failure_class = sample.get("failure_class")
+        failure_class_key = (
+            str(raw_failure_class).strip()
+            if isinstance(raw_failure_class, str) and raw_failure_class.strip()
+            else "unobserved"
+        )
+        sample_failure_class_counts[failure_class_key] = (
+            sample_failure_class_counts.get(failure_class_key, 0) + 1
+        )
+        sample_issue_codes = (
+            sample.get("quality_issue_codes")
+            if isinstance(sample.get("quality_issue_codes"), list)
+            else []
+        )
+        sample_issue_combo = (
+            "+".join(sorted(str(code) for code in sample_issue_codes if str(code)))
+            or "none"
+        )
+        sample_quality_issue_combination_counts[sample_issue_combo] = (
+            sample_quality_issue_combination_counts.get(sample_issue_combo, 0) + 1
+        )
+        for flag in sample.get("flags") if isinstance(sample.get("flags"), list) else []:
+            if flag in sample_flag_counts:
+                sample_flag_counts[flag] += 1
+        signals = (
+            spawn.get("training_signals")
+            if isinstance(spawn.get("training_signals"), dict)
+            else {}
+        )
+        if signals.get("latency_ms") is not None:
+            signal_feature_counts["with_latency"] += 1
+        if signals.get("latency_source"):
+            src = str(signals["latency_source"])
+            signal_source_counts["latency"][src] = (
+                signal_source_counts["latency"].get(src, 0) + 1
+            )
+        if isinstance(signals.get("tokens"), dict):
+            signal_feature_counts["with_tokens"] += 1
+        if signals.get("tokens_source"):
+            src = str(signals["tokens_source"])
+            signal_source_counts["tokens"][src] = (
+                signal_source_counts["tokens"].get(src, 0) + 1
+            )
+        if isinstance(signals.get("cost"), dict):
+            signal_feature_counts["with_cost"] += 1
+        if signals.get("cost_source"):
+            src = str(signals["cost_source"])
+            signal_source_counts["cost"][src] = (
+                signal_source_counts["cost"].get(src, 0) + 1
+            )
+        harness_name = (
+            str(harness_key) if harness_key not in (None, "") else "unrecorded"
+        )
+        _record_sample_stats(sample_harness_stats, harness_name, sample, tier)
+        _record_signal_stats(signal_harness_stats, harness_name, signals)
+        for ability_domain in ability_domains:
+            domain_name = str(ability_domain) if ability_domain not in (None, "") else "unrecorded"
+            _record_sample_stats(sample_domain_stats, domain_name, sample, tier)
+            _record_signal_stats(signal_domain_stats, domain_name, signals)
+        for version_key in ability_version_keys:
+            _record_sample_stats(sample_ability_version_stats, version_key, sample, tier)
+            _record_signal_stats(signal_ability_version_stats, version_key, signals)
+        for family_key in ability_lineage_families_for_spawn:
+            family_key = str(family_key)
+            _record_sample_stats(sample_lineage_family_stats, family_key, sample, tier)
+            _record_signal_stats(signal_lineage_family_stats, family_key, signals)
+        prompt_text = runtime.get("promptText")
+        if isinstance(prompt_text, str) and prompt_text.strip():
+            runtime_prompt_counts["prompt_text"] += 1
+        elif runtime.get("promptDigest"):
+            runtime_prompt_counts["digest_only"] += 1
+        else:
+            runtime_prompt_counts["none"] += 1
+    training_group_basis_counts: dict[str, int] = {}
+    for basis in training_group_bases.values():
+        training_group_basis_counts[basis] = training_group_basis_counts.get(basis, 0) + 1
+    training_group_sample_basis_counts: dict[str, int] = {}
+    for spawn in spawn_executions:
+        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+        basis = str(group.get("group_key_basis") or "unknown")
+        training_group_sample_basis_counts[basis] = (
+            training_group_sample_basis_counts.get(basis, 0) + 1
+        )
+    group_size_counts: dict[str, int] = {}
+    for size in training_group_sizes.values():
+        group_size_counts[str(size)] = group_size_counts.get(str(size), 0) + 1
+    training_groups = {
+        "sample_key": "spawn_execution_id",
+        "group_key_field": "spawn_executions[].training_group.group_key",
+        "distinct_groups": len(training_group_sizes),
+        "sample_basis_counts": dict(sorted(training_group_sample_basis_counts.items())),
+        "group_basis_counts": dict(sorted(training_group_basis_counts.items())),
+        "multi_execution_groups": sum(1 for size in training_group_sizes.values() if size > 1),
+        "executions_in_multi_execution_groups": sum(
+            size for size in training_group_sizes.values() if size > 1
+        ),
+        "max_group_size": max(training_group_sizes.values(), default=0),
+        "group_size_counts": {
+            key: group_size_counts[key]
+            for key in sorted(group_size_counts, key=lambda value: int(value))
+        },
+    }
+    ability_summary = {
+        "executions": len(spawn_executions),
+        "single_ability_executions": sum(1 for s in spawn_executions if s.get("ability_count") == 1),
+        "multi_ability_executions": sum(
+            1 for s in spawn_executions if int(s.get("ability_count") or 0) > 1
+        ),
+        "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
+        "outcome_source_counts": dict(sorted(outcome_source_counts.items())),
+        "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
+        "execution_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
+        "execution_evidence": dict(evidence_feature_counts),
+        "task_input_status_counts": dict(sorted(task_input_status_counts.items())),
+        "task_input": dict(task_input_feature_counts),
+        "execution_transcript_status_counts": dict(sorted(transcript_status_counts.items())),
+        "execution_transcript": dict(transcript_feature_counts),
+        "runtime_prompt_counts": dict(runtime_prompt_counts),
+        "executions_with_decisions": sum(
+            1 for s in spawn_executions if s.get("related_decision_ids")
+        ),
+        "executions_with_inferred_task_link": sum(
+            1 for s in spawn_executions if s.get("task_id_source") == "tide.session_opened"
+        ),
+        "prompt_renderer_counts": dict(sorted(prompt_renderer_counts.items())),
+        "ability_domain_counts": {
+            k: v["total"] for k, v in sorted(sample_domain_stats.items())
+        },
+        "ability_version_counts": {
+            k: v["total"] for k, v in sorted(sample_ability_version_stats.items())
+        },
+        "ability_lineage_family_counts": {
+            k: v["total"] for k, v in sorted(sample_lineage_family_stats.items())
+        },
+        "ability_lineage_families": {
+            k: {
+                "roots": list(v["roots"]),
+                "members": list(v["members"]),
+            }
+            for k, v in sorted(lineage_families.items())
+        },
+        "lineage_edges": len(ability_lineage),
+        "lineage_by_relation": dict(sorted(lineage_by_relation.items())),
+    }
+    return {
+        "ability_summary": ability_summary,
+        "ability_training_quality": {
+            "execution_transcript": transcript_quality,
+            "training_sample_policy": TRAINING_SAMPLE_POLICY,
+            "training_groups": training_groups,
+            "training_samples": {
+                "tier_counts": dict(sorted(sample_tier_counts.items())),
+                "single_ability_tier_counts": dict(sorted(sample_single_tier_counts.items())),
+                "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
+                "missing_counts": dict(sorted(sample_missing_counts.items())),
+                "quality_issue_combination_counts": dict(
+                    sorted(sample_quality_issue_combination_counts.items())
+                ),
+                "failure_class_counts": dict(sorted(sample_failure_class_counts.items())),
+                "flag_counts": dict(sorted(sample_flag_counts.items())),
+                "by_harness": {
+                    k: _sample_stats_manifest(v)
+                    for k, v in sorted(sample_harness_stats.items())
+                },
+                "by_ability_domain": {
+                    k: _sample_stats_manifest(v)
+                    for k, v in sorted(sample_domain_stats.items())
+                },
+                "by_ability_version": {
+                    k: _sample_stats_manifest(v)
+                    for k, v in sorted(sample_ability_version_stats.items())
+                },
+                "by_ability_lineage_family": {
+                    k: _sample_stats_manifest(v)
+                    for k, v in sorted(sample_lineage_family_stats.items())
+                },
+            },
+            "training_signals": {
+                **signal_feature_counts,
+                "latency_source_counts": dict(sorted(signal_source_counts["latency"].items())),
+                "tokens_source_counts": dict(sorted(signal_source_counts["tokens"].items())),
+                "cost_source_counts": dict(sorted(signal_source_counts["cost"].items())),
+                "by_harness": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_harness_stats.items())
+                },
+                "by_ability_domain": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_domain_stats.items())
+                },
+                "by_ability_version": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_ability_version_stats.items())
+                },
+                "by_ability_lineage_family": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_lineage_family_stats.items())
+                },
+            },
+            "by_space": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_space"].items())
+            },
+            "by_surface": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_surface"].items())
+            },
+            "by_harness": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_harness"].items())
+            },
+            "by_ability": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_ability"].items())
+            },
+            "by_ability_domain": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_ability_domain"].items())
+            },
+            "by_ability_version": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_ability_version"].items())
+            },
+            "by_ability_lineage_family": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(
+                    transcript_coverage["by_ability_lineage_family"].items()
+                )
+            },
+        },
+    }
+
+
 def build_training_dataset(
     conn,
     *,
@@ -3265,632 +3990,15 @@ def build_training_dataset(
         "missing_referenced_snapshot_count": len(missing_referenced_snapshots),
         "missing_referenced_snapshots": missing_referenced_snapshots[:20],
     }
-    lineage_by_relation: dict[str, int] = {}
-    for edge in ability_lineage:
-        relation = str(edge.get("relation") or "unknown")
-        lineage_by_relation[relation] = lineage_by_relation.get(relation, 0) + 1
-    outcome_status_counts: dict[str, int] = {}
-    outcome_source_counts: dict[str, int] = {}
-    evidence_status_counts: dict[str, int] = {}
-    evidence_feature_counts = {
-        "with_output": 0,
-        "with_failure_evidence": 0,
-        "with_tokens": 0,
-        "with_cost_usd": 0,
-        "with_latency_ms": 0,
-    }
-    task_input_status_counts: dict[str, int] = {}
-    task_input_feature_counts = {
-        "with_prompt": 0,
-        "with_acceptance": 0,
-        "with_ability_refs": 0,
-    }
-    transcript_status_counts: dict[str, int] = {}
-    transcript_feature_counts = {
-        "with_turns": 0,
-        "with_tool_events": 0,
-        "with_usage": 0,
-        "with_context_window": 0,
-        "with_cost": 0,
-        "with_multi_turn": 0,
-        "with_error_transcript": 0,
-        "total_turns": 0,
-    }
-    runtime_prompt_counts: dict[str, int] = {"prompt_text": 0, "digest_only": 0, "none": 0}
-    prompt_renderer_counts: dict[str, int] = {}
-    transcript_quality = {
-        "work_outcome_executions": 0,
-        "transcript_available_executions": 0,
-        "work_outcome_without_transcript": 0,
-        "transcript_without_work_outcome": 0,
-        "other_execution_transcript_only": 0,
-        "truncated_executions": 0,
-        "error_turns": 0,
-        "entries_with_build_sha": 0,
-        "entries_with_prompt_renderer": 0,
-        "entries_with_system_prompt_digest": 0,
-        "entries_with_surface": 0,
-    }
-    transcript_coverage: dict[str, dict[str, dict[str, int]]] = {
-        "by_space": {},
-        "by_surface": {},
-        "by_harness": {},
-        "by_ability": {},
-        "by_ability_domain": {},
-        "by_ability_version": {},
-        "by_ability_lineage_family": {},
-    }
-    sample_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
-    sample_single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
-    sample_missing_counts = {
-        "task_input_prompt": 0,
-        "outcome": 0,
-        "transcript": 0,
-        "transcript_response": 0,
-    }
-    sample_failure_class_counts: dict[str, int] = {}
-    sample_quality_issue_combination_counts: dict[str, int] = {}
-    sample_flag_counts = {flag: 0 for flag in TRAINING_SAMPLE_FLAGS}
-    sample_outcome_scope_counts = {"attempt": 0, "task": 0, "unavailable": 0}
-    signal_feature_counts = {"with_latency": 0, "with_tokens": 0, "with_cost": 0}
-    signal_source_counts: dict[str, dict[str, int]] = {
-        "latency": {},
-        "tokens": {},
-        "cost": {},
-    }
-    sample_harness_stats: dict[str, dict[str, Any]] = {}
-    signal_harness_stats: dict[str, dict[str, int]] = {}
-    sample_domain_stats: dict[str, dict[str, Any]] = {}
-    signal_domain_stats: dict[str, dict[str, int]] = {}
-    sample_ability_version_stats: dict[str, dict[str, Any]] = {}
-    signal_ability_version_stats: dict[str, dict[str, int]] = {}
-    sample_lineage_family_stats: dict[str, dict[str, Any]] = {}
-    signal_lineage_family_stats: dict[str, dict[str, int]] = {}
-    training_group_sizes: dict[str, int] = {}
-    training_group_bases: dict[str, str] = {}
-
-    def _cov_inc(dim: str, key: Any, status: str) -> None:
-        name = str(key) if key not in (None, "") else "unknown"
-        bucket = transcript_coverage[dim].setdefault(
-            name, {"available": 0, "unavailable": 0, "total": 0}
-        )
-        if status == "available":
-            bucket["available"] += 1
-        else:
-            bucket["unavailable"] += 1
-        bucket["total"] += 1
-
-    def _new_sample_stats_bucket() -> dict[str, Any]:
-        return {
-            "total": 0,
-            "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
-            "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
-            "outcome_status_counts": {},
-            "single_ability_total": 0,
-            "single_ability_tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
-            "single_ability_outcome_scope_counts": {
-                "attempt": 0,
-                "task": 0,
-                "unavailable": 0,
-            },
-            "single_ability_outcome_status_counts": {},
-            "failure_class_counts": {},
-            "quality_issue_combination_counts": {},
-        }
-
-    def _record_sample_stats(
-        stats: dict[str, dict[str, Any]],
-        key: str,
-        sample: dict[str, Any],
-        tier: str,
-    ) -> None:
-        bucket = stats.setdefault(key, _new_sample_stats_bucket())
-        bucket["total"] += 1
-        bucket["tier_counts"][tier] += 1
-        if sample.get("has_outcome") is True:
-            scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
-            status = str(sample.get("outcome_status") or "unavailable")
-        else:
-            scope = "unavailable"
-            status = "unavailable"
-        bucket["outcome_scope_counts"][scope] += 1
-        bucket["outcome_status_counts"][status] = (
-            bucket["outcome_status_counts"].get(status, 0) + 1
-        )
-        if sample.get("single_ability") is True:
-            bucket["single_ability_total"] += 1
-            bucket["single_ability_tier_counts"][tier] += 1
-            bucket["single_ability_outcome_scope_counts"][scope] += 1
-            bucket["single_ability_outcome_status_counts"][status] = (
-                bucket["single_ability_outcome_status_counts"].get(status, 0) + 1
-            )
-        failure_class_value = sample.get("failure_class")
-        failure_class_key = (
-            str(failure_class_value).strip()
-            if isinstance(failure_class_value, str) and failure_class_value.strip()
-            else "unobserved"
-        )
-        bucket["failure_class_counts"][failure_class_key] = (
-            bucket["failure_class_counts"].get(failure_class_key, 0) + 1
-        )
-        issue_codes = (
-            sample.get("quality_issue_codes")
-            if isinstance(sample.get("quality_issue_codes"), list)
-            else []
-        )
-        issue_combo = (
-            "+".join(sorted(str(code) for code in issue_codes if str(code))) or "none"
-        )
-        bucket["quality_issue_combination_counts"][issue_combo] = (
-            bucket["quality_issue_combination_counts"].get(issue_combo, 0) + 1
-        )
-
-    def _sample_stats_manifest(bucket: dict[str, Any]) -> dict[str, Any]:
-        failure_class_counts = dict(bucket["failure_class_counts"])
-        failure_class_counts.setdefault("unobserved", 0)
-        return {
-            "total": bucket["total"],
-            "tier_counts": dict(sorted(bucket["tier_counts"].items())),
-            "outcome_scope_counts": dict(sorted(bucket["outcome_scope_counts"].items())),
-            "outcome_status_counts": dict(sorted(bucket["outcome_status_counts"].items())),
-            "single_ability_total": bucket["single_ability_total"],
-            "single_ability_tier_counts": dict(
-                sorted(bucket["single_ability_tier_counts"].items())
-            ),
-            "single_ability_outcome_scope_counts": dict(
-                sorted(bucket["single_ability_outcome_scope_counts"].items())
-            ),
-            "single_ability_outcome_status_counts": dict(
-                sorted(bucket["single_ability_outcome_status_counts"].items())
-            ),
-            "failure_class_counts": dict(sorted(failure_class_counts.items())),
-            "quality_issue_combination_counts": dict(
-                sorted(bucket["quality_issue_combination_counts"].items())
-            ),
-        }
-
-    def _record_signal_stats(
-        stats: dict[str, dict[str, int]],
-        key: str,
-        signals: dict[str, Any],
-    ) -> None:
-        bucket = stats.setdefault(
-            key,
-            {
-                "total": 0,
-                "with_latency": 0,
-                "without_observed_latency": 0,
-                "with_tokens": 0,
-                "without_observed_tokens": 0,
-                "with_cost": 0,
-                "without_observed_cost": 0,
-            },
-        )
-        bucket["total"] += 1
-        if signals.get("latency_ms") is not None:
-            bucket["with_latency"] += 1
-        else:
-            bucket["without_observed_latency"] += 1
-        if isinstance(signals.get("tokens"), dict):
-            bucket["with_tokens"] += 1
-        else:
-            bucket["without_observed_tokens"] += 1
-        if isinstance(signals.get("cost"), dict):
-            bucket["with_cost"] += 1
-        else:
-            bucket["without_observed_cost"] += 1
-
-    def _seed_ability_version(version_key: str) -> None:
-        sample_ability_version_stats.setdefault(
-            version_key, _new_sample_stats_bucket()
-        )
-        signal_ability_version_stats.setdefault(
-            version_key,
-            {
-                "total": 0,
-                "with_latency": 0,
-                "without_observed_latency": 0,
-                "with_tokens": 0,
-                "without_observed_tokens": 0,
-                "with_cost": 0,
-                "without_observed_cost": 0,
-            },
-        )
-        transcript_coverage["by_ability_version"].setdefault(
-            version_key, {"available": 0, "unavailable": 0, "total": 0}
-        )
-
-    def _seed_lineage_family(family_key: str) -> None:
-        sample_lineage_family_stats.setdefault(
-            family_key, _new_sample_stats_bucket()
-        )
-        signal_lineage_family_stats.setdefault(
-            family_key,
-            {
-                "total": 0,
-                "with_latency": 0,
-                "without_observed_latency": 0,
-                "with_tokens": 0,
-                "without_observed_tokens": 0,
-                "with_cost": 0,
-                "without_observed_cost": 0,
-            },
-        )
-        transcript_coverage["by_ability_lineage_family"].setdefault(
-            family_key, {"available": 0, "unavailable": 0, "total": 0}
-        )
-
-    # Seed every published snapshot version (including versions without spawns)
-    # so absence of training samples is explicit rather than silently omitted.
-    for snapshot in ability_snapshots:
-        snapshot_ability_id = snapshot.get("ability_id")
-        snapshot_version = snapshot.get("version")
-        if snapshot_ability_id and snapshot_version:
-            snapshot_version_key = f"{snapshot_ability_id}@{snapshot_version}"
-            _seed_ability_version(snapshot_version_key)
-            snapshot_family = lineage_family_index.get(snapshot_version_key)
-            if snapshot_family:
-                _seed_lineage_family(snapshot_family)
-    for family_key in lineage_families:
-        _seed_lineage_family(family_key)
-
-    for spawn in spawn_executions:
-        outcome = spawn.get("outcome") or {}
-        outcome_status = str(outcome.get("status") or "unknown")
-        outcome_status_counts[outcome_status] = outcome_status_counts.get(outcome_status, 0) + 1
-        outcome_source = str(outcome.get("source") or "unknown")
-        outcome_source_counts[outcome_source] = outcome_source_counts.get(outcome_source, 0) + 1
-        runtime = spawn.get("runtime") if isinstance(spawn.get("runtime"), dict) else {}
-        renderer = str(runtime.get("abilityPromptRenderer") or "unrecorded")
-        prompt_renderer_counts[renderer] = prompt_renderer_counts.get(renderer, 0) + 1
-        evidence = (
-            spawn.get("execution_evidence")
-            if isinstance(spawn.get("execution_evidence"), dict)
-            else {}
-        )
-        evidence_status = str(evidence.get("status") or "unavailable")
-        evidence_status_counts[evidence_status] = evidence_status_counts.get(evidence_status, 0) + 1
-        latest_evidence = evidence.get("latest_evidence") or {}
-        latest_ledger = evidence.get("latest_ledger") or {}
-        ledger_records = evidence.get("ledger") if isinstance(evidence.get("ledger"), list) else []
-        if latest_evidence.get("output") or latest_ledger.get("output"):
-            evidence_feature_counts["with_output"] += 1
-        if latest_evidence.get("success") is False:
-            evidence_feature_counts["with_failure_evidence"] += 1
-        if any(
-            record.get("tokens_in") is not None
-            or record.get("tokens_out") is not None
-            or record.get("tokens_total") is not None
-            for record in ledger_records
-            if isinstance(record, dict)
-        ):
-            evidence_feature_counts["with_tokens"] += 1
-        if any(
-            record.get("cost_usd") is not None
-            for record in ledger_records
-            if isinstance(record, dict)
-        ):
-            evidence_feature_counts["with_cost_usd"] += 1
-        if any(
-            record.get("latency_ms") is not None
-            for record in ledger_records
-            if isinstance(record, dict)
-        ):
-            evidence_feature_counts["with_latency_ms"] += 1
-        task_input = (
-            spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
-        )
-        task_input_status = str(task_input.get("status") or "unavailable")
-        task_input_status_counts[task_input_status] = (
-            task_input_status_counts.get(task_input_status, 0) + 1
-        )
-        if isinstance(task_input.get("prompt"), str) and task_input.get("prompt"):
-            task_input_feature_counts["with_prompt"] += 1
-        if isinstance(task_input.get("acceptance"), list) and task_input.get("acceptance"):
-            task_input_feature_counts["with_acceptance"] += 1
-        if isinstance(task_input.get("ability_refs"), list) and task_input.get("ability_refs"):
-            task_input_feature_counts["with_ability_refs"] += 1
-        transcript = (
-            spawn.get("execution_transcript")
-            if isinstance(spawn.get("execution_transcript"), dict)
-            else {}
-        )
-        transcript_status = str(transcript.get("status") or "unavailable")
-        transcript_status_counts[transcript_status] = (
-            transcript_status_counts.get(transcript_status, 0) + 1
-        )
-        transcript_entries = (
-            transcript.get("entries") if isinstance(transcript.get("entries"), list) else []
-        )
-        if transcript_entries:
-            transcript_feature_counts["with_turns"] += 1
-            transcript_feature_counts["total_turns"] += len(transcript_entries)
-            if any(
-                isinstance(entry.get("tool_events"), list) and entry.get("tool_events")
-                for entry in transcript_entries
-                if isinstance(entry, dict)
-            ):
-                transcript_feature_counts["with_tool_events"] += 1
-            if any(
-                entry.get("usage") is not None
-                for entry in transcript_entries
-                if isinstance(entry, dict)
-            ):
-                transcript_feature_counts["with_usage"] += 1
-            if any(
-                entry.get("context_window") is not None
-                for entry in transcript_entries
-                if isinstance(entry, dict)
-            ):
-                transcript_feature_counts["with_context_window"] += 1
-            if any(
-                entry.get("cost") is not None
-                for entry in transcript_entries
-                if isinstance(entry, dict)
-            ):
-                transcript_feature_counts["with_cost"] += 1
-            if len(transcript_entries) > 1:
-                transcript_feature_counts["with_multi_turn"] += 1
-            if any(
-                entry.get("error")
-                for entry in transcript_entries
-                if isinstance(entry, dict)
-            ):
-                transcript_feature_counts["with_error_transcript"] += 1
-        # Collection quality / coverage matrix: explicit visibility into where
-        # transcripts are missing, truncated, mismatched to another attempt, or
-        # lacking provenance. Never turns missing data into a zero-success row.
-        if outcome_source == "facet.work_record":
-            transcript_quality["work_outcome_executions"] += 1
-        if transcript_status == "available":
-            transcript_quality["transcript_available_executions"] += 1
-            if outcome_source != "facet.work_record":
-                transcript_quality["transcript_without_work_outcome"] += 1
-        elif outcome_source == "facet.work_record":
-            transcript_quality["work_outcome_without_transcript"] += 1
-        if transcript.get("reason") == "no_transcript_for_execution":
-            transcript_quality["other_execution_transcript_only"] += 1
-        if transcript.get("truncated") is True:
-            transcript_quality["truncated_executions"] += 1
-        first_entry = next(
-            (e for e in transcript_entries if isinstance(e, dict)), {}
-        )
-        for entry in transcript_entries:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("error"):
-                transcript_quality["error_turns"] += 1
-            if entry.get("build_sha"):
-                transcript_quality["entries_with_build_sha"] += 1
-            if entry.get("prompt_renderer"):
-                transcript_quality["entries_with_prompt_renderer"] += 1
-            if entry.get("system_prompt_digest"):
-                transcript_quality["entries_with_system_prompt_digest"] += 1
-            if entry.get("surface"):
-                transcript_quality["entries_with_surface"] += 1
-        space_key = (
-            task_input.get("space")
-            or first_entry.get("space")
-            or "unknown"
-        )
-        _cov_inc("by_space", space_key, transcript_status)
-        _cov_inc("by_surface", first_entry.get("surface") or "unrecorded", transcript_status)
-        card = task_input.get("card") if isinstance(task_input.get("card"), dict) else {}
-        card_input = card.get("input") if isinstance(card.get("input"), dict) else {}
-        harness_key = (
-            first_entry.get("harness")
-            or card_input.get("harness")
-            or "unrecorded"
-        )
-        _cov_inc("by_harness", harness_key, transcript_status)
-        abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
-        if spawn.get("ability_count") == 1 and abilities and isinstance(abilities[0], dict):
-            _cov_inc("by_ability", abilities[0].get("ability_id"), transcript_status)
-        ability_domains = (
-            spawn.get("ability_domains")
-            if isinstance(spawn.get("ability_domains"), list)
-            and spawn.get("ability_domains")
-            else ["unrecorded"]
-        )
-        for ability_domain in ability_domains:
-            _cov_inc("by_ability_domain", ability_domain, transcript_status)
-        ability_version_keys: list[str] = []
-        for ability in abilities:
-            if not isinstance(ability, dict):
-                continue
-            version_ability_id = ability.get("ability_id") or ability.get("id")
-            version_value = ability.get("version")
-            if version_ability_id and version_value:
-                ability_version_keys.append(f"{version_ability_id}@{version_value}")
-        ability_version_keys = sorted(set(ability_version_keys))
-        for version_key in ability_version_keys:
-            _seed_ability_version(version_key)
-            _cov_inc("by_ability_version", version_key, transcript_status)
-        ability_lineage_families_for_spawn = (
-            spawn.get("ability_lineage_families")
-            if isinstance(spawn.get("ability_lineage_families"), list)
-            and spawn.get("ability_lineage_families")
-            else ["unrecorded"]
-        )
-        for family_key in ability_lineage_families_for_spawn:
-            family_key = str(family_key)
-            _seed_lineage_family(family_key)
-            _cov_inc("by_ability_lineage_family", family_key, transcript_status)
-        group = (
-            spawn.get("training_group")
-            if isinstance(spawn.get("training_group"), dict)
-            else {}
-        )
-        group_key = group.get("group_key")
-        if group_key:
-            group_key = str(group_key)
-            training_group_sizes[group_key] = training_group_sizes.get(group_key, 0) + 1
-            training_group_bases[group_key] = str(
-                group.get("group_key_basis") or "unknown"
-            )
-        sample = (
-            spawn.get("training_sample")
-            if isinstance(spawn.get("training_sample"), dict)
-            else {}
-        )
-        tier = str(sample.get("tier") or "unusable")
-        if tier not in sample_tier_counts:
-            tier = "unusable"
-        sample_tier_counts[tier] += 1
-        if sample.get("single_ability") is True:
-            sample_single_tier_counts[tier] += 1
-        if sample.get("has_outcome") is True:
-            scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
-            sample_outcome_scope_counts[scope] += 1
-        else:
-            sample_outcome_scope_counts["unavailable"] += 1
-        for item in sample.get("missing") if isinstance(sample.get("missing"), list) else []:
-            if item in sample_missing_counts:
-                sample_missing_counts[item] += 1
-        raw_failure_class = sample.get("failure_class")
-        failure_class_key = (
-            str(raw_failure_class).strip()
-            if isinstance(raw_failure_class, str) and raw_failure_class.strip()
-            else "unobserved"
-        )
-        sample_failure_class_counts[failure_class_key] = (
-            sample_failure_class_counts.get(failure_class_key, 0) + 1
-        )
-        sample_issue_codes = (
-            sample.get("quality_issue_codes")
-            if isinstance(sample.get("quality_issue_codes"), list)
-            else []
-        )
-        sample_issue_combo = (
-            "+".join(sorted(str(code) for code in sample_issue_codes if str(code)))
-            or "none"
-        )
-        sample_quality_issue_combination_counts[sample_issue_combo] = (
-            sample_quality_issue_combination_counts.get(sample_issue_combo, 0) + 1
-        )
-        for flag in sample.get("flags") if isinstance(sample.get("flags"), list) else []:
-            if flag in sample_flag_counts:
-                sample_flag_counts[flag] += 1
-        signals = (
-            spawn.get("training_signals")
-            if isinstance(spawn.get("training_signals"), dict)
-            else {}
-        )
-        if signals.get("latency_ms") is not None:
-            signal_feature_counts["with_latency"] += 1
-        if signals.get("latency_source"):
-            src = str(signals["latency_source"])
-            signal_source_counts["latency"][src] = (
-                signal_source_counts["latency"].get(src, 0) + 1
-            )
-        if isinstance(signals.get("tokens"), dict):
-            signal_feature_counts["with_tokens"] += 1
-        if signals.get("tokens_source"):
-            src = str(signals["tokens_source"])
-            signal_source_counts["tokens"][src] = (
-                signal_source_counts["tokens"].get(src, 0) + 1
-            )
-        if isinstance(signals.get("cost"), dict):
-            signal_feature_counts["with_cost"] += 1
-        if signals.get("cost_source"):
-            src = str(signals["cost_source"])
-            signal_source_counts["cost"][src] = (
-                signal_source_counts["cost"].get(src, 0) + 1
-            )
-        harness_name = (
-            str(harness_key) if harness_key not in (None, "") else "unrecorded"
-        )
-        _record_sample_stats(sample_harness_stats, harness_name, sample, tier)
-        _record_signal_stats(signal_harness_stats, harness_name, signals)
-        for ability_domain in ability_domains:
-            domain_name = str(ability_domain) if ability_domain not in (None, "") else "unrecorded"
-            _record_sample_stats(sample_domain_stats, domain_name, sample, tier)
-            _record_signal_stats(signal_domain_stats, domain_name, signals)
-        for version_key in ability_version_keys:
-            _record_sample_stats(sample_ability_version_stats, version_key, sample, tier)
-            _record_signal_stats(signal_ability_version_stats, version_key, signals)
-        for family_key in ability_lineage_families_for_spawn:
-            family_key = str(family_key)
-            _record_sample_stats(sample_lineage_family_stats, family_key, sample, tier)
-            _record_signal_stats(signal_lineage_family_stats, family_key, signals)
-        prompt_text = runtime.get("promptText")
-        if isinstance(prompt_text, str) and prompt_text.strip():
-            runtime_prompt_counts["prompt_text"] += 1
-        elif runtime.get("promptDigest"):
-            runtime_prompt_counts["digest_only"] += 1
-        else:
-            runtime_prompt_counts["none"] += 1
-    training_group_basis_counts: dict[str, int] = {}
-    for basis in training_group_bases.values():
-        training_group_basis_counts[basis] = training_group_basis_counts.get(basis, 0) + 1
-    training_group_sample_basis_counts: dict[str, int] = {}
-    for spawn in spawn_executions:
-        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
-        basis = str(group.get("group_key_basis") or "unknown")
-        training_group_sample_basis_counts[basis] = (
-            training_group_sample_basis_counts.get(basis, 0) + 1
-        )
-    group_size_counts: dict[str, int] = {}
-    for size in training_group_sizes.values():
-        group_size_counts[str(size)] = group_size_counts.get(str(size), 0) + 1
-    training_groups = {
-        "sample_key": "spawn_execution_id",
-        "group_key_field": "spawn_executions[].training_group.group_key",
-        "distinct_groups": len(training_group_sizes),
-        "sample_basis_counts": dict(sorted(training_group_sample_basis_counts.items())),
-        "group_basis_counts": dict(sorted(training_group_basis_counts.items())),
-        "multi_execution_groups": sum(1 for size in training_group_sizes.values() if size > 1),
-        "executions_in_multi_execution_groups": sum(
-            size for size in training_group_sizes.values() if size > 1
-        ),
-        "max_group_size": max(training_group_sizes.values(), default=0),
-        "group_size_counts": {
-            key: group_size_counts[key]
-            for key in sorted(group_size_counts, key=lambda value: int(value))
-        },
-    }
-    ability_summary = {
-        "executions": len(spawn_executions),
-        "single_ability_executions": sum(1 for s in spawn_executions if s.get("ability_count") == 1),
-        "multi_ability_executions": sum(
-            1 for s in spawn_executions if int(s.get("ability_count") or 0) > 1
-        ),
-        "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
-        "outcome_source_counts": dict(sorted(outcome_source_counts.items())),
-        "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
-        "execution_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
-        "execution_evidence": dict(evidence_feature_counts),
-        "task_input_status_counts": dict(sorted(task_input_status_counts.items())),
-        "task_input": dict(task_input_feature_counts),
-        "execution_transcript_status_counts": dict(sorted(transcript_status_counts.items())),
-        "execution_transcript": dict(transcript_feature_counts),
-        "runtime_prompt_counts": dict(runtime_prompt_counts),
-        "executions_with_decisions": sum(
-            1 for s in spawn_executions if s.get("related_decision_ids")
-        ),
-        "executions_with_inferred_task_link": sum(
-            1 for s in spawn_executions if s.get("task_id_source") == "tide.session_opened"
-        ),
-        "prompt_renderer_counts": dict(sorted(prompt_renderer_counts.items())),
-        "ability_domain_counts": {
-            k: v["total"] for k, v in sorted(sample_domain_stats.items())
-        },
-        "ability_version_counts": {
-            k: v["total"] for k, v in sorted(sample_ability_version_stats.items())
-        },
-        "ability_lineage_family_counts": {
-            k: v["total"] for k, v in sorted(sample_lineage_family_stats.items())
-        },
-        "ability_lineage_families": {
-            k: {
-                "roots": list(v["roots"]),
-                "members": list(v["members"]),
-            }
-            for k, v in sorted(lineage_families.items())
-        },
-        "lineage_edges": len(ability_lineage),
-        "lineage_by_relation": dict(sorted(lineage_by_relation.items())),
-    }
+    quality_rollup = _ability_quality_rollup(
+        spawn_executions,
+        ability_snapshots,
+        ability_lineage,
+        lineage_family_index,
+        lineage_families,
+    )
+    ability_summary = quality_rollup["ability_summary"]
+    ability_training_quality = quality_rollup["ability_training_quality"]
 
     by_domain: dict[str, int] = {}
     by_ability: dict[str, int] = {}
@@ -4075,90 +4183,7 @@ def build_training_dataset(
         },
         "ability_audit": ability_audit,
         "ability_summary": ability_summary,
-        "ability_training_quality": {
-            "execution_transcript": transcript_quality,
-            "training_sample_policy": TRAINING_SAMPLE_POLICY,
-            "training_groups": training_groups,
-            "training_samples": {
-                "tier_counts": dict(sorted(sample_tier_counts.items())),
-                "single_ability_tier_counts": dict(sorted(sample_single_tier_counts.items())),
-                "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
-                "missing_counts": dict(sorted(sample_missing_counts.items())),
-                "quality_issue_combination_counts": dict(
-                    sorted(sample_quality_issue_combination_counts.items())
-                ),
-                "failure_class_counts": dict(sorted(sample_failure_class_counts.items())),
-                "flag_counts": dict(sorted(sample_flag_counts.items())),
-                "by_harness": {
-                    k: _sample_stats_manifest(v)
-                    for k, v in sorted(sample_harness_stats.items())
-                },
-                "by_ability_domain": {
-                    k: _sample_stats_manifest(v)
-                    for k, v in sorted(sample_domain_stats.items())
-                },
-                "by_ability_version": {
-                    k: _sample_stats_manifest(v)
-                    for k, v in sorted(sample_ability_version_stats.items())
-                },
-                "by_ability_lineage_family": {
-                    k: _sample_stats_manifest(v)
-                    for k, v in sorted(sample_lineage_family_stats.items())
-                },
-            },
-            "training_signals": {
-                **signal_feature_counts,
-                "latency_source_counts": dict(sorted(signal_source_counts["latency"].items())),
-                "tokens_source_counts": dict(sorted(signal_source_counts["tokens"].items())),
-                "cost_source_counts": dict(sorted(signal_source_counts["cost"].items())),
-                "by_harness": {
-                    k: dict(sorted(v.items()))
-                    for k, v in sorted(signal_harness_stats.items())
-                },
-                "by_ability_domain": {
-                    k: dict(sorted(v.items()))
-                    for k, v in sorted(signal_domain_stats.items())
-                },
-                "by_ability_version": {
-                    k: dict(sorted(v.items()))
-                    for k, v in sorted(signal_ability_version_stats.items())
-                },
-                "by_ability_lineage_family": {
-                    k: dict(sorted(v.items()))
-                    for k, v in sorted(signal_lineage_family_stats.items())
-                },
-            },
-            "by_space": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(transcript_coverage["by_space"].items())
-            },
-            "by_surface": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(transcript_coverage["by_surface"].items())
-            },
-            "by_harness": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(transcript_coverage["by_harness"].items())
-            },
-            "by_ability": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(transcript_coverage["by_ability"].items())
-            },
-            "by_ability_domain": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(transcript_coverage["by_ability_domain"].items())
-            },
-            "by_ability_version": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(transcript_coverage["by_ability_version"].items())
-            },
-            "by_ability_lineage_family": {
-                k: dict(sorted(v.items()))
-                for k, v in sorted(
-                    transcript_coverage["by_ability_lineage_family"].items()
-                )
-            },
-        },
+        "ability_training_quality": ability_training_quality,
         "contract_version": {
             "manifest_schema": TRAINING_MANIFEST_SCHEMA,
             "record_schema": TRAINING_RECORD_SCHEMA,
@@ -4842,6 +4867,22 @@ def merge_training_exports(
         raise ValueError(
             f"split_config_mismatch: base={base_config} delta={delta_config}"
         )
+    base_filters = base_manifest.get("filters") if isinstance(base_manifest.get("filters"), dict) else {}
+    delta_filters = delta_manifest.get("filters") if isinstance(delta_manifest.get("filters"), dict) else {}
+    limit_mismatches: list[str] = []
+    for limit_key in ("transcript_limit", "evidence_limit"):
+        base_limit = base_filters.get(limit_key)
+        delta_limit = delta_filters.get(limit_key)
+        if (
+            isinstance(base_limit, int)
+            and isinstance(delta_limit, int)
+            and base_limit != delta_limit
+        ):
+            limit_mismatches.append(f"{limit_key}: base={base_limit} delta={delta_limit}")
+    if limit_mismatches:
+        raise ValueError(
+            "truncation_limit_mismatch: " + "; ".join(limit_mismatches)
+        )
     base_tenant = base_manifest.get("tenant_id")
     delta_tenant = delta_manifest.get("tenant_id")
     if base_tenant and delta_tenant and base_tenant != delta_tenant:
@@ -4913,7 +4954,9 @@ def merge_training_exports(
             version_key = _ability_version_key_from_ref(ability)
             if version_key:
                 version_keys.add(version_key)
-    lineage_family_index, _ = _ability_lineage_family_index(version_keys, ability_lineage)
+    lineage_family_index, lineage_families = _ability_lineage_family_index(
+        version_keys, ability_lineage
+    )
 
     def _reconcile_spawn_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
         reconciled: list[dict[str, Any]] = []
@@ -5102,6 +5145,134 @@ def merge_training_exports(
     )
     split_coverage = _split_coverage_summary(training_rows, min_rows)
 
+    # Full manifest aggregation parity: derive all data-derived blocks from merged rows
+    # instead of omitting them or re-querying source facts.
+    transcript_limit = base_filters.get("transcript_limit")
+    if not isinstance(transcript_limit, int):
+        transcript_limit = delta_filters.get("transcript_limit")
+    if not isinstance(transcript_limit, int):
+        transcript_limit = 50
+    evidence_limit = base_filters.get("evidence_limit")
+    if not isinstance(evidence_limit, int):
+        evidence_limit = delta_filters.get("evidence_limit")
+    if not isinstance(evidence_limit, int):
+        evidence_limit = 20
+    quality_rollup = _ability_quality_rollup(
+        spawn_executions,
+        ability_snapshots,
+        ability_lineage,
+        lineage_family_index,
+        lineage_families,
+    )
+    ability_version_comparability = _ability_comparability(
+        ability_snapshots, ability_lineage
+    )
+    truncation_preservation = _truncation_preservation_summary(
+        spawn_executions, transcript_limit, evidence_limit
+    )
+    missing_snapshot_keys_merged: set[tuple[str, str, str]] = set()
+    for spawn in spawn_executions:
+        abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
+        for ability in abilities:
+            if not isinstance(ability, dict):
+                continue
+            snapshot_key = (
+                ability.get("ability_id"),
+                ability.get("version"),
+                ability.get("digest"),
+            )
+            if snapshot_key not in snapshot_index:
+                missing_snapshot_keys_merged.add(snapshot_key)
+    missing_referenced_snapshots_merged = [
+        {"ability_id": aid, "version": ver, "digest": dig}
+        for aid, ver, dig in sorted(
+            missing_snapshot_keys_merged, key=lambda item: tuple(str(v) for v in item)
+        )
+    ]
+    ability_audit = {
+        "basis": "merged_exported_rows",
+        "spawn_executions": {
+            "checked": len(spawn_executions),
+            "valid": len(spawn_executions),
+            "exported": len(spawn_executions),
+            "invalid": 0,
+            "invalid_by_code": {},
+            "sample_invalid": [],
+        },
+        "missing_referenced_snapshot_count": len(missing_referenced_snapshots_merged),
+        "missing_referenced_snapshots": missing_referenced_snapshots_merged[:20],
+        "upstream": {
+            "base": base_manifest.get("ability_audit"),
+            "delta": delta_manifest.get("ability_audit"),
+        },
+    }
+    decision_audit = {
+        "basis": "merged_exported_rows",
+        "checked": len(decisions),
+        "valid": len(decisions),
+        "invalid": 0,
+        "invalid_by_code": {},
+        "sample_invalid": [],
+        "note": "invalid/skipped decisions were excluded by the source exports before merge; upstream audit blocks are preserved under upstream",
+        "upstream": {
+            "base": base_manifest.get("decision_audit"),
+            "delta": delta_manifest.get("decision_audit"),
+        },
+    }
+    joined_cells_merged = [
+        {"domain": summary["domain"], "bucket": summary["bucket"]}
+        for summary in decision_summaries
+        if summary.get("decision_count", 0) > 0 and summary.get("metric_record_count", 0) > 0
+    ]
+    decision_only_cells_merged = [
+        {"domain": summary["domain"], "bucket": summary["bucket"]}
+        for summary in decision_summaries
+        if summary.get("decision_count", 0) > 0 and summary.get("metric_record_count", 0) == 0
+    ]
+    metric_only_cells_merged = [
+        {"domain": summary["domain"], "bucket": summary["bucket"]}
+        for summary in decision_summaries
+        if summary.get("decision_count", 0) == 0 and summary.get("metric_record_count", 0) > 0
+    ]
+    decision_join = {
+        "keys": ["tenant_id", "domain", "bucket"],
+        "scope": "exported_dataset",
+        "summary_file": "decision_summaries.jsonl",
+        "summary_digest": digest_by_file["decision_summaries_jsonl"],
+        "cells": len(decision_summaries),
+        "joined_cells": len(joined_cells_merged),
+        "decision_only_cells": len(decision_only_cells_merged),
+        "metric_only_cells": len(metric_only_cells_merged),
+        "decision_only_samples": decision_only_cells_merged[:10],
+        "metric_only_samples": metric_only_cells_merged[:10],
+    }
+    catalog_entries: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for manifest_source in (base_manifest, delta_manifest):
+        catalogs_value = manifest_source.get("catalogs")
+        if not isinstance(catalogs_value, list):
+            continue
+        for catalog in catalogs_value:
+            if not isinstance(catalog, dict):
+                continue
+            catalog_key = (
+                str(catalog.get("catalog_id") or ""),
+                str(catalog.get("version") or ""),
+                str(catalog.get("digest") or ""),
+            )
+            catalog_entries[catalog_key] = catalog
+    merged_catalogs = [catalog_entries[key] for key in sorted(catalog_entries)]
+    catalog_versions_by_id: dict[str, set[str]] = {}
+    for catalog, key in zip(
+        merged_catalogs,
+        sorted(catalog_entries),
+    ):
+        catalog_versions_by_id.setdefault(key[0], set()).add(key[1])
+    catalog_version_conflicts = sorted(
+        catalog_id
+        for catalog_id, versions in catalog_versions_by_id.items()
+        if len(versions) > 1
+    )
+
     merged_counts = dict(base_manifest.get("counts") or {})
     for file_key, rows in merged_rows_by_file.items():
         merged_counts[file_key] = len(rows)
@@ -5194,17 +5365,6 @@ def merge_training_exports(
         json.dumps(merge_seed_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
     merged_manifest = copy.deepcopy(base_manifest)
-    for stale_key in (
-        "ability_summary",
-        "ability_version_comparability",
-        "truncation_preservation",
-        "decision_audit",
-        "ability_audit",
-        "decision_join",
-        "ability_join",
-        "catalogs",
-    ):
-        merged_manifest.pop(stale_key, None)
     merged_manifest.update(
         {
             "schema": TRAINING_MANIFEST_SCHEMA,
@@ -5231,21 +5391,20 @@ def merge_training_exports(
             "split_coverage": split_coverage,
             "content_dedupe": _content_dedupe_summary(spawn_executions),
             "training_leakage": _training_leakage_summary(training_rows),
+            "catalogs": merged_catalogs,
+            "decision_audit": decision_audit,
+            "ability_audit": ability_audit,
+            "ability_summary": quality_rollup["ability_summary"],
+            "ability_training_quality": quality_rollup["ability_training_quality"],
+            "ability_version_comparability": ability_version_comparability,
+            "truncation_preservation": truncation_preservation,
+            "decision_join": decision_join,
             "ability_attribution": {
                 "schema": "bench-observation-ability-attribution-summary.v1",
                 "schema_version": ABILITY_ATTRIBUTION_SCHEMA,
                 "scope_counts": attribution_scope_counts,
                 "multi_ability_policy": "multi-ability spawns are execution-level only; they are excluded from training_rows and never attributed to a single ability without per-ability observations",
                 "field": "spawn_executions[].ability_attribution",
-            },
-            "ability_training_quality": {
-                "merge_note": "merged export recomputes only validator-checked training sample counts; full per-harness/domain/version matrices remain on the source dataset manifests",
-                "training_sample_policy": TRAINING_SAMPLE_POLICY,
-                "training_samples": {
-                    "tier_counts": dict(sorted(tier_counts.items())),
-                    "single_ability_tier_counts": dict(sorted(single_tier_counts.items())),
-                    "flag_counts": dict(sorted(flag_counts.items())),
-                },
             },
             "dataset_versioning": {
                 **base_versioning,
@@ -5270,29 +5429,36 @@ def merge_training_exports(
                 "conflict_policy": on_conflict,
                 "row_merge_counts": merge_counts,
                 "decision_summaries_recomputed": True,
+                "truncation_limits": {
+                    "transcript_limit": transcript_limit,
+                    "evidence_limit": evidence_limit,
+                },
+                "catalog_merge": {
+                    "base_count": len(base_manifest.get("catalogs") or []),
+                    "delta_count": len(delta_manifest.get("catalogs") or []),
+                    "merged_count": len(merged_catalogs),
+                    "version_conflicts": catalog_version_conflicts,
+                },
                 "recomputed_manifest_blocks": [
                     "counts",
                     "digest",
+                    "catalogs (deduped union of base/delta catalog summaries)",
+                    "decision_audit (merged exported rows + upstream source audits)",
+                    "ability_audit (merged exported rows + upstream source audits)",
+                    "ability_summary",
+                    "ability_training_quality (execution_transcript, training_groups, full training_samples/training_signals by_harness/by_ability_domain/by_ability_version/by_ability_lineage_family, transcript coverage by_*)",
+                    "ability_version_comparability",
+                    "truncation_preservation",
+                    "decision_join",
+                    "ability_attribution.scope_counts",
                     "training_ready",
                     "split_manifest",
                     "split_coverage",
                     "content_dedupe",
                     "training_leakage",
-                    "ability_attribution.scope_counts",
-                    "ability_training_quality.training_samples (tier/single-tier/flag counts only)",
                 ],
-                "omitted_manifest_blocks": [
-                    "ability_summary",
-                    "ability_version_comparability",
-                    "truncation_preservation",
-                    "decision_audit",
-                    "ability_audit",
-                    "decision_join",
-                    "ability_join",
-                    "catalogs",
-                    "ability_training_quality per-harness/domain/version matrices",
-                ],
-                "omitted_blocks_note": "not recomputable without re-querying source facts; inspect the source base/delta manifests or re-run export-training over the full date range when full aggregate matrices are required",
+                "omitted_manifest_blocks": [],
+                "omitted_blocks_note": "none for data-derived blocks; merged export recomputes all manifest aggregates from merged rows and preserves upstream decision/ability audit blocks under *.upstream",
             },
         }
     )
@@ -6229,6 +6395,45 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
                 )
             except UnicodeDecodeError as exc:
                 add("dataset_card_present", False, str(exc))
+
+    split_digests = {
+        split: (files.get(f"splits/{split}.jsonl") or {}).get("sha256")
+        if isinstance(files.get(f"splits/{split}.jsonl"), dict)
+        else None
+        for split in expected_splits
+    }
+    sft_digests = {
+        split: (files.get(f"sft/{split}.jsonl") or {}).get("sha256")
+        if isinstance(files.get(f"sft/{split}.jsonl"), dict)
+        else None
+        for split in expected_splits
+    }
+    expected_seed = {
+        "schema": TRAINING_PACKAGE_SCHEMA,
+        "source_dataset_id": source.get("dataset_id"),
+        "source_manifest_digest": source.get("manifest_digest"),
+        "split_files_sha256": split_digests,
+        "sft_files_sha256": sft_digests,
+    }
+    seed_values_present = (
+        isinstance(source.get("dataset_id"), str)
+        and source.get("manifest_digest") is not None
+        and all(isinstance(value, str) for value in split_digests.values())
+        and all(isinstance(value, str) for value in sft_digests.values())
+    )
+    expected_package_id = (
+        "obs-pkg-"
+        + hashlib.sha256(
+            json.dumps(expected_seed, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:16]
+        if seed_values_present
+        else None
+    )
+    add(
+        "package_id_recomputes",
+        expected_package_id is not None and package_id == expected_package_id,
+        {"expected": expected_package_id, "manifest": package_id},
+    )
 
     full_rows: dict[str, list[dict[str, Any]]] = {}
     all_full_rows: list[dict[str, Any]] = []
