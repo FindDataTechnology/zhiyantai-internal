@@ -369,7 +369,9 @@ def cmd_diff_export(args) -> int:
 
 def cmd_package_export(args) -> int:
     try:
-        result = obs_export.build_training_package(args.dir, args.out)
+        result = obs_export.build_training_package(
+            args.dir, args.out, require_ready=bool(getattr(args, "require_ready", False))
+        )
     except ValueError as exc:
         print(f"package-export: {exc}", file=sys.stderr)
         return 2
@@ -383,6 +385,12 @@ def cmd_package_export(args) -> int:
             "counts": result["manifest"]["counts"],
             "split_coverage": result["manifest"]["split_coverage"],
             "training_leakage": result["manifest"]["training_leakage"],
+            "normalized_leakage": result["manifest"].get("normalized_leakage"),
+            "length_profile": (result["manifest"].get("length_profile") or {}).get(
+                "summary"
+            ),
+            "agentic_projection": result["manifest"].get("agentic_projection"),
+            "readiness": result["manifest"].get("readiness"),
             "fidelity": result["manifest"]["fidelity"],
             "files": result["manifest"]["files"],
             "validation": {
@@ -405,12 +413,16 @@ def cmd_assess_export(args) -> int:
     try:
         result = obs_export.assess_training_readiness(
             args.dir,
+            preset=args.preset,
             min_eligible_rows=args.min_eligible_rows,
             min_rows_per_split=args.min_rows_per_split,
             max_cross_split_leakage_clusters=args.max_cross_split_leakage_clusters,
-            require_messages=not args.allow_missing_messages,
-            require_fidelity_complete=not args.allow_truncated,
-            require_ability_metadata=not args.allow_missing_ability_metadata,
+            max_normalized_cross_split_leakage_clusters=args.max_normalized_cross_split_leakage_clusters,
+            require_messages=False if args.allow_missing_messages else None,
+            require_fidelity_complete=False if args.allow_truncated else None,
+            require_ability_metadata=False
+            if args.allow_missing_ability_metadata
+            else None,
         )
     except ValueError as exc:
         print(f"assess-export: {exc}", file=sys.stderr)
@@ -424,6 +436,23 @@ def cmd_assess_export(args) -> int:
         )
     _print(result)
     return 0 if result.get("ready") else 1
+
+
+def cmd_index_exports(args) -> int:
+    try:
+        result = obs_export.build_training_artifact_index(args.root)
+    except ValueError as exc:
+        print(f"index-exports: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _print(result)
+    return 0
 
 
 def cmd_health(args) -> int:
@@ -729,10 +758,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "package-export",
-        help="build a consumer-ready training package (split JSONL, messages-only SFT JSONL, dataset card) from a validated export",
+        help="build a consumer-ready training package (split JSONL, messages-only SFT JSONL, agentic projection JSONL, dataset card) from a validated export",
     )
     p.add_argument("--dir", required=True, help="source export directory containing manifest.json")
     p.add_argument("--out", required=True, help="output directory for the training package")
+    p.add_argument(
+        "--require-ready",
+        action="store_true",
+        help="refuse to package unless the source export passes the default sft-ready readiness gate",
+    )
     p.set_defaults(func=cmd_package_export)
 
     p = sub.add_parser(
@@ -748,18 +782,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--dir", required=True, help="export directory containing manifest.json")
     p.add_argument("--out", default=None, help="optional path to write the readiness JSON report")
-    p.add_argument("--min-eligible-rows", type=int, default=1)
+    p.add_argument(
+        "--preset",
+        choices=sorted(obs_export.TRAINING_READINESS_PRESETS),
+        default="sft-ready",
+        help="readiness gate preset (default: sft-ready); explicit numeric/allow flags override preset defaults",
+    )
+    p.add_argument("--min-eligible-rows", type=int, default=None)
     p.add_argument(
         "--min-rows-per-split",
         type=int,
         default=None,
-        help="override per-split minimum eligible rows (default: manifest split_coverage.minimum_rows_per_split or 1)",
+        help="override per-split minimum eligible rows (default: preset or manifest split_coverage.minimum_rows_per_split then 1)",
     )
-    p.add_argument("--max-cross-split-leakage-clusters", type=int, default=0)
-    p.add_argument("--allow-missing-messages", action="store_true")
-    p.add_argument("--allow-truncated", action="store_true")
-    p.add_argument("--allow-missing-ability-metadata", action="store_true")
+    p.add_argument("--max-cross-split-leakage-clusters", type=int, default=None)
+    p.add_argument(
+        "--max-normalized-cross-split-leakage-clusters",
+        type=int,
+        default=None,
+        help="override normalized cross-split leakage threshold (default: same as --max-cross-split-leakage-clusters)",
+    )
+    p.add_argument("--allow-missing-messages", action="store_true", default=None)
+    p.add_argument("--allow-truncated", action="store_true", default=None)
+    p.add_argument(
+        "--allow-missing-ability-metadata", action="store_true", default=None
+    )
     p.set_defaults(func=cmd_assess_export)
+
+    p = sub.add_parser(
+        "index-exports",
+        help="scan a directory of training exports/packages and build a deterministic readiness/validation/lineage index",
+    )
+    p.add_argument("--root", required=True, help="directory whose direct children are export/package directories")
+    p.add_argument("--out", default=None, help="optional path to write the artifact index JSON")
+    p.set_defaults(func=cmd_index_exports)
 
     p = sub.add_parser(
         "merge-export",

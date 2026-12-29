@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -85,6 +86,45 @@ CONTENT_DEDUPE_POLICY = {
     "fingerprint": "prompt_sha256 = sha256(raw task_input.prompt); acceptance_sha256 = sha256(canonical JSON task_input.acceptance); task_input_sha256 = sha256(canonical JSON {prompt, acceptance})",
     "scope": "exact observed bytes/canonical JSON only; no semantic or normalized-text equivalence is claimed",
     "action": "diagnostics only: duplicate content across training_group keys is reported as a leakage warning; groups are never merged automatically",
+}
+CONTENT_NORMALIZATION_POLICY = (
+    "Unicode NFKC -> casefold -> collapse all whitespace runs to a single ASCII space -> strip; "
+    "applied to prompt and recursively to string values inside acceptance JSON"
+)
+TRAINING_LENGTH_PROFILE_SCHEMA = "bench-observation-training-length-profile.v1"
+TRAINING_LENGTH_BUCKETS = (
+    {"key": "<=2k", "max_chars": 2000},
+    {"key": "2k-8k", "max_chars": 8000},
+    {"key": "8k-32k", "max_chars": 32000},
+    {"key": "32k-128k", "max_chars": 128000},
+    {"key": ">128k", "max_chars": None},
+)
+TRAINING_LENGTH_PROFILE_POLICY = {
+    "schema_version": "training-length-profile.v1",
+    "measure": "deterministic Unicode code-point character counts over observed training_rows[].messages and turns[].prompt/response plus tool_events counts; never estimates tokens",
+    "context_chars": "total_message_chars when messages are present; otherwise turn_prompt_chars + turn_response_chars as an explicit legacy fallback (budget_basis records which was used)",
+    "buckets": list(TRAINING_LENGTH_BUCKETS),
+    "percentiles": "nearest-rank over per-row context_chars (p50/p90/p95); stats are null when there are zero rows in a group",
+    "tokens": "only counts rows whose signals.tokens is non-null; never converts credit/points to tokens or fabricates missing token usage",
+    "grouping": "by_split covers train/validation/test explicitly (unknown split -> unknown); by_ability_version keys are <ability_id>@<version> or unknown; by_harness counts each row once per distinct observed turns[].harness and maps rows with no harness to unknown",
+}
+TRAINING_NORMALIZED_LEAKAGE_SCHEMA = "bench-observation-normalized-leakage.v1"
+TRAINING_NORMALIZED_LEAKAGE_POLICY = {
+    "schema_version": "training-normalized-leakage.v1",
+    "scope": "eligible training_rows only; normalized fingerprints are an auxiliary diagnostic alongside exact training_leakage",
+    "normalization": CONTENT_NORMALIZATION_POLICY,
+    "fingerprints": "normalized_task_input_sha256 and normalized_prompt_sha256 from row.content_fingerprint; legacy rows without normalized hashes are recomputed from row.prompt/acceptance; rows without either stay unclustered",
+    "action": "diagnostic only: exact training_leakage remains primary; splits and rows are never rewritten automatically",
+    "semantic_equivalence": "normalization does not claim semantic equivalence; it only exposes simple case/whitespace/unicode-width rewrites",
+}
+TRAINING_AGENTIC_ROW_SCHEMA = "bench-observation-training-agentic-row.v1"
+TRAINING_AGENTIC_PROJECTION_POLICY = {
+    "schema_version": "training-agentic-projection.v1",
+    "scope": "deterministic provider-agnostic projection of training_rows[].messages plus turns[].prompt/response/tool_events",
+    "message_mapping": "system prompt -> system message; each turn prompt -> user message; when tool_events exist -> assistant message with tool_calls (content null) + one role=tool message per observed event (tool_call_id/name/content/is_error when observed); then observed non-empty turn response -> assistant message",
+    "tool_call_shape": "tool_calls[].type=function; function.name=tool_name; function.arguments=observed args value or null (no JSON re-encoding, no invented arguments); call id preserved or null; raw event types counted in observed_event_types",
+    "no_fabrication": "missing args/result_text/call_id/name stay null; no assistant text or tool result is invented around events; raw events remain exact in splits/<split>.jsonl turns[].tool_events",
+    "provider_adaptation": "provider-specific serialization (for example arguments JSON strings or vendor tool_call schemas) is left to the training consumer; this projection does not claim any provider schema",
 }
 TRAINING_LEAKAGE_SCHEMA = "bench-observation-training-leakage.v1"
 TRAINING_LEAKAGE_POLICY = {
@@ -1751,6 +1791,57 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
 
 
 
+def _normalize_content_text(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def _normalize_acceptance_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _normalize_content_text(value)
+    if isinstance(value, list):
+        return [_normalize_acceptance_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _normalize_acceptance_value(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _normalized_fingerprints_for_values(
+    prompt: Optional[str], acceptance: Any
+) -> dict[str, Optional[str]]:
+    normalized_prompt_raw = (
+        _normalize_content_text(prompt) if isinstance(prompt, str) else ""
+    )
+    normalized_prompt = normalized_prompt_raw or None
+    normalized_acceptance = (
+        _normalize_acceptance_value(acceptance) if acceptance is not None else None
+    )
+    return {
+        "normalized_prompt_sha256": (
+            hashlib.sha256(normalized_prompt.encode("utf-8")).hexdigest()
+            if normalized_prompt is not None
+            else None
+        ),
+        "normalized_acceptance_sha256": (
+            _canonical_sha256(normalized_acceptance)
+            if acceptance is not None
+            else None
+        ),
+        "normalized_task_input_sha256": (
+            _canonical_sha256(
+                {
+                    "prompt": normalized_prompt,
+                    "acceptance": normalized_acceptance,
+                }
+            )
+            if normalized_prompt is not None or normalized_acceptance is not None
+            else None
+        ),
+    }
+
+
 def _content_fingerprint(spawn: dict[str, Any]) -> dict[str, Any]:
     task_input = (
         spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
@@ -1780,11 +1871,16 @@ def _content_fingerprint(spawn: dict[str, Any]) -> dict[str, Any]:
         if prompt is not None or acceptance is not None
         else None
     )
+    normalized = _normalized_fingerprints_for_values(prompt, acceptance)
     return {
         "schema": CONTENT_FINGERPRINT_SCHEMA,
         "prompt_sha256": prompt_sha,
         "acceptance_sha256": acceptance_sha,
         "task_input_sha256": task_input_sha,
+        "normalized_prompt_sha256": normalized["normalized_prompt_sha256"],
+        "normalized_acceptance_sha256": normalized["normalized_acceptance_sha256"],
+        "normalized_task_input_sha256": normalized["normalized_task_input_sha256"],
+        "normalization": CONTENT_NORMALIZATION_POLICY,
         "basis": "exact_raw_prompt_and_canonical_acceptance_json"
         if prompt is not None or acceptance is not None
         else "unavailable",
@@ -2267,60 +2363,63 @@ def _content_dedupe_summary(spawns: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _training_leakage_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    def summarize(cluster_map: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-        duplicate_clusters = 0
-        duplicate_rows = 0
-        cross_group_clusters = 0
-        cross_group_rows = 0
-        cross_split_clusters = []
-        cross_split_rows = 0
-        with_fp = sum(len(v) for v in cluster_map.values())
-        for fp, items in cluster_map.items():
-            if len(items) < 2:
-                continue
-            duplicate_clusters += 1
-            duplicate_rows += len(items)
-            sample_keys = sorted(
-                str(r.get("sample_key")) for r in items if r.get("sample_key")
-            )
-            group_keys = sorted(
-                {str(r.get("group_key")) for r in items if r.get("group_key")}
-            )
-            splits = sorted({str(r.get("split") or "unassigned") for r in items})
-            if len(group_keys) >= 2:
-                cross_group_clusters += 1
-                cross_group_rows += len(items)
-            if len(splits) >= 2:
-                cross_split_rows += len(items)
-                cross_split_clusters.append(
-                    {
-                        "fingerprint": fp,
-                        "row_count": len(items),
-                        "group_count": len(group_keys),
-                        "split_count": len(splits),
-                        "splits": splits,
-                        "sample_keys": sample_keys,
-                        "group_keys": group_keys,
-                    }
-                )
-        cross_split_clusters.sort(
-            key=lambda c: (-c["row_count"], c["fingerprint"])
+def _summarize_leakage_clusters(
+    rows: list[dict[str, Any]], cluster_map: dict[str, list[dict[str, Any]]]
+) -> dict[str, Any]:
+    duplicate_clusters = 0
+    duplicate_rows = 0
+    cross_group_clusters = 0
+    cross_group_rows = 0
+    cross_split_clusters = []
+    cross_split_rows = 0
+    with_fp = sum(len(v) for v in cluster_map.values())
+    for fp, items in cluster_map.items():
+        if len(items) < 2:
+            continue
+        duplicate_clusters += 1
+        duplicate_rows += len(items)
+        sample_keys = sorted(
+            str(r.get("sample_key")) for r in items if r.get("sample_key")
         )
-        return {
-            "with_fingerprint": with_fp,
-            "without_fingerprint": len(rows) - with_fp,
-            "distinct_fingerprints": len(cluster_map),
-            "duplicate_cluster_count": duplicate_clusters,
-            "duplicate_row_count": duplicate_rows,
-            "cross_group_cluster_count": cross_group_clusters,
-            "cross_group_row_count": cross_group_rows,
-            "cross_split_cluster_count": len(cross_split_clusters),
-            "cross_split_row_count": cross_split_rows,
-            "cross_split_clusters": cross_split_clusters[:50],
-            "clusters_truncated": len(cross_split_clusters) > 50,
-        }
+        group_keys = sorted(
+            {str(r.get("group_key")) for r in items if r.get("group_key")}
+        )
+        splits = sorted({str(r.get("split") or "unassigned") for r in items})
+        if len(group_keys) >= 2:
+            cross_group_clusters += 1
+            cross_group_rows += len(items)
+        if len(splits) >= 2:
+            cross_split_rows += len(items)
+            cross_split_clusters.append(
+                {
+                    "fingerprint": fp,
+                    "row_count": len(items),
+                    "group_count": len(group_keys),
+                    "split_count": len(splits),
+                    "splits": splits,
+                    "sample_keys": sample_keys,
+                    "group_keys": group_keys,
+                }
+            )
+    cross_split_clusters.sort(
+        key=lambda c: (-c["row_count"], c["fingerprint"])
+    )
+    return {
+        "with_fingerprint": with_fp,
+        "without_fingerprint": len(rows) - with_fp,
+        "distinct_fingerprints": len(cluster_map),
+        "duplicate_cluster_count": duplicate_clusters,
+        "duplicate_row_count": duplicate_rows,
+        "cross_group_cluster_count": cross_group_clusters,
+        "cross_group_row_count": cross_group_rows,
+        "cross_split_cluster_count": len(cross_split_clusters),
+        "cross_split_row_count": cross_split_rows,
+        "cross_split_clusters": cross_split_clusters[:50],
+        "clusters_truncated": len(cross_split_clusters) > 50,
+    }
 
+
+def _training_leakage_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     by_task_input: dict[str, list[dict[str, Any]]] = {}
     by_prompt: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -2335,8 +2434,55 @@ def _training_leakage_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "schema": TRAINING_LEAKAGE_SCHEMA,
         "policy": TRAINING_LEAKAGE_POLICY,
         "rows_total": len(rows),
-        "task_input": summarize(by_task_input),
-        "prompt": summarize(by_prompt),
+        "task_input": _summarize_leakage_clusters(rows, by_task_input),
+        "prompt": _summarize_leakage_clusters(rows, by_prompt),
+    }
+
+
+def _normalized_fingerprints_for_row(
+    row: dict[str, Any],
+) -> tuple[Optional[str], Optional[str]]:
+    fp = (
+        row.get("content_fingerprint")
+        if isinstance(row.get("content_fingerprint"), dict)
+        else {}
+    )
+    if "normalized_task_input_sha256" in fp or "normalized_prompt_sha256" in fp:
+        task_value = fp.get("normalized_task_input_sha256")
+        prompt_value = fp.get("normalized_prompt_sha256")
+        return (
+            str(task_value) if task_value else None,
+            str(prompt_value) if prompt_value else None,
+        )
+    acceptance = row.get("acceptance")
+    prompt = row.get("prompt")
+    computed = _normalized_fingerprints_for_values(
+        prompt if isinstance(prompt, str) and prompt.strip() else None,
+        acceptance if acceptance is not None else None,
+    )
+    task_value = computed.get("normalized_task_input_sha256")
+    prompt_value = computed.get("normalized_prompt_sha256")
+    return (
+        str(task_value) if task_value else None,
+        str(prompt_value) if prompt_value else None,
+    )
+
+
+def _normalized_leakage_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_task_input: dict[str, list[dict[str, Any]]] = {}
+    by_prompt: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        task_fp, prompt_fp = _normalized_fingerprints_for_row(row)
+        if task_fp:
+            by_task_input.setdefault(task_fp, []).append(row)
+        if prompt_fp:
+            by_prompt.setdefault(prompt_fp, []).append(row)
+    return {
+        "schema": TRAINING_NORMALIZED_LEAKAGE_SCHEMA,
+        "policy": TRAINING_NORMALIZED_LEAKAGE_POLICY,
+        "rows_total": len(rows),
+        "task_input": _summarize_leakage_clusters(rows, by_task_input),
+        "prompt": _summarize_leakage_clusters(rows, by_prompt),
     }
 
 
@@ -4194,6 +4340,9 @@ def build_training_dataset(
             "training_sample_schema": TRAINING_SAMPLE_SCHEMA,
             "training_row_schema": TRAINING_ROW_SCHEMA,
             "training_leakage_schema": TRAINING_LEAKAGE_SCHEMA,
+            "training_length_profile_schema": TRAINING_LENGTH_PROFILE_SCHEMA,
+            "normalized_leakage_schema": TRAINING_NORMALIZED_LEAKAGE_SCHEMA,
+            "training_agentic_row_schema": TRAINING_AGENTIC_ROW_SCHEMA,
             "split_coverage_schema": SPLIT_COVERAGE_SCHEMA,
             "export_contract": "v16",
             "compatibility_policy": "additive fields only within the same schema string; breaking changes require a new schema string; consumers must ignore unknown fields and validate manifest/digests via validate-export",
@@ -4215,6 +4364,9 @@ def build_training_dataset(
         },
         "training_ready": training_ready,
         "training_leakage": _training_leakage_summary(training_rows),
+        "normalized_leakage": _normalized_leakage_summary(training_rows),
+        "length_profile": _training_length_profile(training_rows),
+        "agentic_projection": _agentic_projection_summary(training_rows),
         "content_dedupe": _content_dedupe_summary(spawn_executions),
         "split_manifest": _split_manifest(
             spawn_executions,
@@ -4703,6 +4855,60 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
             add("training_leakage_reconciles", False, "training_rows unavailable")
     elif rows is not None:
         warnings.append("manifest has no training_leakage block (legacy export)")
+
+    # Auxiliary normalized-content leakage diagnostics reconciliation.
+    normalized_leakage = manifest.get("normalized_leakage")
+    if isinstance(normalized_leakage, dict):
+        if rows is not None:
+            add(
+                "normalized_leakage_reconciles",
+                normalized_leakage == _normalized_leakage_summary(rows),
+            )
+            for fp_key in ("task_input", "prompt"):
+                block = (
+                    normalized_leakage.get(fp_key)
+                    if isinstance(normalized_leakage.get(fp_key), dict)
+                    else {}
+                )
+                count = block.get("cross_split_cluster_count") or 0
+                if count:
+                    warnings.append(
+                        f"normalized training content leakage: {count} cross-split {fp_key} cluster(s), "
+                        f"{block.get('cross_split_row_count', 0)} eligible training row(s)"
+                    )
+        else:
+            add(
+                "normalized_leakage_reconciles",
+                False,
+                "training_rows unavailable",
+            )
+    elif rows is not None:
+        warnings.append("manifest has no normalized_leakage block (legacy export)")
+
+    # Length profile reconciliation (character counts, never token estimates).
+    length_profile = manifest.get("length_profile")
+    if isinstance(length_profile, dict):
+        if rows is not None:
+            add(
+                "length_profile_reconciles",
+                length_profile == _training_length_profile(rows),
+            )
+        else:
+            add("length_profile_reconciles", False, "training_rows unavailable")
+    elif rows is not None:
+        warnings.append("manifest has no length_profile block (legacy export)")
+
+    agentic_projection = manifest.get("agentic_projection")
+    if isinstance(agentic_projection, dict):
+        if rows is not None:
+            add(
+                "agentic_projection_reconciles",
+                agentic_projection == _agentic_projection_summary(rows),
+            )
+        else:
+            add("agentic_projection_reconciles", False, "training_rows unavailable")
+    elif rows is not None:
+        warnings.append("manifest has no agentic_projection block (legacy export)")
 
     # Split coverage diagnostics reconciliation (warnings only, never invalid by emptiness).
     coverage = manifest.get("split_coverage")
@@ -5391,6 +5597,19 @@ def merge_training_exports(
             "split_coverage": split_coverage,
             "content_dedupe": _content_dedupe_summary(spawn_executions),
             "training_leakage": _training_leakage_summary(training_rows),
+            "normalized_leakage": _normalized_leakage_summary(training_rows),
+            "length_profile": _training_length_profile(training_rows),
+            "agentic_projection": _agentic_projection_summary(training_rows),
+            "contract_version": {
+                **(
+                    base_manifest.get("contract_version")
+                    if isinstance(base_manifest.get("contract_version"), dict)
+                    else {}
+                ),
+                "training_length_profile_schema": TRAINING_LENGTH_PROFILE_SCHEMA,
+                "normalized_leakage_schema": TRAINING_NORMALIZED_LEAKAGE_SCHEMA,
+                "training_agentic_row_schema": TRAINING_AGENTIC_ROW_SCHEMA,
+            },
             "catalogs": merged_catalogs,
             "decision_audit": decision_audit,
             "ability_audit": ability_audit,
@@ -5456,6 +5675,9 @@ def merge_training_exports(
                     "split_coverage",
                     "content_dedupe",
                     "training_leakage",
+                    "normalized_leakage",
+                    "length_profile",
+                    "agentic_projection",
                 ],
                 "omitted_manifest_blocks": [],
                 "omitted_blocks_note": "none for data-derived blocks; merged export recomputes all manifest aggregates from merged rows and preserves upstream decision/ability audit blocks under *.upstream",
@@ -5585,6 +5807,16 @@ def _manifest_diff_summary(manifest: dict[str, Any]) -> dict[str, Any]:
         if isinstance(manifest.get("training_leakage"), dict)
         else {}
     )
+    normalized_leakage = (
+        manifest.get("normalized_leakage")
+        if isinstance(manifest.get("normalized_leakage"), dict)
+        else {}
+    )
+    length_profile = (
+        manifest.get("length_profile")
+        if isinstance(manifest.get("length_profile"), dict)
+        else {}
+    )
     dedupe = (
         manifest.get("content_dedupe") if isinstance(manifest.get("content_dedupe"), dict) else {}
     )
@@ -5594,12 +5826,17 @@ def _manifest_diff_summary(manifest: dict[str, Any]) -> dict[str, Any]:
         else {}
     )
 
-    def _leak_bucket(kind: str) -> dict[str, Any]:
-        block = leakage.get(kind) if isinstance(leakage.get(kind), dict) else {}
+    def _leak_bucket_from(
+        source: dict[str, Any], kind: str
+    ) -> dict[str, Any]:
+        block = source.get(kind) if isinstance(source.get(kind), dict) else {}
         return {
             "cross_split_cluster_count": block.get("cross_split_cluster_count"),
             "cross_split_row_count": block.get("cross_split_row_count"),
         }
+
+    def _leak_bucket(kind: str) -> dict[str, Any]:
+        return _leak_bucket_from(leakage, kind)
 
     def _dedupe_bucket(kind: str) -> dict[str, Any]:
         block = dedupe.get(kind) if isinstance(dedupe.get(kind), dict) else {}
@@ -5686,6 +5923,25 @@ def _manifest_diff_summary(manifest: dict[str, Any]) -> dict[str, Any]:
             "present": bool(leakage),
             "task_input": _leak_bucket("task_input"),
             "prompt": _leak_bucket("prompt"),
+        },
+        "normalized_leakage": {
+            "present": bool(normalized_leakage),
+            "task_input": _leak_bucket_from(normalized_leakage, "task_input"),
+            "prompt": _leak_bucket_from(normalized_leakage, "prompt"),
+        },
+        "length_profile": {
+            "present": bool(length_profile),
+            "rows_total": length_profile.get("rows_total"),
+            "context_chars": (
+                (length_profile.get("summary") or {}).get("context_chars")
+                if isinstance(length_profile.get("summary"), dict)
+                else None
+            ),
+            "context_budget_buckets": (
+                (length_profile.get("summary") or {}).get("context_budget_buckets")
+                if isinstance(length_profile.get("summary"), dict)
+                else None
+            ),
         },
         "content_dedupe": {
             "task_input": _dedupe_bucket("task_input"),
@@ -5781,6 +6037,17 @@ def _diff_regressions(
             regressions.append(
                 f"leakage_cross_split_increased:{kind}: {left_count} -> {right_count}"
             )
+    left_norm = left_summary.get("normalized_leakage", {})
+    right_norm = right_summary.get("normalized_leakage", {})
+    for kind in ("task_input", "prompt"):
+        left_block = left_norm.get(kind) if isinstance(left_norm.get(kind), dict) else {}
+        right_block = right_norm.get(kind) if isinstance(right_norm.get(kind), dict) else {}
+        left_count = left_block.get("cross_split_cluster_count")
+        right_count = right_block.get("cross_split_cluster_count")
+        if isinstance(left_count, int) and isinstance(right_count, int) and right_count > left_count:
+            regressions.append(
+                f"normalized_leakage_cross_split_increased:{kind}: {left_count} -> {right_count}"
+            )
     left_cov = left_summary.get("split_coverage", {})
     right_cov = right_summary.get("split_coverage", {})
     if left_cov.get("present") and right_cov.get("present"):
@@ -5865,6 +6132,17 @@ def diff_training_exports(left_dir: str | Path, right_dir: str | Path) -> dict[s
         }
         for kind in ("task_input", "prompt")
     }
+    normalized_leakage_delta = {
+        kind: {
+            "left": (left_summary.get("normalized_leakage", {}).get(kind) or {}).get(
+                "cross_split_cluster_count"
+            ),
+            "right": (right_summary.get("normalized_leakage", {}).get(kind) or {}).get(
+                "cross_split_cluster_count"
+            ),
+        }
+        for kind in ("task_input", "prompt")
+    }
     regressions = _diff_regressions(left_summary, right_summary, right_validation)
     return {
         "schema": TRAINING_DIFF_SCHEMA,
@@ -5883,6 +6161,7 @@ def diff_training_exports(left_dir: str | Path, right_dir: str | Path) -> dict[s
             "rows_by_split_delta": rows_by_split_delta,
             "rows_by_ability_version": version_counts_delta,
             "leakage_cross_split_clusters": leakage_delta,
+            "normalized_leakage_cross_split_clusters": normalized_leakage_delta,
             "split_config": {
                 "basis": [
                     left_summary.get("split", {}).get("basis"),
@@ -5930,20 +6209,53 @@ TRAINING_PACKAGE_SCHEMA = "bench-observation-training-package.v1"
 TRAINING_PACKAGE_VALIDATION_SCHEMA = "bench-observation-training-package-validation.v1"
 TRAINING_PACKAGE_SPLITS = ("train", "validation", "test")
 TRAINING_READINESS_SCHEMA = "bench-observation-training-readiness.v1"
+TRAINING_READINESS_PRESETS = {
+    "sft-ready": {
+        "min_eligible_rows": 1,
+        "min_rows_per_split": None,
+        "max_cross_split_leakage_clusters": 0,
+        "max_normalized_cross_split_leakage_clusters": None,
+        "require_messages": True,
+        "require_fidelity_complete": True,
+        "require_ability_metadata": True,
+    },
+    "strict": {
+        "min_eligible_rows": 10,
+        "min_rows_per_split": 2,
+        "max_cross_split_leakage_clusters": 0,
+        "max_normalized_cross_split_leakage_clusters": 0,
+        "require_messages": True,
+        "require_fidelity_complete": True,
+        "require_ability_metadata": True,
+    },
+}
 TRAINING_READINESS_POLICY = {
     "schema_version": "training-readiness.v1",
     "scope": "read-only gate over a validated export directory (manifest + training_rows); does not query source facts, modify rows, rewrite splits, or fabricate data",
-    "blockers": "export valid; eligible rows >= min_eligible_rows; every split has >= min_rows_per_split eligible rows; cross-split leakage clusters <= max_cross_split_leakage_clusters; optional policy can require well-formed messages, complete fidelity and ability metadata",
+    "presets": {
+        "sft-ready": "min_eligible_rows=1, per-split minimum from manifest (fallback 1), exact and normalized leakage 0, require messages/fidelity/ability metadata",
+        "strict": "min_eligible_rows=10, per-split minimum 2, exact and normalized leakage 0, require messages/fidelity/ability metadata; explicit CLI/function arguments override preset defaults",
+    },
+    "blockers": "export valid; eligible rows >= min_eligible_rows; every split has >= min_rows_per_split eligible rows; exact cross-split leakage clusters <= max_cross_split_leakage_clusters; normalized cross-split leakage clusters <= max_normalized_cross_split_leakage_clusters (defaults to exact threshold); optional policy can require well-formed messages, complete fidelity and ability metadata",
     "non_blockers": "validation warnings remain visible; optional signal absence (tokens/cost/latency) is informational only and never blocks training readiness",
     "status": "blocked if any blocker fails; ready_with_warnings if no blocker fails but validation warnings remain; ready otherwise",
     "exit_codes": "CLI assess-export: 0 ready|ready_with_warnings, 1 blocked, 2 usage/argument error",
 }
+TRAINING_ARTIFACT_INDEX_SCHEMA = "bench-observation-training-artifact-index.v1"
+TRAINING_ARTIFACT_INDEX_POLICY = {
+    "schema_version": "training-artifact-index.v1",
+    "scope": "deterministic read-only scan of direct child directories under --root containing manifest.json (exports) or package_manifest.json (packages); no timestamps stored",
+    "readiness": "every export is assessed with the default sft-ready readiness gate; every package is validated with validate-package",
+    "lineage": "records incremental parent_dataset_id, merged_from, and package source_dataset_id links; orphan_packages lists packages whose source_dataset_id is absent from scanned exports",
+    "latest": "latest_ready_export/latest_ready_package are chosen by generated_at (package uses source.generated_at) then id/dir among entries whose readiness/validation says ready; null when none",
+}
 TRAINING_PACKAGE_POLICY = {
-    "layout": "splits/<split>.jsonl = lossless training_rows per split (full metadata); sft/<split>.jsonl = messages-only SFT rows; dataset_card.md; package_manifest.json",
-    "determinism": "package_id hashes package schema, source dataset_id, source manifest digest block and packaged file digests; no build timestamp is stored; row order is preserved from the source export",
+    "layout": "splits/<split>.jsonl = lossless training_rows per split (full metadata); sft/<split>.jsonl = messages-only SFT rows; agentic/<split>.jsonl = provider-agnostic tool/agentic projection; dataset_card.md; package_manifest.json",
+    "determinism": "package_id hashes package schema, source dataset_id, source manifest digest block and packaged file digests (including agentic when present); no build timestamp is stored; row order is preserved from the source export",
     "requirements": "source export must pass validate-export; every training row must carry split in {train,validation,test} and non-empty messages with string role/content; rows are never dropped, duplicated or rebalanced",
-    "validation": "validate-package reconciles manifest schema/package_id, file presence/size/sha256/row counts, unique sample_key and split membership, sft projection equivalence, leakage/coverage/fidelity summaries",
-    "leakage_policy": "leakage and empty/below-minimum split diagnostics are carried into package_manifest.json and dataset_card.md as warnings; packaging never silently removes leaking rows",
+    "validation": "validate-package reconciles manifest schema/package_id, file presence/size/sha256/row counts, unique sample_key and split membership, sft and agentic projection equivalence, leakage/normalized-leakage/coverage/fidelity/length-profile summaries",
+    "leakage_policy": "leakage, normalized leakage and empty/below-minimum split diagnostics are carried into package_manifest.json and dataset_card.md as warnings; packaging never silently removes leaking rows",
+    "readiness_policy": "package-export records a compact sft-ready readiness assessment in package_manifest.readiness; --require-ready refuses to build unless the source export passes the gate",
 }
 
 
@@ -6010,6 +6322,343 @@ def _training_row_fidelity_summary(rows: list[dict[str, Any]]) -> dict[str, Any]
     return summary
 
 
+def _length_stats(values: list[int]) -> dict[str, Any]:
+    if not values:
+        return {
+            "count": 0,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "p50": None,
+            "p90": None,
+            "p95": None,
+        }
+    ordered = sorted(values)
+    count = len(ordered)
+
+    def percentile(p: int) -> int:
+        rank = max(1, (p * count + 99) // 100)
+        return ordered[min(count - 1, rank - 1)]
+
+    return {
+        "count": count,
+        "min": ordered[0],
+        "max": ordered[-1],
+        "mean": round(sum(ordered) / count, 2),
+        "p50": percentile(50),
+        "p90": percentile(90),
+        "p95": percentile(95),
+    }
+
+
+def _length_bucket_key(context_chars: int) -> str:
+    for bucket in TRAINING_LENGTH_BUCKETS:
+        max_chars = bucket["max_chars"]
+        if max_chars is None or context_chars <= max_chars:
+            return str(bucket["key"])
+    return str(TRAINING_LENGTH_BUCKETS[-1]["key"])
+
+
+def _empty_length_buckets() -> dict[str, int]:
+    return {str(bucket["key"]): 0 for bucket in TRAINING_LENGTH_BUCKETS}
+
+
+def _training_row_length(row: dict[str, Any]) -> dict[str, Any]:
+    messages = row.get("messages") if isinstance(row.get("messages"), list) else []
+    role_chars = {"system": 0, "user": 0, "assistant": 0, "other": 0}
+    total_message_chars = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        length = len(content) if isinstance(content, str) else 0
+        total_message_chars += length
+        role = message.get("role")
+        role_key = role if role in ("system", "user", "assistant") else "other"
+        role_chars[str(role_key)] += length
+    turns = row.get("turns") if isinstance(row.get("turns"), list) else []
+    turn_prompt_chars = 0
+    turn_response_chars = 0
+    tool_event_count = 0
+    harnesses: set[str] = set()
+    for turn in turns:
+        if not isinstance(turn, dict):
+            continue
+        prompt = turn.get("prompt")
+        if isinstance(prompt, str):
+            turn_prompt_chars += len(prompt)
+        response = turn.get("response")
+        if isinstance(response, str):
+            turn_response_chars += len(response)
+        events = turn.get("tool_events") if isinstance(turn.get("tool_events"), list) else []
+        tool_event_count += len(events)
+        harness = turn.get("harness")
+        if isinstance(harness, str) and harness.strip():
+            harnesses.add(harness.strip())
+    turn_total_chars = turn_prompt_chars + turn_response_chars
+    if messages:
+        context_chars = total_message_chars
+        budget_basis = "messages"
+    else:
+        context_chars = turn_total_chars
+        budget_basis = "turns_fallback"
+    signals = row.get("signals") if isinstance(row.get("signals"), dict) else {}
+    return {
+        "message_count": len(messages),
+        "system_chars": role_chars["system"],
+        "user_chars": role_chars["user"],
+        "assistant_chars": role_chars["assistant"],
+        "other_message_chars": role_chars["other"],
+        "total_message_chars": total_message_chars,
+        "turn_count": len(turns),
+        "turn_prompt_chars": turn_prompt_chars,
+        "turn_response_chars": turn_response_chars,
+        "turn_total_chars": turn_total_chars,
+        "tool_event_count": tool_event_count,
+        "context_chars": context_chars,
+        "budget_basis": budget_basis,
+        "context_budget_bucket": _length_bucket_key(context_chars),
+        "harnesses": sorted(harnesses) if harnesses else ["unknown"],
+        "has_observed_tokens": signals.get("tokens") is not None,
+        "has_observed_cost": signals.get("cost") is not None,
+        "has_observed_latency_ms": signals.get("latency_ms") is not None,
+        "has_tool_events": tool_event_count > 0,
+        "has_messages": bool(messages),
+    }
+
+
+def _length_group_stats(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    buckets = _empty_length_buckets()
+    for entry in entries:
+        key = entry["context_budget_bucket"]
+        buckets[key] = buckets.get(key, 0) + 1
+    return {
+        "rows": len(entries),
+        "context_chars": _length_stats([int(e["context_chars"]) for e in entries]),
+        "context_budget_buckets": buckets,
+        "rows_with_tool_events": sum(1 for e in entries if e["has_tool_events"]),
+    }
+
+
+def _training_length_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    by_split_entries: dict[str, list[dict[str, Any]]] = {
+        split: [] for split in TRAINING_PACKAGE_SPLITS
+    }
+    by_version_entries: dict[str, list[dict[str, Any]]] = {}
+    by_harness_entries: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        measured = _training_row_length(row)
+        entry = {
+            "split": row.get("split") if row.get("split") in by_split_entries else "unknown",
+            "context_chars": measured["context_chars"],
+            "context_budget_bucket": measured["context_budget_bucket"],
+            "harnesses": measured["harnesses"],
+            "has_tool_events": measured["has_tool_events"],
+            "ability": row.get("ability") if isinstance(row.get("ability"), dict) else {},
+            "row": measured,
+        }
+        entries.append(entry)
+        by_split_entries.setdefault(str(entry["split"]), []).append(entry)
+        ability = entry["ability"]
+        if ability.get("ability_id") and ability.get("version"):
+            version_key = f"{ability['ability_id']}@{ability['version']}"
+        else:
+            version_key = "unknown"
+        by_version_entries.setdefault(version_key, []).append(entry)
+        for harness in measured["harnesses"]:
+            by_harness_entries.setdefault(str(harness), []).append(entry)
+    buckets = _empty_length_buckets()
+    for entry in entries:
+        key = entry["context_budget_bucket"]
+        buckets[key] = buckets.get(key, 0) + 1
+    rows_measured = [entry["row"] for entry in entries]
+    return {
+        "schema": TRAINING_LENGTH_PROFILE_SCHEMA,
+        "policy": TRAINING_LENGTH_PROFILE_POLICY,
+        "rows_total": len(rows),
+        "summary": {
+            "context_chars": _length_stats([e["context_chars"] for e in entries]),
+            "message_count": _length_stats(
+                [int(m["message_count"]) for m in rows_measured]
+            ),
+            "turn_count": _length_stats([int(m["turn_count"]) for m in rows_measured]),
+            "tool_event_count": _length_stats(
+                [int(m["tool_event_count"]) for m in rows_measured]
+            ),
+            "system_chars": _length_stats(
+                [int(m["system_chars"]) for m in rows_measured]
+            ),
+            "user_chars": _length_stats([int(m["user_chars"]) for m in rows_measured]),
+            "assistant_chars": _length_stats(
+                [int(m["assistant_chars"]) for m in rows_measured]
+            ),
+            "other_message_chars": _length_stats(
+                [int(m["other_message_chars"]) for m in rows_measured]
+            ),
+            "turn_prompt_chars": _length_stats(
+                [int(m["turn_prompt_chars"]) for m in rows_measured]
+            ),
+            "turn_response_chars": _length_stats(
+                [int(m["turn_response_chars"]) for m in rows_measured]
+            ),
+            "context_budget_buckets": buckets,
+            "rows_with_tool_events": sum(1 for m in rows_measured if m["has_tool_events"]),
+            "rows_missing_messages": sum(1 for m in rows_measured if not m["has_messages"]),
+            "rows_with_turns_harness_unknown": sum(
+                1 for m in rows_measured if m["harnesses"] == ["unknown"]
+            ),
+            "rows_with_observed_tokens": sum(
+                1 for m in rows_measured if m["has_observed_tokens"]
+            ),
+            "rows_with_observed_cost": sum(
+                1 for m in rows_measured if m["has_observed_cost"]
+            ),
+            "rows_with_observed_latency_ms": sum(
+                1 for m in rows_measured if m["has_observed_latency_ms"]
+            ),
+        },
+        "by_split": {
+            split: _length_group_stats(by_split_entries.get(split, []))
+            for split in (*TRAINING_PACKAGE_SPLITS, "unknown")
+            if split != "unknown" or by_split_entries.get("unknown")
+        },
+        "by_ability_version": {
+            key: _length_group_stats(by_version_entries[key])
+            for key in sorted(by_version_entries)
+        },
+        "by_harness": {
+            key: _length_group_stats(by_harness_entries[key])
+            for key in sorted(by_harness_entries)
+        },
+    }
+
+
+def _training_agentic_messages(row: dict[str, Any]) -> list[dict[str, Any]]:
+    turns = row.get("turns") if isinstance(row.get("turns"), list) else []
+    if not turns:
+        fallback = _training_row_messages(row)
+        return copy.deepcopy(fallback) if fallback is not None else []
+    messages: list[dict[str, Any]] = []
+    system_prompt = row.get("system_prompt")
+    if isinstance(system_prompt, str) and system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    for turn in turns:
+        if not isinstance(turn, dict):
+            continue
+        prompt = turn.get("prompt")
+        if isinstance(prompt, str) and prompt != "":
+            messages.append({"role": "user", "content": prompt})
+        events = (
+            turn.get("tool_events")
+            if isinstance(turn.get("tool_events"), list)
+            else []
+        )
+        calls: list[dict[str, Any]] = []
+        tool_messages: list[dict[str, Any]] = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            call_id = event.get("call_id")
+            tool_name = event.get("tool_name")
+            args = event.get("args")
+            calls.append(
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "arguments": copy.deepcopy(args) if args is not None else None,
+                    },
+                }
+            )
+            result_text = event.get("result_text")
+            tool_message: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": tool_name,
+                "content": result_text if isinstance(result_text, str) else None,
+            }
+            if event.get("is_error") is not None:
+                tool_message["is_error"] = bool(event.get("is_error"))
+            tool_messages.append(tool_message)
+        if calls:
+            messages.append(
+                {"role": "assistant", "content": None, "tool_calls": calls}
+            )
+            messages.extend(tool_messages)
+        response = turn.get("response")
+        if isinstance(response, str) and response != "":
+            messages.append({"role": "assistant", "content": response})
+    return messages
+
+
+def _agentic_projection_row(row: dict[str, Any]) -> dict[str, Any]:
+    turns = row.get("turns") if isinstance(row.get("turns"), list) else []
+    event_types: dict[str, int] = {}
+    tool_names: set[str] = set()
+    tool_call_count = 0
+    for turn in turns:
+        if not isinstance(turn, dict):
+            continue
+        events = (
+            turn.get("tool_events")
+            if isinstance(turn.get("tool_events"), list)
+            else []
+        )
+        for event in events:
+            tool_call_count += 1
+            if not isinstance(event, dict):
+                event_types["unknown"] = event_types.get("unknown", 0) + 1
+                continue
+            event_type = event.get("type")
+            event_key = str(event_type) if event_type not in (None, "") else "unknown"
+            event_types[event_key] = event_types.get(event_key, 0) + 1
+            tool_name = event.get("tool_name")
+            if isinstance(tool_name, str) and tool_name:
+                tool_names.add(tool_name)
+    return {
+        "schema": TRAINING_AGENTIC_ROW_SCHEMA,
+        "sample_key": row.get("sample_key"),
+        "split": row.get("split"),
+        "ability": copy.deepcopy(row.get("ability"))
+        if isinstance(row.get("ability"), dict)
+        else None,
+        "messages": _training_agentic_messages(row),
+        "turn_count": len(turns),
+        "tool_call_count": tool_call_count,
+        "tool_names": sorted(tool_names),
+        "observed_event_types": dict(sorted(event_types.items())),
+        "fidelity": copy.deepcopy(row.get("fidelity"))
+        if isinstance(row.get("fidelity"), dict)
+        else None,
+    }
+
+
+def _agentic_projection_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_split = {split: 0 for split in TRAINING_PACKAGE_SPLITS}
+    rows_with_tool_events = 0
+    tool_call_count = 0
+    tool_names: set[str] = set()
+    for row in rows:
+        projected = _agentic_projection_row(row)
+        split = str(projected.get("split") or "unknown")
+        by_split[split] = by_split.get(split, 0) + 1
+        if int(projected.get("tool_call_count") or 0) > 0:
+            rows_with_tool_events += 1
+        tool_call_count += int(projected.get("tool_call_count") or 0)
+        tool_names.update(str(name) for name in projected.get("tool_names") or [])
+    return {
+        "schema": TRAINING_AGENTIC_ROW_SCHEMA,
+        "policy": TRAINING_AGENTIC_PROJECTION_POLICY,
+        "rows_total": len(rows),
+        "by_split": by_split,
+        "rows_with_tool_events": rows_with_tool_events,
+        "tool_call_count": tool_call_count,
+        "distinct_tool_names": sorted(tool_names),
+    }
+
+
 def _package_dataset_card(
     *,
     package_id: str,
@@ -6017,6 +6666,10 @@ def _package_dataset_card(
     counts: dict[str, Any],
     split_coverage: dict[str, Any],
     training_leakage: dict[str, Any],
+    normalized_leakage: dict[str, Any],
+    length_profile: dict[str, Any],
+    agentic_projection: dict[str, Any],
+    readiness: dict[str, Any],
     fidelity: dict[str, Any],
     file_entries: dict[str, dict[str, Any]],
     warnings: list[str],
@@ -6031,6 +6684,7 @@ def _package_dataset_card(
         f"- 源 manifest sha256：`{source.get('manifest_sha256')}`",
         f"- split basis / seed / minimum_rows_per_split：`{source.get('split_basis')}` / `{source.get('split_seed')}` / `{source.get('minimum_rows_per_split')}`",
         f"- 源导出校验：valid=`{source.get('validation', {}).get('valid')}`",
+        f"- 打包时训练就绪评估（preset `{readiness.get('policy', {}).get('preset')}`）：status=`{readiness.get('status')}`，ready=`{readiness.get('ready')}`，failed_blockers=`{json.dumps(readiness.get('failed_blockers') or [], ensure_ascii=False)}`",
         "",
         "## 文件与 split 行数",
         "",
@@ -6039,7 +6693,7 @@ def _package_dataset_card(
     ]
     for path in sorted(file_entries):
         entry = file_entries[path]
-        if entry.get("format") not in ("training_rows", "messages_sft"):
+        if entry.get("format") not in ("training_rows", "messages_sft", "agentic_sft"):
             continue
         lines.append(
             f"| `{path}` | `{entry.get('format')}` | `{entry.get('split')}` | {entry.get('rows')} | `{entry.get('sha256')}` |"
@@ -6074,7 +6728,10 @@ def _package_dataset_card(
         "",
         f"- 总行数：{counts.get('total_rows')}；按 split：`{json.dumps(counts.get('by_split'), ensure_ascii=False, sort_keys=True)}`",
         f"- 保真：rows_with_fidelity={fidelity.get('rows_with_fidelity')}，transcript_truncated_rows={fidelity.get('transcript_truncated_rows')}，evidence_truncated_rows={fidelity.get('evidence_truncated_rows')}，rows_with_any_truncation={fidelity.get('rows_with_any_truncation')}，turns_omitted={fidelity.get('turns_omitted')}，evidence_items_omitted={fidelity.get('evidence_items_omitted')}",
-        f"- 跨 split 内容泄漏：task_input clusters={((training_leakage.get('task_input') or {}).get('cross_split_cluster_count'))}/rows={((training_leakage.get('task_input') or {}).get('cross_split_row_count'))}；prompt clusters={((training_leakage.get('prompt') or {}).get('cross_split_cluster_count'))}/rows={((training_leakage.get('prompt') or {}).get('cross_split_row_count'))}",
+        f"- 跨 split 内容泄漏（exact，主诊断）：task_input clusters={((training_leakage.get('task_input') or {}).get('cross_split_cluster_count'))}/rows={((training_leakage.get('task_input') or {}).get('cross_split_row_count'))}；prompt clusters={((training_leakage.get('prompt') or {}).get('cross_split_cluster_count'))}/rows={((training_leakage.get('prompt') or {}).get('cross_split_row_count'))}",
+        f"- 跨 split 归一化泄漏（NFKC+casefold+whitespace 辅助诊断，不自动改 split）：task_input clusters={((normalized_leakage.get('task_input') or {}).get('cross_split_cluster_count'))}/rows={((normalized_leakage.get('task_input') or {}).get('cross_split_row_count'))}；prompt clusters={((normalized_leakage.get('prompt') or {}).get('cross_split_cluster_count'))}/rows={((normalized_leakage.get('prompt') or {}).get('cross_split_row_count'))}",
+        f"- 长度画像（字符数，不估算 token）：rows={length_profile.get('rows_total')}；context_chars p50/p90/p95=`{((length_profile.get('summary') or {}).get('context_chars') or {}).get('p50')}` / `{((length_profile.get('summary') or {}).get('context_chars') or {}).get('p90')}` / `{((length_profile.get('summary') or {}).get('context_chars') or {}).get('p95')}`；桶=`{json.dumps((length_profile.get('summary') or {}).get('context_budget_buckets') or {}, ensure_ascii=False, sort_keys=True)}`；rows_with_observed_tokens={((length_profile.get('summary') or {}).get('rows_with_observed_tokens'))}",
+        f"- Agentic/tool 投影：rows={agentic_projection.get('rows_total')}；rows_with_tool_events={agentic_projection.get('rows_with_tool_events')}；tool_call_count={agentic_projection.get('tool_call_count')}；distinct_tool_names={json.dumps(agentic_projection.get('distinct_tool_names') or [], ensure_ascii=False)}",
     ]
     if warnings:
         lines.append("- 告警（不阻断打包，也不会被静默修复）：")
@@ -6088,6 +6745,7 @@ def _package_dataset_card(
         "",
         "- `splits/<split>.jsonl`：无损保留源导出的完整 training row（ability、provenance、outcome、signals、fidelity 等元数据都在），用于审计或自定义训练管线。",
         "- `sft/<split>.jsonl`：仅保留 `{messages: [...]}`，可直接交给标准 SFT 训练器；角色/内容与 `splits/` 逐行一一对应。",
+        "- `agentic/<split>.jsonl`：provider-agnostic 的 agentic/tool 投影，将 `turns[].tool_events` 映射为标准 `assistant.tool_calls` + `role=tool` 消息；缺失参数/结果保持 null，不伪造 provider 格式或 assistant 文本，原始事件仍在 `splits/`。",
         "- 空 split 会生成显式空 JSONL 文件，不会被删除或重新平衡；训练前请结合告警决定是否重切 split、剔除泄漏行或继续扩样。",
         "- 使用 `bench_obs.py validate-package --dir <PACKAGE_DIR>` 可重新校验本数据包的文件摘要、行数与 split 一致性。",
         "",
@@ -6095,7 +6753,24 @@ def _package_dataset_card(
     return "\n".join(lines)
 
 
-def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[str, Any]:
+def _compact_readiness_report(report: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema": report.get("schema"),
+        "policy": copy.deepcopy(report.get("policy") or {}),
+        "status": report.get("status"),
+        "ready": bool(report.get("ready")),
+        "blocked": bool(report.get("blocked")),
+        "failed_blockers": list(report.get("failed_blockers") or []),
+        "warnings_count": len(report.get("warnings") or []),
+    }
+
+
+def build_training_package(
+    export_dir: str | Path,
+    out_dir: str | Path,
+    *,
+    require_ready: bool = False,
+) -> dict[str, Any]:
     """Materialize a consumer-ready package (split JSONL + SFT messages + card) from a validated export."""
     source_path = Path(export_dir)
     out_path = Path(out_dir)
@@ -6104,6 +6779,13 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
     validation = validate_training_export(source_path)
     if not validation.get("valid"):
         raise ValueError(f"source export invalid: {validation.get('failed_checks')}")
+    readiness_full = assess_training_readiness(source_path)
+    if require_ready and not readiness_full.get("ready"):
+        raise ValueError(
+            "source export not training-ready: "
+            f"{readiness_full.get('failed_blockers') or readiness_full.get('status')}"
+        )
+    readiness = _compact_readiness_report(readiness_full)
     manifest_path = source_path / "manifest.json"
     manifest_bytes = manifest_path.read_bytes()
     source_manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
@@ -6153,6 +6835,9 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
     split_texts: dict[str, str] = {}
     split_digests: dict[str, str] = {}
     sft_digests: dict[str, str] = {}
+    agentic_rows_by_split: dict[str, list[dict[str, Any]]] = {}
+    agentic_texts: dict[str, str] = {}
+    agentic_digests: dict[str, str] = {}
     for split in TRAINING_PACKAGE_SPLITS:
         split_rows = splits[split]
         text, sha = _jsonl_digest(split_rows)
@@ -6175,6 +6860,18 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
             "bytes": len(sft_text.encode("utf-8")),
             "sha256": sft_sha,
         }
+        agentic_rows = [_agentic_projection_row(row) for row in split_rows]
+        agentic_rows_by_split[split] = agentic_rows
+        agentic_text, agentic_sha = _jsonl_digest(agentic_rows)
+        agentic_texts[split] = agentic_text
+        agentic_digests[split] = agentic_sha
+        file_entries[f"agentic/{split}.jsonl"] = {
+            "format": "agentic_sft",
+            "split": split,
+            "rows": len(agentic_rows),
+            "bytes": len(agentic_text.encode("utf-8")),
+            "sha256": agentic_sha,
+        }
 
     coverage_block = manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
     min_rows = coverage_block.get("minimum_rows_per_split")
@@ -6182,6 +6879,9 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
         min_rows = 1
     split_coverage = _split_coverage_summary(rows, min_rows)
     training_leakage = _training_leakage_summary(rows)
+    normalized_leakage = _normalized_leakage_summary(rows)
+    length_profile = _training_length_profile(rows)
+    agentic_projection = _agentic_projection_summary(rows)
     fidelity = _training_row_fidelity_summary(rows)
 
     by_split = {split: len(splits[split]) for split in TRAINING_PACKAGE_SPLITS}
@@ -6234,6 +6934,7 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
         "source_manifest_digest": source["manifest_digest"],
         "split_files_sha256": split_digests,
         "sft_files_sha256": sft_digests,
+        "agentic_files_sha256": agentic_digests,
     }
     package_id = "obs-pkg-" + hashlib.sha256(
         json.dumps(package_seed, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -6245,6 +6946,10 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
         counts=counts,
         split_coverage=split_coverage,
         training_leakage=training_leakage,
+        normalized_leakage=normalized_leakage,
+        length_profile=length_profile,
+        agentic_projection=agentic_projection,
+        readiness=readiness,
         fidelity=fidelity,
         file_entries=file_entries,
         warnings=warnings,
@@ -6263,12 +6968,17 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
         "counts": counts,
         "split_coverage": split_coverage,
         "training_leakage": training_leakage,
+        "normalized_leakage": normalized_leakage,
+        "length_profile": length_profile,
+        "agentic_projection": agentic_projection,
+        "readiness": readiness,
         "fidelity": fidelity,
         "files": {key: file_entries[key] for key in sorted(file_entries)},
         "warnings": warnings,
         "usage": {
             "lossless_rows": "splits/<split>.jsonl",
             "sft_messages": "sft/<split>.jsonl",
+            "agentic_tool_projection": "agentic/<split>.jsonl",
             "card": "dataset_card.md",
             "validate": "bench_obs.py validate-package --dir <PACKAGE_DIR>",
         },
@@ -6276,11 +6986,15 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
 
     (out_path / "splits").mkdir(parents=True, exist_ok=True)
     (out_path / "sft").mkdir(parents=True, exist_ok=True)
+    (out_path / "agentic").mkdir(parents=True, exist_ok=True)
     for split in TRAINING_PACKAGE_SPLITS:
         (out_path / "splits" / f"{split}.jsonl").write_text(split_texts[split], encoding="utf-8")
         sft_rows = [{"messages": row["messages"]} for row in splits[split]]
         sft_text, _ = _jsonl_digest(sft_rows)
         (out_path / "sft" / f"{split}.jsonl").write_text(sft_text, encoding="utf-8")
+        (out_path / "agentic" / f"{split}.jsonl").write_text(
+            agentic_texts[split], encoding="utf-8"
+        )
     (out_path / "dataset_card.md").write_text(card_text, encoding="utf-8")
     package_manifest_path = out_path / "package_manifest.json"
     package_manifest_path.write_text(
@@ -6293,6 +7007,7 @@ def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[
         "package_id": package_id,
         "package_manifest_path": str(package_manifest_path),
         "manifest": package_manifest,
+        "readiness": readiness,
         "validation": package_validation,
     }
 
@@ -6347,12 +7062,22 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
     )
 
     expected_splits = list(TRAINING_PACKAGE_SPLITS)
+    files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+    has_agentic_files = any(
+        isinstance(path, str) and path.startswith("agentic/") for path in files
+    )
     expected_paths = [
         *(f"splits/{split}.jsonl" for split in expected_splits),
         *(f"sft/{split}.jsonl" for split in expected_splits),
+        *(
+            (f"agentic/{split}.jsonl" for split in expected_splits)
+            if has_agentic_files
+            else []
+        ),
         "dataset_card.md",
     ]
-    files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+    if not has_agentic_files:
+        warnings.append("package manifest has no agentic projection files (legacy package)")
     loaded: dict[str, list[dict[str, Any]]] = {}
     for relative_path in expected_paths:
         entry = files.get(relative_path)
@@ -6417,6 +7142,12 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
         else None
         for split in expected_splits
     }
+    agentic_digests = {
+        split: (files.get(f"agentic/{split}.jsonl") or {}).get("sha256")
+        if isinstance(files.get(f"agentic/{split}.jsonl"), dict)
+        else None
+        for split in expected_splits
+    }
     expected_seed = {
         "schema": TRAINING_PACKAGE_SCHEMA,
         "source_dataset_id": source.get("dataset_id"),
@@ -6424,11 +7155,17 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
         "split_files_sha256": split_digests,
         "sft_files_sha256": sft_digests,
     }
+    if has_agentic_files:
+        expected_seed["agentic_files_sha256"] = agentic_digests
     seed_values_present = (
         isinstance(source.get("dataset_id"), str)
         and source.get("manifest_digest") is not None
         and all(isinstance(value, str) for value in split_digests.values())
         and all(isinstance(value, str) for value in sft_digests.values())
+        and (
+            not has_agentic_files
+            or all(isinstance(value, str) for value in agentic_digests.values())
+        )
     )
     expected_package_id = (
         "obs-pkg-"
@@ -6488,6 +7225,20 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
                 break
     add("sft_matches_splits", not sft_mismatch, sft_mismatch[:10])
 
+    agentic_mismatch: list[dict[str, Any]] = []
+    if has_agentic_files:
+        for split in expected_splits:
+            full = full_rows[split]
+            agentic = loaded.get(f"agentic/{split}.jsonl") or []
+            expected_agentic = [_agentic_projection_row(row) for row in full]
+            if agentic != expected_agentic:
+                agentic_mismatch.append({"split": split, "rows": len(agentic)})
+    add(
+        "agentic_matches_splits",
+        not agentic_mismatch,
+        {"legacy": not has_agentic_files, "mismatches": agentic_mismatch[:10]},
+    )
+
     coverage = manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
     min_rows = coverage.get("minimum_rows_per_split")
     if isinstance(min_rows, int) and min_rows >= 0:
@@ -6507,6 +7258,53 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
         "fidelity_reconciles",
         isinstance(fidelity, dict) and fidelity == _training_row_fidelity_summary(all_full_rows),
     )
+    normalized_leakage = manifest.get("normalized_leakage")
+    if isinstance(normalized_leakage, dict):
+        expected_normalized = _normalized_leakage_summary(all_full_rows)
+        add("normalized_leakage_reconciles", normalized_leakage == expected_normalized)
+        for fp_key in ("task_input", "prompt"):
+            block = (
+                normalized_leakage.get(fp_key)
+                if isinstance(normalized_leakage.get(fp_key), dict)
+                else {}
+            )
+            count = block.get("cross_split_cluster_count") or 0
+            if count:
+                warnings.append(
+                    f"normalized training content leakage: {count} cross-split {fp_key} cluster(s), "
+                    f"{block.get('cross_split_row_count', 0)} eligible training row(s)"
+                )
+    else:
+        warnings.append("package manifest has no normalized_leakage block (legacy package)")
+    length_profile = manifest.get("length_profile")
+    if isinstance(length_profile, dict):
+        add(
+            "length_profile_reconciles",
+            length_profile == _training_length_profile(all_full_rows),
+        )
+    else:
+        warnings.append("package manifest has no length_profile block (legacy package)")
+    agentic_projection = manifest.get("agentic_projection")
+    if isinstance(agentic_projection, dict):
+        add(
+            "agentic_projection_reconciles",
+            agentic_projection == _agentic_projection_summary(all_full_rows),
+        )
+    elif has_agentic_files:
+        add("agentic_projection_reconciles", False, "missing agentic_projection block")
+    else:
+        warnings.append("package manifest has no agentic_projection block (legacy package)")
+    readiness = manifest.get("readiness")
+    if isinstance(readiness, dict):
+        add(
+            "readiness_block_valid",
+            readiness.get("schema") == TRAINING_READINESS_SCHEMA
+            and readiness.get("status") in ("blocked", "ready", "ready_with_warnings")
+            and isinstance(readiness.get("ready"), bool)
+            and isinstance(readiness.get("failed_blockers"), list),
+        )
+    else:
+        warnings.append("package manifest has no readiness block (legacy package)")
     counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
     expected_by_split = {split: len(full_rows[split]) for split in expected_splits}
     add(
@@ -6531,21 +7329,50 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
 def assess_training_readiness(
     export_dir: str | Path,
     *,
-    min_eligible_rows: int = 1,
+    preset: str = "sft-ready",
+    min_eligible_rows: Optional[int] = None,
     min_rows_per_split: Optional[int] = None,
-    max_cross_split_leakage_clusters: int = 0,
-    require_messages: bool = True,
-    require_fidelity_complete: bool = True,
-    require_ability_metadata: bool = True,
+    max_cross_split_leakage_clusters: Optional[int] = None,
+    max_normalized_cross_split_leakage_clusters: Optional[int] = None,
+    require_messages: Optional[bool] = None,
+    require_fidelity_complete: Optional[bool] = None,
+    require_ability_metadata: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Assess whether a training export meets configurable training readiness gates.
 
     Read-only over an export directory: never queries source facts, never rewrites
     rows/splits, and never treats optional token/cost/latency absence as a blocker.
+    Preset defaults are resolved first; explicit keyword arguments override them.
     """
+    if not isinstance(preset, str) or preset not in TRAINING_READINESS_PRESETS:
+        raise ValueError(
+            f"preset must be one of {sorted(TRAINING_READINESS_PRESETS)}; got {preset!r}"
+        )
+    preset_defaults = TRAINING_READINESS_PRESETS[preset]
+    explicit_min_rows_per_split = min_rows_per_split
+    if min_eligible_rows is None:
+        min_eligible_rows = preset_defaults["min_eligible_rows"]
+    if min_rows_per_split is None:
+        min_rows_per_split = preset_defaults["min_rows_per_split"]
+    if max_cross_split_leakage_clusters is None:
+        max_cross_split_leakage_clusters = preset_defaults[
+            "max_cross_split_leakage_clusters"
+        ]
+    if max_normalized_cross_split_leakage_clusters is None:
+        max_normalized_cross_split_leakage_clusters = max_cross_split_leakage_clusters
+    if require_messages is None:
+        require_messages = preset_defaults["require_messages"]
+    if require_fidelity_complete is None:
+        require_fidelity_complete = preset_defaults["require_fidelity_complete"]
+    if require_ability_metadata is None:
+        require_ability_metadata = preset_defaults["require_ability_metadata"]
     for name, value in (
         ("min_eligible_rows", min_eligible_rows),
         ("max_cross_split_leakage_clusters", max_cross_split_leakage_clusters),
+        (
+            "max_normalized_cross_split_leakage_clusters",
+            max_normalized_cross_split_leakage_clusters,
+        ),
     ):
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(f"{name} must be a non-negative integer")
@@ -6597,9 +7424,12 @@ def assess_training_readiness(
 
     coverage = manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
     manifest_min_rows = coverage.get("minimum_rows_per_split")
-    if min_rows_per_split is not None:
+    if explicit_min_rows_per_split is not None:
         effective_min_rows_per_split = min_rows_per_split
         min_rows_source = "policy_override"
+    elif preset_defaults["min_rows_per_split"] is not None:
+        effective_min_rows_per_split = min_rows_per_split
+        min_rows_source = f"preset:{preset}"
     elif (
         isinstance(manifest_min_rows, int)
         and not isinstance(manifest_min_rows, bool)
@@ -6616,6 +7446,23 @@ def assess_training_readiness(
     prompt_leakage = leakage.get("prompt") if isinstance(leakage.get("prompt"), dict) else {}
     task_clusters = int(task_leakage.get("cross_split_cluster_count") or 0)
     prompt_clusters = int(prompt_leakage.get("cross_split_cluster_count") or 0)
+    normalized_leakage = _normalized_leakage_summary(rows)
+    normalized_task_leakage = (
+        normalized_leakage.get("task_input")
+        if isinstance(normalized_leakage.get("task_input"), dict)
+        else {}
+    )
+    normalized_prompt_leakage = (
+        normalized_leakage.get("prompt")
+        if isinstance(normalized_leakage.get("prompt"), dict)
+        else {}
+    )
+    normalized_task_clusters = int(
+        normalized_task_leakage.get("cross_split_cluster_count") or 0
+    )
+    normalized_prompt_clusters = int(
+        normalized_prompt_leakage.get("cross_split_cluster_count") or 0
+    )
     fidelity_summary = _training_row_fidelity_summary(rows)
     fidelity_complete = (
         fidelity_summary["rows_with_fidelity"] == len(rows)
@@ -6745,6 +7592,29 @@ def assess_training_readiness(
         },
     )
     add_check(
+        "cross_split_normalized_leakage",
+        "leakage",
+        normalized_task_clusters <= max_normalized_cross_split_leakage_clusters
+        and normalized_prompt_clusters <= max_normalized_cross_split_leakage_clusters,
+        {
+            "max_allowed_clusters": max_normalized_cross_split_leakage_clusters,
+            "normalization": CONTENT_NORMALIZATION_POLICY,
+            "task_input": {
+                "cross_split_clusters": normalized_task_clusters,
+                "cross_split_rows": int(
+                    normalized_task_leakage.get("cross_split_row_count") or 0
+                ),
+            },
+            "prompt": {
+                "cross_split_clusters": normalized_prompt_clusters,
+                "cross_split_rows": int(
+                    normalized_prompt_leakage.get("cross_split_row_count") or 0
+                ),
+            },
+            "note": "auxiliary diagnostic alongside exact cross_split_leakage; never rewrites splits",
+        },
+    )
+    add_check(
         "messages_well_formed",
         "messages",
         not missing_message_keys,
@@ -6814,6 +7684,7 @@ def assess_training_readiness(
         "eligible_rows_minimum": "collect more eligible single-ability complete rows; do not fabricate or relax eligibility silently",
         "split_minimum_rows": "expand sample volume or review split ratios/seed; splits are never auto-rewritten or padded",
         "cross_split_leakage": "re-export with split_basis=prompt or split_basis=task_input (or review conflicting groups) so duplicate content does not cross splits; leakage is never auto-repaired",
+        "cross_split_normalized_leakage": "normalized (NFKC/casefold/whitespace) variants leak across splits; review split_basis/seed or clean inputs; splits are never auto-rewritten by normalized diagnostics",
         "messages_well_formed": "re-export with a contract that emits well-formed training_rows[].messages; legacy rows cannot be SFT-packed without them",
         "fidelity_complete": "re-export with sufficient transcript/evidence limits or keep truncated observations excluded; omitted counts are never hidden",
         "ability_metadata_complete": "ensure training rows carry complete ability_id/version metadata (snapshot + lineage) before training",
@@ -6827,10 +7698,13 @@ def assess_training_readiness(
         "schema": TRAINING_READINESS_SCHEMA,
         "policy": {
             "schema_version": "training-readiness.v1",
+            "preset": preset,
+            "preset_defaults": copy.deepcopy(preset_defaults),
             "min_eligible_rows": min_eligible_rows,
             "min_rows_per_split": effective_min_rows_per_split,
             "min_rows_per_split_source": min_rows_source,
             "max_cross_split_leakage_clusters": max_cross_split_leakage_clusters,
+            "max_normalized_cross_split_leakage_clusters": max_normalized_cross_split_leakage_clusters,
             "require_messages": bool(require_messages),
             "require_fidelity_complete": bool(require_fidelity_complete),
             "require_ability_metadata": bool(require_ability_metadata),
@@ -6862,6 +7736,14 @@ def assess_training_readiness(
                 "task_input_cross_split_rows": int(task_leakage.get("cross_split_row_count") or 0),
                 "prompt_cross_split_clusters": prompt_clusters,
                 "prompt_cross_split_rows": int(prompt_leakage.get("cross_split_row_count") or 0),
+                "normalized_task_input_cross_split_clusters": normalized_task_clusters,
+                "normalized_task_input_cross_split_rows": int(
+                    normalized_task_leakage.get("cross_split_row_count") or 0
+                ),
+                "normalized_prompt_cross_split_clusters": normalized_prompt_clusters,
+                "normalized_prompt_cross_split_rows": int(
+                    normalized_prompt_leakage.get("cross_split_row_count") or 0
+                ),
             },
             "fidelity": fidelity_summary,
             "signals": {
@@ -6872,6 +7754,262 @@ def assess_training_readiness(
         },
         "errors": [error for error in (manifest_error, rows_error) if error],
         "recommendations": recommendations,
+    }
+
+
+def build_training_artifact_index(root_dir: str | Path) -> dict[str, Any]:
+    """Scan a directory of export/package artifacts and build a deterministic lineage/readiness index."""
+    root = Path(root_dir)
+    if not root.exists() or not root.is_dir():
+        raise ValueError(f"artifact root is not a directory: {root}")
+    exports: list[dict[str, Any]] = []
+    packages: list[dict[str, Any]] = []
+    for child in sorted(root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+        manifest_path = child / "manifest.json"
+        package_manifest_path = child / "package_manifest.json"
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(manifest, dict) or manifest.get("schema") != TRAINING_MANIFEST_SCHEMA:
+                continue
+            report = assess_training_readiness(child)
+            counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
+            versioning = (
+                manifest.get("dataset_versioning")
+                if isinstance(manifest.get("dataset_versioning"), dict)
+                else {}
+            )
+            split_manifest = (
+                manifest.get("split_manifest")
+                if isinstance(manifest.get("split_manifest"), dict)
+                else {}
+            )
+            contract = (
+                manifest.get("contract_version")
+                if isinstance(manifest.get("contract_version"), dict)
+                else {}
+            )
+            exports.append(
+                {
+                    "dir": child.name,
+                    "dataset_id": manifest.get("dataset_id"),
+                    "export_contract": contract.get("export_contract"),
+                    "export_mode": versioning.get("export_mode"),
+                    "parent_dataset_id": versioning.get("parent_dataset_id"),
+                    "merged_from": copy.deepcopy(versioning.get("merged_from"))
+                    if versioning.get("merged_from") is not None
+                    else None,
+                    "generated_at": manifest.get("generated_at"),
+                    "split_basis": split_manifest.get("basis")
+                    or ("group_key" if split_manifest else None),
+                    "split_seed": split_manifest.get("seed"),
+                    "counts": {
+                        "training_rows": counts.get("training_rows"),
+                        "spawn_executions": counts.get("spawn_executions"),
+                        "records": counts.get("records"),
+                    },
+                    "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+                    "readiness": {
+                        "status": report.get("status"),
+                        "ready": bool(report.get("ready")),
+                        "blocked": bool(report.get("blocked")),
+                        "preset": (report.get("policy") or {}).get("preset"),
+                        "failed_blockers": list(report.get("failed_blockers") or []),
+                        "warnings_count": len(report.get("warnings") or []),
+                    },
+                }
+            )
+        elif package_manifest_path.exists():
+            try:
+                manifest = json.loads(package_manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(manifest, dict) or manifest.get("schema") != TRAINING_PACKAGE_SCHEMA:
+                continue
+            validation = validate_training_package(child)
+            source = (
+                manifest.get("source")
+                if isinstance(manifest.get("source"), dict)
+                else {}
+            )
+            counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
+            files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+            readiness_block = (
+                manifest.get("readiness")
+                if isinstance(manifest.get("readiness"), dict)
+                else None
+            )
+            packages.append(
+                {
+                    "dir": child.name,
+                    "package_id": manifest.get("package_id"),
+                    "source_dataset_id": source.get("dataset_id"),
+                    "source_manifest_digest": source.get("manifest_digest"),
+                    "source_generated_at": source.get("generated_at"),
+                    "counts": {
+                        "total_rows": counts.get("total_rows"),
+                        "by_split": copy.deepcopy(counts.get("by_split") or {}),
+                    },
+                    "files_count": len(files),
+                    "has_agentic_projection": any(
+                        isinstance(path, str) and path.startswith("agentic/")
+                        for path in files
+                    ),
+                    "readiness": {
+                        "status": readiness_block.get("status"),
+                        "ready": bool(readiness_block.get("ready")),
+                        "failed_blockers": list(
+                            readiness_block.get("failed_blockers") or []
+                        ),
+                        "source": "package_manifest.readiness",
+                    }
+                    if readiness_block is not None
+                    else None,
+                    "package_manifest_sha256": hashlib.sha256(
+                        package_manifest_path.read_bytes()
+                    ).hexdigest(),
+                    "validation": {
+                        "valid": bool(validation.get("valid")),
+                        "failed_checks": list(validation.get("failed_checks") or []),
+                        "warnings_count": len(validation.get("warnings") or []),
+                    },
+                }
+            )
+
+    def _export_sort_key(entry: dict[str, Any]) -> tuple[str, str, str]:
+        return (
+            str(entry.get("generated_at") or ""),
+            str(entry.get("dataset_id") or ""),
+            str(entry.get("dir") or ""),
+        )
+
+    exports.sort(key=_export_sort_key)
+    package_sort_key = lambda entry: (
+        str(entry.get("source_generated_at") or ""),
+        str(entry.get("package_id") or ""),
+        str(entry.get("dir") or ""),
+    )
+    packages.sort(key=package_sort_key)
+    export_by_id = {
+        str(entry["dataset_id"]): entry
+        for entry in exports
+        if entry.get("dataset_id")
+    }
+    lineage: list[dict[str, Any]] = []
+    for entry in exports:
+        dataset_id = entry.get("dataset_id")
+        parent_id = entry.get("parent_dataset_id")
+        if parent_id:
+            lineage.append(
+                {
+                    "type": "incremental_parent",
+                    "from_dataset_id": parent_id,
+                    "from_dir": (export_by_id.get(str(parent_id)) or {}).get("dir"),
+                    "to_dataset_id": dataset_id,
+                    "to_dir": entry.get("dir"),
+                }
+            )
+        merged_from = entry.get("merged_from")
+        if isinstance(merged_from, list):
+            for source_id in merged_from:
+                lineage.append(
+                    {
+                        "type": "merged_from",
+                        "from_dataset_id": source_id,
+                        "from_dir": (export_by_id.get(str(source_id)) or {}).get("dir"),
+                        "to_dataset_id": dataset_id,
+                        "to_dir": entry.get("dir"),
+                    }
+                )
+    for entry in packages:
+        source_id = entry.get("source_dataset_id")
+        lineage.append(
+            {
+                "type": "packaged_from",
+                "from_dataset_id": source_id,
+                "from_dir": (export_by_id.get(str(source_id)) or {}).get("dir"),
+                "to_package_id": entry.get("package_id"),
+                "to_dir": entry.get("dir"),
+            }
+        )
+        source_entry = export_by_id.get(str(source_id)) if source_id else None
+        if source_entry is not None:
+            entry["source_readiness"] = copy.deepcopy(source_entry.get("readiness"))
+        else:
+            entry["source_readiness"] = copy.deepcopy(entry.get("readiness"))
+    status_counts: dict[str, int] = {}
+    for entry in exports:
+        status = str((entry.get("readiness") or {}).get("status") or "unknown")
+        status_counts[status] = status_counts.get(status, 0) + 1
+    ready_exports = [
+        entry
+        for entry in exports
+        if (entry.get("readiness") or {}).get("ready") is True
+    ]
+    latest_ready_export = (
+        {
+            "dataset_id": ready_exports[-1].get("dataset_id"),
+            "dir": ready_exports[-1].get("dir"),
+            "status": (ready_exports[-1].get("readiness") or {}).get("status"),
+            "generated_at": ready_exports[-1].get("generated_at"),
+        }
+        if ready_exports
+        else None
+    )
+    ready_packages = [
+        entry
+        for entry in packages
+        if (entry.get("validation") or {}).get("valid") is True
+        and (entry.get("source_readiness") or {}).get("ready") is True
+    ]
+    latest_ready_package = (
+        {
+            "package_id": ready_packages[-1].get("package_id"),
+            "dir": ready_packages[-1].get("dir"),
+            "source_dataset_id": ready_packages[-1].get("source_dataset_id"),
+            "source_status": (ready_packages[-1].get("source_readiness") or {}).get(
+                "status"
+            ),
+            "source_generated_at": ready_packages[-1].get("source_generated_at"),
+        }
+        if ready_packages
+        else None
+    )
+    orphan_packages = [
+        entry.get("package_id")
+        for entry in packages
+        if entry.get("source_dataset_id")
+        and str(entry.get("source_dataset_id")) not in export_by_id
+    ]
+    return {
+        "schema": TRAINING_ARTIFACT_INDEX_SCHEMA,
+        "policy": TRAINING_ARTIFACT_INDEX_POLICY,
+        "root": str(root),
+        "exports": exports,
+        "packages": packages,
+        "lineage": lineage,
+        "summary": {
+            "export_count": len(exports),
+            "package_count": len(packages),
+            "by_readiness_status": dict(sorted(status_counts.items())),
+            "latest_export": (
+                {
+                    "dataset_id": exports[-1].get("dataset_id"),
+                    "dir": exports[-1].get("dir"),
+                    "status": (exports[-1].get("readiness") or {}).get("status"),
+                    "generated_at": exports[-1].get("generated_at"),
+                }
+                if exports
+                else None
+            ),
+            "latest_ready_export": latest_ready_export,
+            "latest_ready_package": latest_ready_package,
+            "orphan_packages": orphan_packages,
+        },
     }
 
 
@@ -6891,6 +8029,11 @@ __all__ = [
     "TRAINING_PACKAGE_SCHEMA",
     "TRAINING_PACKAGE_VALIDATION_SCHEMA",
     "TRAINING_READINESS_SCHEMA",
+    "TRAINING_READINESS_PRESETS",
+    "TRAINING_LENGTH_PROFILE_SCHEMA",
+    "TRAINING_NORMALIZED_LEAKAGE_SCHEMA",
+    "TRAINING_AGENTIC_ROW_SCHEMA",
+    "TRAINING_ARTIFACT_INDEX_SCHEMA",
     "build_training_dataset",
     "write_training_dataset",
     "validate_training_export",
@@ -6899,4 +8042,5 @@ __all__ = [
     "build_training_package",
     "validate_training_package",
     "assess_training_readiness",
+    "build_training_artifact_index",
 ]

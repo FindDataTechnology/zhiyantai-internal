@@ -5212,6 +5212,89 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert leakage["prompt"]["cross_split_cluster_count"] == 1
     assert leakage["prompt"]["cross_split_row_count"] == 2
 
+    # Auxiliary normalized leakage diagnostics (NFKC/casefold/whitespace) alongside exact leakage.
+    normalized_leakage = manifest["normalized_leakage"]
+    assert normalized_leakage["schema"] == "bench-observation-normalized-leakage.v1"
+    assert normalized_leakage["rows_total"] == len(rows)
+    assert normalized_leakage["task_input"]["cross_split_cluster_count"] == 1
+    assert normalized_leakage["prompt"]["cross_split_cluster_count"] == 1
+    assert manifest["contract_version"]["normalized_leakage_schema"] == "bench-observation-normalized-leakage.v1"
+    norm_fp_a = obs_export._content_fingerprint(
+        {"task_input": {"status": "available", "prompt": "Hello   WORLD", "acceptance": ["A"]}}
+    )
+    norm_fp_b = obs_export._content_fingerprint(
+        {"task_input": {"status": "available", "prompt": "ｈｅｌｌｏ world", "acceptance": ["a"]}}
+    )
+    assert norm_fp_a["prompt_sha256"] != norm_fp_b["prompt_sha256"]
+    assert norm_fp_a["normalized_prompt_sha256"] == norm_fp_b["normalized_prompt_sha256"]
+    assert norm_fp_a["normalized_task_input_sha256"] == norm_fp_b["normalized_task_input_sha256"]
+    norm_rows = [
+        {"sample_key": "n1", "group_key": "g1", "split": "train", "prompt": "Hello   WORLD", "acceptance": ["A"], "content_fingerprint": norm_fp_a},
+        {"sample_key": "n2", "group_key": "g2", "split": "test", "prompt": "ｈｅｌｌｏ world", "acceptance": ["a"], "content_fingerprint": norm_fp_b},
+    ]
+    assert obs_export._training_leakage_summary(norm_rows)["prompt"]["cross_split_cluster_count"] == 0
+    norm_summary = obs_export._normalized_leakage_summary(norm_rows)
+    assert norm_summary["prompt"]["cross_split_cluster_count"] == 1
+    assert set(norm_summary["prompt"]["cross_split_clusters"][0]["sample_keys"]) == {"n1", "n2"}
+    assert norm_summary["task_input"]["cross_split_cluster_count"] == 1
+
+    # Row-context length profile: character-based buckets/percentiles, no token estimation.
+    length_profile = manifest["length_profile"]
+    assert length_profile["schema"] == "bench-observation-training-length-profile.v1"
+    assert manifest["contract_version"]["training_length_profile_schema"] == "bench-observation-training-length-profile.v1"
+    assert length_profile["rows_total"] == len(rows)
+    length_summary = length_profile["summary"]
+    assert length_summary["context_chars"]["count"] == len(rows)
+    assert sum(length_summary["context_budget_buckets"].values()) == len(rows)
+    assert set(length_summary["context_budget_buckets"]) == {"<=2k", "2k-8k", "8k-32k", "32k-128k", ">128k"}
+    assert length_summary["context_chars"]["min"] <= length_summary["context_chars"]["p50"] <= length_summary["context_chars"]["p90"] <= length_summary["context_chars"]["p95"] <= length_summary["context_chars"]["max"]
+    assert length_summary["rows_with_tool_events"] == 0
+    assert length_summary["rows_with_observed_tokens"] >= 0
+    assert set(length_profile["by_split"]) == {"train", "validation", "test"}
+    assert sum(block["rows"] for block in length_profile["by_split"].values()) == len(rows)
+    assert sum(block["rows"] for block in length_profile["by_ability_version"].values()) == len(rows)
+    assert sum(block["rows"] for block in length_profile["by_harness"].values()) == len(rows)
+
+    # Agentic projection summary and synthetic tool_events mapping (provider-agnostic, nulls preserved).
+    agentic_projection = manifest["agentic_projection"]
+    assert agentic_projection["schema"] == "bench-observation-training-agentic-row.v1"
+    assert manifest["contract_version"]["training_agentic_row_schema"] == "bench-observation-training-agentic-row.v1"
+    assert agentic_projection["rows_total"] == len(rows)
+    assert agentic_projection["tool_call_count"] == 0
+    assert sum(agentic_projection["by_split"].values()) == len(rows)
+    synthetic_tool_row = {
+        "sample_key": "tool-1",
+        "split": "train",
+        "system_prompt": "sys",
+        "ability": {"ability_id": "legal-research", "version": "1.0.0"},
+        "turns": [
+            {
+                "harness": "h",
+                "prompt": "read a",
+                "response": "done",
+                "tool_events": [
+                    {"type": "tool_call", "call_id": "c1", "tool_name": "read_file", "args": {"path": "a"}, "result_text": "ok", "is_error": False},
+                    {"type": "tool_call"},
+                ],
+            }
+        ],
+        "fidelity": {"turns_observed": 1, "turns_returned": 1, "turns_omitted": 0},
+    }
+    projected = obs_export._agentic_projection_row(synthetic_tool_row)
+    assert projected["schema"] == obs_export.TRAINING_AGENTIC_ROW_SCHEMA
+    assert projected["tool_call_count"] == 2
+    assert projected["observed_event_types"] == {"tool_call": 2}
+    assert projected["tool_names"] == ["read_file"]
+    assert [m["role"] for m in projected["messages"]] == ["system", "user", "assistant", "tool", "tool", "assistant"]
+    assert projected["messages"][2]["content"] is None
+    assert projected["messages"][2]["tool_calls"][0]["function"] == {"name": "read_file", "arguments": {"path": "a"}}
+    assert projected["messages"][2]["tool_calls"][1]["function"] == {"name": None, "arguments": None}
+    assert projected["messages"][3]["content"] == "ok"
+    assert projected["messages"][3]["is_error"] is False
+    assert projected["messages"][4]["content"] is None
+    assert projected["messages"][4]["tool_call_id"] is None
+    assert projected["messages"][5]["content"] == "done"
+
     # Split coverage explicitly exposes empty/short splits without making export invalid.
     coverage = manifest["split_coverage"]
     assert coverage["minimum_rows_per_split"] == 1
@@ -5366,6 +5449,23 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     legacy_validation = obs_export.validate_training_export(legacy_dir)
     assert legacy_validation["valid"] is True
     assert "manifest has no training_leakage block (legacy export)" in legacy_validation["warnings"]
+    legacy_v24_dir = tmp_path / "legacy-no-v24-blocks"
+    obs_export.write_training_dataset(dataset, legacy_v24_dir)
+    legacy_v24_manifest = json.loads(
+        (legacy_v24_dir / "manifest.json").read_text(encoding="utf-8")
+    )
+    for block_name in ("length_profile", "normalized_leakage", "agentic_projection"):
+        legacy_v24_manifest.pop(block_name, None)
+    (legacy_v24_dir / "manifest.json").write_text(
+        json.dumps(legacy_v24_manifest), encoding="utf-8"
+    )
+    legacy_v24_validation = obs_export.validate_training_export(legacy_v24_dir)
+    assert legacy_v24_validation["valid"] is True
+    for block_name in ("length_profile", "normalized_leakage", "agentic_projection"):
+        assert (
+            f"manifest has no {block_name} block (legacy export)"
+            in legacy_v24_validation["warnings"]
+        )
 
     # Incremental merge materialization + parent chain validation.
     base_dir = tmp_path / "merge-base"
@@ -5426,6 +5526,9 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         "truncation_preservation",
         "decision_join",
         "catalogs",
+        "normalized_leakage",
+        "length_profile",
+        "agentic_projection",
     ):
         assert merged["manifest"][recomputed_block] == manifest[recomputed_block], recomputed_block
     assert merged["manifest"]["decision_audit"]["basis"] == "merged_exported_rows"
@@ -5646,10 +5749,21 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         "sft/train.jsonl",
         "sft/validation.jsonl",
         "sft/test.jsonl",
+        "agentic/train.jsonl",
+        "agentic/validation.jsonl",
+        "agentic/test.jsonl",
     }
+    assert package_manifest["length_profile"] == manifest["length_profile"]
+    assert package_manifest["normalized_leakage"] == manifest["normalized_leakage"]
+    assert package_manifest["agentic_projection"] == manifest["agentic_projection"]
+    assert package_manifest["readiness"]["schema"] == obs_export.TRAINING_READINESS_SCHEMA
+    assert package_manifest["readiness"]["status"] == "blocked"
+    assert package_manifest["readiness"]["ready"] is False
+    assert "cross_split_leakage" in package_manifest["readiness"]["failed_blockers"]
     for split in ("train", "validation", "test"):
         assert (package_dir / "splits" / f"{split}.jsonl").exists()
         assert (package_dir / "sft" / f"{split}.jsonl").exists()
+        assert (package_dir / "agentic" / f"{split}.jsonl").exists()
     package_full_train = [
         json.loads(line)
         for line in (package_dir / "splits" / "train.jsonl").read_text(encoding="utf-8").splitlines()
@@ -5660,13 +5774,22 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         for line in (package_dir / "sft" / "train.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    package_agentic_train = [
+        json.loads(line)
+        for line in (package_dir / "agentic" / "train.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     assert len(package_full_train) == package_manifest["counts"]["by_split"]["train"]
     assert package_sft_train == [{"messages": row["messages"]} for row in package_full_train]
+    assert package_agentic_train == [
+        obs_export._agentic_projection_row(row) for row in package_full_train
+    ]
     assert package_manifest["training_leakage"]["prompt"]["cross_split_cluster_count"] == 1
     assert any("leakage" in warning for warning in package_manifest["warnings"])
     card_text = (package_dir / "dataset_card.md").read_text(encoding="utf-8")
     assert package["package_id"] in card_text
     assert "splits/train.jsonl" in card_text and "sft/train.jsonl" in card_text
+    assert "agentic/train.jsonl" in card_text
     package_again_dir = tmp_path / "package-base-again"
     package_again = obs_export.build_training_package(base_dir, package_again_dir)
     assert package_again["package_id"] == package["package_id"]
@@ -5680,6 +5803,31 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         obs_export.build_training_package(base_dir, base_dir)
     with pytest.raises(ValueError, match="source export invalid"):
         obs_export.build_training_package(tampered_copy, tmp_path / "package-invalid-source")
+    with pytest.raises(ValueError, match="not training-ready"):
+        obs_export.build_training_package(
+            base_dir, tmp_path / "package-require-ready-blocked", require_ready=True
+        )
+    ready_source_dir = tmp_path / "v24-ready-source"
+    shutil.copytree(Path(written_la["out_dir"]), ready_source_dir)
+    ready_rows = obs_export._read_jsonl_records(ready_source_dir / "training_rows.jsonl")
+    ready_manifest = json.loads((ready_source_dir / "manifest.json").read_text(encoding="utf-8"))
+    ready_manifest["split_coverage"] = obs_export._split_coverage_summary(ready_rows, 0)
+    (ready_source_dir / "manifest.json").write_text(
+        json.dumps(ready_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    assert obs_export.validate_training_export(ready_source_dir)["valid"] is True
+    ready_package_dir = tmp_path / "package-require-ready-ok"
+    ready_package = obs_export.build_training_package(
+        ready_source_dir, ready_package_dir, require_ready=True
+    )
+    assert ready_package["validation"]["valid"] is True
+    assert ready_package["manifest"]["readiness"]["ready"] is True
+    assert ready_package["manifest"]["readiness"]["status"] in (
+        "ready",
+        "ready_with_warnings",
+    )
+    assert (ready_package_dir / "agentic" / "train.jsonl").exists()
 
     # Missing messages cannot silently produce an empty SFT projection.
     import shutil
@@ -5694,6 +5842,12 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     )
     no_messages_manifest["digest"]["training_rows_jsonl"] = no_messages_sha
     no_messages_manifest["training_ready"]["rows_digest"] = no_messages_sha
+    no_messages_manifest["length_profile"] = obs_export._training_length_profile(
+        no_messages_rows
+    )
+    no_messages_manifest["agentic_projection"] = obs_export._agentic_projection_summary(
+        no_messages_rows
+    )
     (no_messages_src / "manifest.json").write_text(
         json.dumps(no_messages_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -5729,6 +5883,33 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert package_sft_mismatch_val["valid"] is False
     assert "sft_matches_splits" in package_sft_mismatch_val["failed_checks"]
 
+    package_agentic_mismatch = tmp_path / "package-tampered-agentic"
+    shutil.copytree(package_dir, package_agentic_mismatch)
+    agentic_rows = obs_export._read_jsonl_records(
+        package_agentic_mismatch / "agentic" / "train.jsonl"
+    )
+    agentic_rows[0]["tool_call_count"] = 99
+    agentic_text, agentic_sha = obs_export._jsonl_digest(agentic_rows)
+    (package_agentic_mismatch / "agentic" / "train.jsonl").write_text(
+        agentic_text, encoding="utf-8"
+    )
+    agentic_manifest = json.loads(
+        (package_agentic_mismatch / "package_manifest.json").read_text(encoding="utf-8")
+    )
+    agentic_manifest["files"]["agentic/train.jsonl"]["sha256"] = agentic_sha
+    agentic_manifest["files"]["agentic/train.jsonl"]["bytes"] = len(
+        agentic_text.encode("utf-8")
+    )
+    (package_agentic_mismatch / "package_manifest.json").write_text(
+        json.dumps(agentic_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    package_agentic_mismatch_val = obs_export.validate_training_package(
+        package_agentic_mismatch
+    )
+    assert package_agentic_mismatch_val["valid"] is False
+    assert "agentic_matches_splits" in package_agentic_mismatch_val["failed_checks"]
+
     package_id_tampered = tmp_path / "package-tampered-id"
     shutil.copytree(package_dir, package_id_tampered)
     id_manifest = json.loads(
@@ -5753,20 +5934,49 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert readiness_blocked["blocked"] is True
     assert "split_minimum_rows" in readiness_blocked["failed_blockers"]
     assert "cross_split_leakage" in readiness_blocked["failed_blockers"]
+    assert "cross_split_normalized_leakage" in readiness_blocked["failed_blockers"]
     readiness_checks = {c["name"]: c for c in readiness_blocked["checks"]}
     assert readiness_checks["export_valid"]["passed"] is True
     assert readiness_checks["messages_well_formed"]["passed"] is True
     assert readiness_checks["fidelity_complete"]["passed"] is True
     assert readiness_checks["ability_metadata_complete"]["passed"] is True
+    assert readiness_checks["cross_split_normalized_leakage"]["passed"] is False
+    assert readiness_checks["cross_split_normalized_leakage"]["severity"] == "blocker"
     assert readiness_checks["optional_signals_observation"]["severity"] == "informational"
     assert readiness_checks["optional_signals_observation"]["passed"] is True
     assert readiness_blocked["summary"]["leakage"]["prompt_cross_split_clusters"] == 1
-    # Overriding split minimum removes the coverage blocker but leakage still blocks.
+    assert readiness_blocked["summary"]["leakage"]["normalized_prompt_cross_split_clusters"] == 1
+    assert readiness_blocked["policy"]["preset"] == "sft-ready"
+    # Overriding split minimum removes the coverage blocker but exact + normalized leakage still block.
     readiness_leak_only = obs_export.assess_training_readiness(
         base_dir, min_rows_per_split=0
     )
-    assert readiness_leak_only["failed_blockers"] == ["cross_split_leakage"]
+    assert readiness_leak_only["failed_blockers"] == [
+        "cross_split_leakage",
+        "cross_split_normalized_leakage",
+    ]
     assert readiness_leak_only["policy"]["min_rows_per_split_source"] == "policy_override"
+    # Strict preset applies tighter volume/split gates; explicit arguments override preset defaults.
+    readiness_strict = obs_export.assess_training_readiness(
+        written_la["out_dir"], preset="strict"
+    )
+    assert readiness_strict["status"] == "blocked"
+    assert readiness_strict["policy"]["preset"] == "strict"
+    assert readiness_strict["policy"]["min_rows_per_split"] == 2
+    assert readiness_strict["policy"]["min_rows_per_split_source"] == "preset:strict"
+    assert "eligible_rows_minimum" in readiness_strict["failed_blockers"]
+    assert "split_minimum_rows" in readiness_strict["failed_blockers"]
+    readiness_strict_relaxed = obs_export.assess_training_readiness(
+        written_la["out_dir"],
+        preset="strict",
+        min_eligible_rows=1,
+        min_rows_per_split=0,
+    )
+    assert readiness_strict_relaxed["ready"] is True
+    assert readiness_strict_relaxed["policy"]["preset"] == "strict"
+    assert readiness_strict_relaxed["policy"]["min_rows_per_split_source"] == "policy_override"
+    with pytest.raises(ValueError, match="preset must be one of"):
+        obs_export.assess_training_readiness(written_la["out_dir"], preset="unknown")
     # Leakage-aware prompt-basis export passes blockers when split minimum is relaxed; validation warnings remain visible.
     written_la_dir = written_la["out_dir"]
     readiness_ready = obs_export.assess_training_readiness(
@@ -5844,6 +6054,26 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert readiness_cli_ready.returncode == 0, readiness_cli_ready.stderr
     assert json.loads(readiness_cli_ready.stdout)["ready"] is True
 
+    cli_readiness_strict = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "assess-export",
+            "--dir",
+            str(written_la_dir),
+            "--preset",
+            "strict",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_readiness_strict.returncode == 1, cli_readiness_strict.stderr
+    strict_payload = json.loads(cli_readiness_strict.stdout)
+    assert strict_payload["policy"]["preset"] == "strict"
+    assert strict_payload["policy"]["min_rows_per_split"] == 2
+
     # CLI package-export / validate-package paths.
     cli_package_dir = tmp_path / "cli-package"
     cli_package = subprocess.run(
@@ -5892,6 +6122,84 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         check=False,
     )
     assert cli_package_tampered.returncode == 1, cli_package_tampered.stderr
+    cli_package_require_ready = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "package-export",
+            "--dir",
+            str(base_dir),
+            "--out",
+            str(tmp_path / "cli-package-require-ready-blocked"),
+            "--require-ready",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_package_require_ready.returncode == 2, cli_package_require_ready.stderr
+    assert "not training-ready" in cli_package_require_ready.stderr
+
+    # Artifact index: lineage, readiness/validation summaries, latest ready artifacts, orphan packages and CLI.
+    index_root = tmp_path / "artifact-index-root"
+    index_root.mkdir()
+    shutil.copytree(base_dir, index_root / "export-base")
+    shutil.copytree(ready_source_dir, index_root / "export-ready")
+    shutil.copytree(ready_package_dir, index_root / "package-ready")
+    index = obs_export.build_training_artifact_index(index_root)
+    assert index["schema"] == obs_export.TRAINING_ARTIFACT_INDEX_SCHEMA
+    assert index["summary"]["export_count"] == 2
+    assert index["summary"]["package_count"] == 1
+    assert index["summary"]["by_readiness_status"]["blocked"] == 1
+    assert index["summary"]["by_readiness_status"]["ready_with_warnings"] == 1
+    assert index["summary"]["latest_ready_export"]["dataset_id"] == json.loads(
+        (Path(written_la["out_dir"]) / "manifest.json").read_text(encoding="utf-8")
+    )["dataset_id"]
+    assert index["summary"]["latest_ready_package"]["package_id"] == ready_package["package_id"]
+    assert index["summary"]["latest_ready_package"]["dir"] == "package-ready"
+    assert index["summary"]["orphan_packages"] == []
+    assert index["packages"][0]["has_agentic_projection"] is True
+    assert index["packages"][0]["validation"]["valid"] is True
+    assert any(
+        edge["type"] == "packaged_from"
+        and edge["from_dir"] == "export-ready"
+        and edge["to_package_id"] == ready_package["package_id"]
+        for edge in index["lineage"]
+    )
+    index_out_path = tmp_path / "index-cli.json"
+    cli_index = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "index-exports",
+            "--root",
+            str(index_root),
+            "--out",
+            str(index_out_path),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_index.returncode == 0, cli_index.stderr
+    cli_index_payload = json.loads(index_out_path.read_text(encoding="utf-8"))
+    assert cli_index_payload["summary"]["latest_ready_package"]["package_id"] == ready_package["package_id"]
+    cli_index_bad = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "index-exports",
+            "--root",
+            str(tmp_path / "does-not-exist-root"),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_index_bad.returncode == 2
 
     diff_out_path = tmp_path / "diff-cli.json"
     cli_diff = subprocess.run(
