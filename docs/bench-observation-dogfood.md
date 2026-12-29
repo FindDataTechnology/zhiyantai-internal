@@ -888,3 +888,36 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - v8 观测信号矩阵：`with_latency=10`（`transcript.duration_ms=7`、`execution_evidence.latest_ledger.latency_ms=3`）、`with_tokens=1`（`transcript.usage=1`）、`with_cost=2`（`transcript.cost=2`）。
 - 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `c5fdbc99f18aac19467c8f9d91d5d2b405a64dbfbbd24b1f83125562dcf84cb1`、`ability_snapshots.jsonl` `7bfe3af498454dbc925b8b609396059726b5362f652ddaec24d2fd92d594d198`、`ability_lineage.jsonl` `58ac4e72d59af81256841cc746912b67dd31701ff68ec1fe5749c394e5711e7a`、`manifest.json` `8d17da99a08e67b30ac86d065589cfe8b175d3f8ed907c08b9f4ec8b49b90207`。
 - 保留边界：`outcome` 仍是任务级最新 verdict（`training_sample.outcome_scope=task` 显式标注），尚未做到按 attempt 精确归因；真实 doubao 工具轮次仍无 token/cost 上报；v8 只做导出层分类/归因，不修改平台采集面与数据库 schema。
+
+## 33. Ability 训练数据 v9：attempt 级 outcome 归因（2026-12-29）
+
+### 33.1 问题与归因协议
+
+- v8 的 spawn `outcome` 取任务级最新 verdict；同一 task 多次 attempt（例如先失败后重试成功）时，历史失败 attempt 也会被标成 `passed`，`training_sample.outcome_scope` 硬编码 `task`，无法用于按单次执行训练。
+- 平台采集面（`packages/facet-kernel/src/work.js`）把 harness session 记录的 `abilityContext.executionId` 条件写入 `evidence`、`ledger`、`run` 三类 work record（无 ability 上下文时保持旧记录形状不带字段）；`runAttempt` 的 catch 失败分支也保留 `abilityContext/capabilityContext/runtimeAudit/...`，因此 ACP initialize 超时等失败 attempt 同样可按 `executionId` 归因。
+- bench 导出（`src/bench/obs/export.py`）以 `record.executionId` 把 run/settlement/evidence/ledger 分组到 `(task_id, execution_id)`；存在匹配 executionId 的 attempt 记录时优先使用 attempt-scoped outcome/evidence，缺失才回退 task 级 work record 或 tide task event。attempt outcome/detail 带 `scope="attempt"` 和 `execution_id`，旧记录回退带 `scope="task"`；attempt evidence 明确不可用时不回退 task evidence，避免混入其他 attempt。
+- `training_sample.outcome_scope` 按 outcome 的 scope 动态写 `attempt` 或 `task`（无 outcome 为 null）；`ability_summary.outcome_scope_counts` 与 `ability_training_quality.training_samples.outcome_scope_counts` 显式统计 `{attempt, task, unavailable}`；`ability_join` 增加 `outcome_scope_field`、`execution_evidence_scope_field` 说明。
+- 平台提交 `34e4045d93`（含首次实现 `fc463748e1` 与失败路径修复）已推送 gitee main；本机 active release 为 `c6393d43ff14…`（builtAt `2026-12-29T04:34:53.450Z`）。bench 提交 `8a96ec6c7c` 已推 github main 并部署到本机 8110 OBS API。
+
+### 33.2 测试与真实多 attempt dogfood
+
+- bench 全量 `pytest -q tests/test_bench_obs_runtime.py` → **22 passed**：新增 `test_work_attempt_outcome_attribution_prefers_execution_id`（同 task 两次 attempt `exec-attempt-fail=failed` 与 `exec-attempt-pass=passed`，另加无 executionId 的 legacy 记录；断言 attempt fail 不被任务最新 pass 覆盖、attempt evidence/信号按各自 execution 匹配、legacy 为 task scope、manifest counts 正确）；同步更新旧快照测试的 `outcome_scope_counts={attempt:0,task:2,unavailable:1}` 断言。
+- 平台定向 `node --test test/facet-work-session-executor.test.mjs facet/cli/work-commands.test.mjs facet/cli/work-session.test.mjs` → **57 tests, 56 pass, 1 skipped**：新增成功与抛错（`turn` throw）两条 ability executionId 归因断言；biome 两文件 clean。
+- 真实多 attempt dogfood（active release `c6393d43ff14`，`doubao`，单 ability `commercial-analysis-research@1.0.0`，任务 `ability-dogfood-attempt-v9c-20261229`，`/tmp/ability-dogfood-attempt-v9c`）：同一 task 3 次 attempt：
+  - attempt 1 `execution_id=11871467-9092-47f7-ac58-b5804db71d25`：ACP initialize 30s 超时，`predicate_failed/fail`；evidence/ledger/run 均带相同 `executionId`，导出 outcome `scope=attempt,status=failed,source=facet.work_record`，`training_sample.tier=partial`（缺 `transcript_response`、`with_error_transcript`），latency 33031ms。
+  - attempt 2 `execution_id=8bffea5c-8101-477e-b7b0-0a9db9559909`：同样 ACP initialize 超时，`predicate_failed/fail`；同样带 `executionId`，导出 `scope=attempt,status=failed`，partial，latency 33030ms。
+  - attempt 3 `execution_id=29160de4-5b2f-426d-a1bc-148808ba284c`：在干净最小环境追加 `ACP_STARTUP_TIMEOUT_MS=120000`（宿主机负载高时豆包 ACP 启动实测超过默认 30s 看门狗）后 `committed/pass`；response `ABILITY-ATTEMPT-OK-TOKEN-9357`，带 tool events，导出 `scope=attempt,status=passed`，`training_sample.tier=complete`，latency 59961ms。
+  - 同一 task 最新 verdict 为 `pass`，而导出中前两次 attempt 仍明确为 `failed`，证明 attempt 级归因不再继承任务最新 verdict；该任务三次 spawn 均保留各自 transcript/evidence/ledger/run 的 `executionId` 对齐。
+- 额外真实 probe：`opencode` 任务 `ability-dogfood-opencode-probe-v9` 快速返回 `success=true, output=""`（acceptance fail）；同样是 attempt scope，说明空响应不会被伪造为 complete。
+
+### 33.3 本机 live 采集、导出与校验
+
+- 本机 live `collect-work --work-dsn 'postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet' --days 30`：produced **1505**（work_records **1049**，其中 transcript **14** 条；work_tasks **456**），`facts_total_after=85769`，`health=ok, gaps=[]`。
+- 本机 live `collect-ability --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet --days 90`：produced **27**（4 versions + 4 relations + 19 spawn executions），`facts_total_after=85773`，`health=ok, gaps=[]`。
+- 导出 `obs-training-exports/2026-12-29-ability-v9`：`dataset_id=obs-train-b36c6de13158f429`，`records=751`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=19`。
+- v9 汇总：`outcome_scope_counts={attempt:4, task:11, unavailable:4}`；`outcome_status_counts={passed:8, failed:7, unavailable:4}`；`outcome_source_counts={facet.work_record:15, tide.task_event:4}`；`execution_evidence_status_counts={available:15, unavailable:4}`；`execution_transcript_status_counts={available:12, unavailable:7}`；`execution_transcript={with_turns:12, with_tool_events:2, with_usage:2, with_context_window:3, with_cost:3, with_multi_turn:0, with_error_transcript:5, total_turns:12}`；`runtime_prompt_counts={prompt_text:14, digest_only:5, none:0}`。
+- v9 训练样本质量矩阵：`tier_counts={complete:5, partial:11, unusable:3}`；`single_ability_tier_counts={complete:5, partial:11, unusable:2}`；`missing_counts={outcome:4, task_input_prompt:3, transcript:7, transcript_response:7}`；`flag_counts={single_ability:18, multi_ability:1, outcome_passed:8, outcome_failed:7, with_error_transcript:5, with_tool_events:2, with_observed_usage:2, with_observed_cost:3, with_observed_latency:15, with_build_sha:7, with_prompt_digest:11}`。
+- v9 观测信号矩阵：`with_latency=15`（`transcript.duration_ms=12`、`execution_evidence.latest_ledger.latency_ms=3`）、`with_tokens=2`（`transcript.usage=2`）、`with_cost=3`（`transcript.cost=3`）。
+- 本机 8110 OBS API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`manifest.dataset_id=obs-train-b36c6de13158f429`，`training_samples` 同上述 v9 counts，3 条 v9c spawn 的 outcome scope/status 与磁盘导出一致。
+- 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `7e7722408e50f12387cc61163aad8c6328e6da3bfa87004aefd22024dd016a77`、`ability_snapshots.jsonl` `7bfe3af498454dbc925b8b609396059726b5362f652ddaec24d2fd92d594d198`、`ability_lineage.jsonl` `58ac4e72d59af81256841cc746912b67dd31701ff68ec1fe5749c394e5711e7a`、`manifest.json` `2c34b5cf033e6f95d9113a240121c1dfe339d0d98df2ba177bd9fd5fd4a2d024`。
+- 保留边界：v9 之前产生的旧 work record 没有 `executionId`，无法追溯其 attempt，仍按 task scope 显式回退（11 条 task + 4 条 unavailable）；真实 doubao 该成功轮次仍未上报 token usage/context/cost（对应信号为 null，不补 0）；宿主机高负载时 doubao ACP 启动可能超过默认 30s 看门狗，需要调用环境显式设置 `ACP_STARTUP_TIMEOUT_MS`，本次失败 attempt 与后续成功均如实保留。
