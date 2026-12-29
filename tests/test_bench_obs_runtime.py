@@ -4802,3 +4802,404 @@ def test_training_sample_fidelity_flags_and_ability_domain_membership():
         "unrecorded",
     ]
     assert obs_export._ability_domains({"abilities": []}, snapshot_index) == ["unrecorded"]
+
+
+def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_path):
+    conn = temp_db["conn"]
+    obs_catalog.publish_seed_catalog(conn)
+    base_ms = int(datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    new_ms = int(datetime(2026, 12, 20, 5, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    digest_a = "a" * 64
+    digest_c = "c" * 64
+
+    def fact(suffix: str, schema_name: str, payload: dict, at_ms: int = base_ms) -> dict:
+        occurred = datetime.fromtimestamp(at_ms / 1000.0, tz=timezone.utc)
+        return {
+            "fact_id": f"ability-v16:{suffix}",
+            "event_id": f"ability-v16:{suffix}",
+            "tenant_id": "finddata",
+            "schema_name": schema_name,
+            "schema_version": 1,
+            "occurred_at": occurred,
+            "recorded_at": occurred,
+            "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+            "source": {"system": "test", "table_or_endpoint": "test", "collector_id": "test", "collector_version": "0.1.0", "record_key": suffix},
+            "subject": {"kind": "test", "key": suffix},
+            "dimensions": {"bucket": "2026-12-20"},
+            "payload": payload,
+            "evidence_refs": [],
+        }
+
+    manifest_v1 = {
+        "id": "legal-research",
+        "version": "1.0.0",
+        "domain": "legal",
+        "contract": {"input": "query", "output": "verified_cases"},
+        "skills": [{"name": "research", "content": "v1 guidance"}],
+    }
+    manifest_v2 = {
+        "id": "legal-research",
+        "version": "2.0.0",
+        "domain": "legal",
+        "contract": {"input": "query", "output": "verified_cases"},
+        "skills": [{"name": "research", "content": "v2 guidance changed"}],
+    }
+    facts = [
+        fact(
+            "snapshot:v1",
+            "ability.snapshot",
+            {
+                "ability_id": "legal-research",
+                "version": "1.0.0",
+                "digest": digest_a,
+                "published_at_ms": base_ms,
+                "bucket": "2026-12-20",
+                "manifest": manifest_v1,
+            },
+        ),
+        fact(
+            "snapshot:v2",
+            "ability.snapshot",
+            {
+                "ability_id": "legal-research",
+                "version": "2.0.0",
+                "digest": digest_c,
+                "published_at_ms": base_ms + 1000,
+                "bucket": "2026-12-20",
+                "manifest": manifest_v2,
+            },
+        ),
+        fact(
+            "relation:rename",
+            "ability.relation",
+            {
+                "relation_id": "rel-v16-rename",
+                "relation": "rename",
+                "from": {"ability_id": "legal-research", "version": "1.0.0", "digest": digest_a},
+                "to": {"ability_id": "legal-research", "version": "2.0.0", "digest": digest_c},
+                "created_at_ms": base_ms + 2000,
+                "bucket": "2026-12-20",
+            },
+        ),
+    ]
+    spawn_specs = [
+        ("exec-1", "task-1", [{"ability_id": "legal-research", "version": "1.0.0", "digest": digest_a}], base_ms, "同一个问题", [{"id": "out", "kind": "output-contains", "expect": "ok"}]),
+        ("exec-2", "task-2", [{"ability_id": "legal-research", "version": "1.0.0", "digest": digest_a}], base_ms, "同一个问题", [{"id": "out", "kind": "output-contains", "expect": "ok"}]),
+        ("exec-3", "task-3", [{"ability_id": "legal-research", "version": "1.0.0", "digest": digest_a}], base_ms, "长转录案例", [{"id": "out", "expect": "turn-3"}]),
+        ("exec-4", "task-4", [{"ability_id": "legal-research", "version": "1.0.0", "digest": digest_a}, {"ability_id": "legal-research", "version": "2.0.0", "digest": digest_c}], new_ms, "多能力任务", [{"id": "out", "expect": "multi"}]),
+    ]
+    for execution_id, task_id, abilities, created_ms, prompt, acceptance in spawn_specs:
+        facts.append(
+            fact(
+                f"spawn:{execution_id}",
+                "ability.spawn_execution",
+                {
+                    "execution_id": execution_id,
+                    "mount_id": f"mount-{execution_id}",
+                    "ability_count": len(abilities),
+                    "ability_set_digest": "b" * 64,
+                    "abilities": abilities,
+                    "created_at_ms": created_ms,
+                    "bucket": "2026-12-20",
+                    "task_id": task_id,
+                    "session_id": f"session-{execution_id}",
+                    "harness": "acp",
+                    "mode": "spawn",
+                    "runtime": {"abilityPromptRenderer": "ability-context/2"},
+                },
+                created_ms,
+            )
+        )
+        facts.append(
+            fact(
+                f"task:{task_id}",
+                "facet.work_task",
+                {
+                    "task_id": task_id,
+                    "updated_at_ms": created_ms,
+                    "space": "space-v16",
+                    "state": "committed",
+                    "task": {
+                        "id": task_id,
+                        "card": {
+                            "id": task_id,
+                            "input": {"prompt": prompt},
+                            "acceptance": acceptance,
+                        },
+                        "acceptance": acceptance,
+                    },
+                },
+                created_ms,
+            )
+        )
+        facts.append(
+            fact(
+                f"run:{execution_id}",
+                "facet.work_record",
+                {
+                    "task_id": task_id,
+                    "kind": "run",
+                    "record_seq": 1,
+                    "at_ms": created_ms + 100,
+                    "record": {
+                        "taskId": task_id,
+                        "executionId": execution_id,
+                        "state": "committed",
+                        "verdict": "pass",
+                        "executor": "harness",
+                        "executorKind": "harness",
+                    },
+                },
+                created_ms,
+            )
+        )
+        facts.append(
+            fact(
+                f"evidence:{execution_id}",
+                "facet.work_record",
+                {
+                    "task_id": task_id,
+                    "kind": "evidence",
+                    "record_seq": 2,
+                    "at_ms": created_ms + 200,
+                    "record": {
+                        "taskId": task_id,
+                        "executionId": execution_id,
+                        "evidence": {"success": True, "output": "ok", "facts": {"harness": "acp"}},
+                        "verdict": {"outcome": "pass", "items": [{"id": "out", "outcome": "pass"}], "failed": [], "unknown": []},
+                    },
+                },
+                created_ms,
+            )
+        )
+        facts.append(
+            fact(
+                f"ledger:{execution_id}",
+                "facet.work_record",
+                {
+                    "task_id": task_id,
+                    "kind": "ledger",
+                    "record_seq": 3,
+                    "at_ms": created_ms + 250,
+                    "record": {
+                        "taskId": task_id,
+                        "executionId": execution_id,
+                        "run": f"{task_id}:1",
+                        "outcome": "pass",
+                        "tokens": 30,
+                        "costUsd": 0.0001,
+                        "latency": 50,
+                        "output": "ok",
+                    },
+                },
+                created_ms,
+            )
+        )
+    transcript_turns = {
+        "exec-1": [("q1", "turn-1"), ("q2", "turn-2")],
+        "exec-2": [("q1", "turn-2")],
+        "exec-3": [("q1", "turn-1"), ("q2", "turn-2"), ("q3", "turn-3")],
+    }
+    seq_by_task: dict[str, int] = {}
+    for execution_id, turns in transcript_turns.items():
+        task_id = f"task-{execution_id.split('-')[1]}"
+        for index, (prompt, response) in enumerate(turns, start=1):
+            seq = seq_by_task.get(task_id, 10) + index
+            seq_by_task[task_id] = seq
+            facts.append(
+                fact(
+                    f"transcript:{execution_id}:{index}",
+                    "facet.work_record",
+                    {
+                        "task_id": task_id,
+                        "kind": "transcript",
+                        "record_seq": seq,
+                        "at_ms": base_ms + 1000 + index * 10,
+                        "record": {
+                            "taskId": task_id,
+                            "executionId": execution_id,
+                            "turnIndex": index,
+                            "prompt": prompt,
+                            "response": response,
+                            "stopReason": "end_turn",
+                            "harness": "acp",
+                            "surface": "facet.work",
+                            "toolEvents": [],
+                            "error": None,
+                        },
+                    },
+                    base_ms + 1000 + index * 10,
+                )
+            )
+    store.insert_facts(conn, facts)
+    conn.commit()
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        split_seed="seed-v16",
+        transcript_limit=2,
+    )
+    manifest = dataset["manifest"]
+    spawns = {s["spawn_execution_id"]: s for s in dataset["spawn_executions"]}
+    assert manifest["counts"]["spawn_executions"] == 4
+    assert all("training_eligibility" in s for s in spawns.values())
+    assert all("content_fingerprint" in s for s in spawns.values())
+    assert spawns["exec-1"]["training_eligibility"]["eligible"] is True
+    assert spawns["exec-1"]["ability_attribution"]["scope"] == "single_ability"
+    assert spawns["exec-1"]["ability_attribution"]["primary_ability"]["ability_id"] == "legal-research"
+    assert spawns["exec-4"]["ability_attribution"]["scope"] == "multi_ability_unattributed"
+    assert spawns["exec-4"]["ability_attribution"]["primary_ability"] is None
+    assert "multi_ability_unattributed" in spawns["exec-4"]["training_eligibility"]["exclusion_reasons"]
+
+    assert (
+        spawns["exec-1"]["content_fingerprint"]["task_input_sha256"]
+        == spawns["exec-2"]["content_fingerprint"]["task_input_sha256"]
+    )
+    assert spawns["exec-1"]["content_fingerprint"]["prompt_sha256"] == hashlib.sha256(
+        "同一个问题".encode("utf-8")
+    ).hexdigest()
+    dedupe = manifest["content_dedupe"]["task_input"]
+    assert dedupe["cross_group_cluster_count"] >= 1
+    assert dedupe["cross_group_spawn_count"] >= 2
+    duplicate_cluster = next(
+        c for c in dedupe["cross_group_clusters"] if "exec-1" in c["sample_keys"]
+    )
+    assert "exec-2" in duplicate_cluster["sample_keys"]
+    assert set(duplicate_cluster["group_keys"]) == {"task:task-1", "task:task-2"}
+
+    rows = {r["sample_key"]: r for r in dataset["training_rows"]}
+    assert set(rows) == {"exec-1", "exec-2"}
+    assert "transcript_truncated" in spawns["exec-3"]["training_eligibility"]["exclusion_reasons"]
+    assert spawns["exec-3"]["training_eligibility"]["eligible"] is False
+    assert manifest["training_ready"]["eligible_count"] == 2
+    assert manifest["training_ready"]["excluded_count"] == 2
+    assert manifest["counts"]["training_rows"] == 2
+    assert rows["exec-1"]["prompt"] == "同一个问题"
+    assert rows["exec-1"]["response"] == "turn-2"
+    assert rows["exec-1"]["ability"]["ability_id"] == "legal-research"
+    assert len(rows["exec-1"]["turns"]) == 2
+    assert rows["exec-1"]["split"] in ("train", "validation", "test")
+    assert len(rows["exec-1"]["turns"][0]["source_fact_id"]) > 0
+
+    # Deterministic split assignment is bucket-derived per group and recorded in rows.
+    for execution_id, spawn in spawns.items():
+        assert spawn["training_split"]["split"] == rows.get(execution_id, {}).get(
+            "split", spawn["training_split"]["split"]
+        )
+        assert spawn["training_split"]["group_key"] == spawn["training_group"]["group_key"]
+    split_manifest = manifest["split_manifest"]
+    assert sum(split_manifest["sample_counts"].values()) == 4
+    assert sum(split_manifest["group_counts"].values()) == 4
+    assert sum(manifest["training_ready"]["rows_by_split"].values()) == manifest["training_ready"]["eligible_count"]
+    assert manifest["training_ready"]["rows_by_split"] == {
+        split: sum(1 for row in rows.values() if row["split"] == split)
+        for split in ("train", "validation", "test")
+    }
+    assert manifest["ability_attribution"]["scope_counts"] == {
+        "multi_ability_unattributed": 1,
+        "single_ability_attributable": 3,
+    }
+
+    # Truncation preservation: full digest + omitted counts + source fact ids.
+    truncated = spawns["exec-3"]["execution_transcript"]
+    assert truncated["truncated"] is True
+    assert len(truncated["entries"]) == 2
+    assert truncated["entries"][-1]["response"] == "turn-3"
+    assert truncated["preservation"]["entries_observed"] == 3
+    assert truncated["preservation"]["entries_returned"] == 2
+    assert truncated["preservation"]["entries_omitted"] == 1
+    assert len(truncated["preservation"]["full_entries_sha256"]) == 64
+    assert manifest["truncation_preservation"]["transcript_truncated_executions"] >= 1
+    assert manifest["truncation_preservation"]["transcript_entries_omitted"] >= 1
+    assert manifest["truncation_preservation"]["transcript_full_digests_recorded"] >= 3
+
+    evidence_limited = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        transcript_limit=2,
+        evidence_limit=1,
+    )
+    limited_evidence = {
+        s["spawn_execution_id"]: s for s in evidence_limited["spawn_executions"]
+    }["exec-1"]["execution_evidence"]
+    assert limited_evidence["preservation"]["limit"] == 1
+    assert limited_evidence["preservation"]["evidence_observed"] == 1
+    assert limited_evidence["preservation"]["evidence_returned"] == 1
+    assert limited_evidence["preservation"]["ledger_returned"] == 1
+    assert len(limited_evidence["preservation"]["full_evidence_sha256"]) == 64
+    assert len(limited_evidence["preservation"]["full_ledger_sha256"]) == 64
+    assert limited_evidence["evidence"][0]["source_fact_id"]
+
+    # Version comparability reports structural diffs and explicit lineage, not semantic claims.
+    comparability = manifest["ability_version_comparability"]
+    assert comparability["multi_version_ability_ids"] == ["legal-research"]
+    comparison = comparability["by_ability_id"]["legal-research"]["comparisons"][0]
+    assert comparison["from"] == "1.0.0" and comparison["to"] == "2.0.0"
+    assert comparison["contract_equal"] is True
+    assert comparison["content_summary_equal"] is False
+    assert comparison["semantic_fingerprint_equal"] is False
+    assert comparison["lineage_relations"][0]["relation"] == "rename"
+
+    # Deterministic build + write + validator.
+    written = obs_export.write_training_dataset(dataset, tmp_path / "v16")
+    validation = obs_export.validate_training_export(written["out_dir"])
+    assert validation["valid"] is True
+    assert validation["failed_checks"] == []
+    assert validation["export_contract"] == "v16"
+    assert (tmp_path / "v16" / "training_rows.jsonl").exists()
+
+    dataset_again = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T01:00:00Z",
+        split_seed="seed-v16",
+        transcript_limit=2,
+    )
+    assert dataset_again["manifest"]["dataset_id"] == manifest["dataset_id"]
+    assert dataset_again["manifest"]["digest"] == manifest["digest"]
+    assert [s["training_split"] for s in dataset_again["spawn_executions"]] == [
+        s["training_split"] for s in dataset["spawn_executions"]
+    ]
+    assert dataset_again["training_rows_jsonl"] == dataset["training_rows_jsonl"]
+
+    # Tampering is detected by the validator.
+    tampered_dir = tmp_path / "tampered"
+    obs_export.write_training_dataset(dataset, tampered_dir)
+    tampered_manifest = json.loads((tampered_dir / "manifest.json").read_text(encoding="utf-8"))
+    tampered_manifest["counts"]["training_rows"] += 1
+    (tampered_dir / "manifest.json").write_text(json.dumps(tampered_manifest), encoding="utf-8")
+    tampered = obs_export.validate_training_export(tampered_dir)
+    assert tampered["valid"] is False
+    assert "count:training_rows" in tampered["failed_checks"]
+
+    # Incremental export applies the watermark across ability layers and records lineage metadata.
+    incremental = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        incremental_since="2026-12-20T04:30:00Z",
+        parent_dataset_id="obs-train-parent-v15",
+    )
+    inc_manifest = incremental["manifest"]
+    assert inc_manifest["dataset_versioning"]["export_mode"] == "incremental"
+    assert inc_manifest["dataset_versioning"]["parent_dataset_id"] == "obs-train-parent-v15"
+    assert inc_manifest["dataset_versioning"]["counts_skipped_since"] == {
+        "decisions": 0,
+        "ability_snapshots": 2,
+        "ability_lineage": 1,
+        "spawn_executions": 3,
+    }
+    assert inc_manifest["counts"]["spawn_executions"] == 1
+    assert [s["spawn_execution_id"] for s in incremental["spawn_executions"]] == ["exec-4"]
+    assert inc_manifest["filters"]["parent_dataset_id"] == "obs-train-parent-v15"

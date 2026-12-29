@@ -13,6 +13,7 @@ from decisions.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from datetime import date, datetime, time, timedelta, timezone
@@ -35,6 +36,57 @@ TRAINING_MANIFEST_SCHEMA = "bench-observation-training-manifest.v1"
 TRAINING_SAMPLE_SCHEMA = "bench-observation-training-sample.v1"
 TRAINING_SIGNALS_SCHEMA = "bench-observation-training-signals.v1"
 TRAINING_GROUP_SCHEMA = "bench-observation-training-group.v1"
+TRAINING_ROW_SCHEMA = "bench-observation-training-row.v1"
+TRAINING_ELIGIBILITY_SCHEMA = "bench-observation-training-eligibility.v1"
+TRAINING_SPLIT_SCHEMA = "bench-observation-training-split.v1"
+CONTENT_FINGERPRINT_SCHEMA = "bench-observation-content-fingerprint.v1"
+ABILITY_ATTRIBUTION_SCHEMA = "bench-observation-ability-attribution.v1"
+ABILITY_COMPARABILITY_SCHEMA = "bench-observation-ability-comparability.v1"
+TRAINING_VALIDATION_SCHEMA = "bench-observation-training-validation.v1"
+TRAINING_READY_POLICY = {
+    "schema_version": "training-row.v1",
+    "eligible_when": [
+        "training_sample.tier == complete",
+        "training_sample.single_ability == true",
+        "training_sample.has_error_transcript == false",
+        "training_sample.transcript_truncated == false",
+        "training_sample.evidence_truncated == false",
+    ],
+    "exclusion_reasons": [
+        "tier_partial",
+        "tier_unusable",
+        "multi_ability_unattributed",
+        "transcript_error",
+        "transcript_truncated",
+        "evidence_truncated",
+    ],
+    "never_eligible_when": "observations are missing or truncated; excluded samples remain in spawn_executions with explicit exclusion_reasons and are never silently dropped or repaired",
+    "row_fields": "self-contained prompt/acceptance/response/turns/outcome/signals/ability metadata; row.sample_key == spawn_execution_id; row.split is inherited from training_group.group_key",
+}
+TRAINING_SPLIT_POLICY = {
+    "schema_version": "training-split.v1",
+    "algorithm": "bucket = int(sha256(seed + ':' + group_key)[:8]) % 10000; test if bucket < round(test_ratio*10000); validation if bucket < round((test_ratio+validation_ratio)*10000); else train",
+    "grouping": "all samples sharing training_group.group_key share one split; default ratios 0.8/0.1/0.1 and seed are recorded in manifest.split_manifest",
+    "note": "deterministic assignment for reproducible exports; tiny datasets may legitimately have zero samples in a split (explicit counts), never fabricate rows",
+}
+CONTENT_DEDUPE_POLICY = {
+    "fingerprint": "prompt_sha256 = sha256(raw task_input.prompt); acceptance_sha256 = sha256(canonical JSON task_input.acceptance); task_input_sha256 = sha256(canonical JSON {prompt, acceptance})",
+    "scope": "exact observed bytes/canonical JSON only; no semantic or normalized-text equivalence is claimed",
+    "action": "diagnostics only: duplicate content across training_group keys is reported as a leakage warning; groups are never merged automatically",
+}
+INCREMENTAL_EXPORT_POLICY = {
+    "row_keys": {
+        "records": "record_id",
+        "decisions": "decision_id",
+        "ability_snapshots": "(ability_id, version, digest)",
+        "spawn_executions": "spawn_execution_id",
+        "ability_lineage": "relation_id",
+        "training_rows": "sample_key",
+    },
+    "incremental_since": "when set, exports only rows whose own observation/computation timestamp is >= incremental_since; apply the same filter to metric snapshots (computed_at), decisions (decided_at), ability snapshots (published_at), lineage (created_at), spawns (created_at); counts record skipped rows per layer",
+    "merge_rule": "consumers merge by row_keys with prior dataset; parent_dataset_id records export lineage metadata only and is never guessed",
+    "note": "snapshots/lineage older than incremental_since are not repeated in an incremental export; missing referenced snapshots are reported explicitly by ability_audit",
+}
 TRAINING_SAMPLE_FLAGS = (
     "single_ability",
     "multi_ability",
@@ -137,6 +189,14 @@ def _parse_iso(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _canonical_sha256(value: Any) -> str:
+    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
 def _iso_ms(value: Any) -> Optional[int]:
@@ -596,6 +656,7 @@ def _work_evidence_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
     facts = evidence.get("facts") if isinstance(evidence.get("facts"), dict) else {}
     return {
         "record_seq": item.get("seq"),
+        "source_fact_id": item.get("fact_id"),
         "at": iso_ms(item.get("at_ms")),
         "executor": record.get("executor"),
         "kind": record.get("kind"),
@@ -627,6 +688,7 @@ def _work_ledger_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
     record = item.get("record") if isinstance(item.get("record"), dict) else {}
     return {
         "record_seq": item.get("seq"),
+        "source_fact_id": item.get("fact_id"),
         "at": iso_ms(item.get("at_ms")),
         "run_id": record.get("run") or record.get("id"),
         "outcome": record.get("outcome"),
@@ -776,6 +838,7 @@ def _work_task_details(
     *,
     tenant_id: str,
     task_ids: set[str],
+    evidence_limit: int = _WORK_DETAIL_LIMIT,
 ) -> tuple[
     dict[str, dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -797,6 +860,8 @@ def _work_task_details(
     """
     if not task_ids:
         return {}, {}, {}, {}
+    if evidence_limit < 1:
+        raise ValueError("evidence_limit must be >= 1")
     store.set_tenant(conn, tenant_id)
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
@@ -849,7 +914,12 @@ def _work_task_details(
             seq_int = 0
         entry = grouped.setdefault(task_id, new_group())
         entry["count"] += 1
-        item = {"at_ms": int(at_ms), "seq": seq_int, "record": record}
+        item = {
+            "at_ms": int(at_ms),
+            "seq": seq_int,
+            "record": record,
+            "fact_id": row.get("fact_id"),
+        }
         exec_id = record.get("executionId")
         if exec_id is None:
             exec_id = record.get("execution_id")
@@ -929,8 +999,8 @@ def _work_task_details(
             outcome["execution_id"] = execution_id
         evidence_items = [_work_evidence_item(item, iso_ms) for item in evidences]
         ledger_items = [_work_ledger_item(item, iso_ms) for item in ledgers]
-        evidence_out = evidence_items[-_WORK_DETAIL_LIMIT:]
-        ledger_out = ledger_items[-_WORK_DETAIL_LIMIT:]
+        evidence_out = evidence_items[-evidence_limit:]
+        ledger_out = ledger_items[-evidence_limit:]
         detail: dict[str, Any] = {
             "source": "facet.work_record",
             "task_id": task_id,
@@ -949,6 +1019,20 @@ def _work_task_details(
             "truncated": len(evidence_items) > len(evidence_out)
             or len(ledger_items) > len(ledger_out),
             "scope": "attempt" if execution_id else "task",
+            "preservation": {
+                "limit": evidence_limit,
+                "evidence_observed": len(evidence_items),
+                "evidence_returned": len(evidence_out),
+                "evidence_omitted": max(0, len(evidence_items) - len(evidence_out)),
+                "ledger_observed": len(ledger_items),
+                "ledger_returned": len(ledger_out),
+                "ledger_omitted": max(0, len(ledger_items) - len(ledger_out)),
+                "full_evidence_sha256": _canonical_sha256(evidence_items),
+                "full_ledger_sha256": _canonical_sha256(ledger_items),
+                "source_table": "bench_obs.obs_fact_events",
+                "source_schema": "facet.work_record",
+                "recovery": "full evidence/ledger remain in obs_fact_events; re-export with a larger evidence_limit or fetch source_fact_id rows to recover omitted entries",
+            },
         }
         if execution_id:
             detail["execution_id"] = execution_id
@@ -1000,6 +1084,7 @@ def _work_transcript_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
         tool_events.append(out)
     return {
         "record_seq": item.get("seq"),
+        "source_fact_id": item.get("fact_id"),
         "at": iso_ms(item.get("at_ms")),
         "started_at": iso_ms(record.get("startedAt")) or iso_ms(item.get("at_ms")),
         "ended_at": iso_ms(record.get("endedAt")),
@@ -1062,7 +1147,10 @@ def _execution_transcript(
     execution_id: Optional[str],
     transcripts_by_task: dict[str, dict[Optional[str], list[dict[str, Any]]]],
     iso_ms,
+    limit: int = _WORK_TRANSCRIPT_LIMIT,
 ) -> dict[str, Any]:
+    if limit < 1:
+        raise ValueError("transcript_limit must be >= 1")
     task_map = transcripts_by_task.get(task_id or "") or {}
     task_total = sum(len(entries) for entries in task_map.values())
     selected = task_map.get(execution_id, []) if execution_id else []
@@ -1078,7 +1166,8 @@ def _execution_transcript(
             )
         return out
     items = sorted(selected, key=lambda item: (item["at_ms"], item["seq"]))
-    entries = [_work_transcript_item(item, iso_ms) for item in items[-_WORK_TRANSCRIPT_LIMIT:]]
+    all_entries = [_work_transcript_item(item, iso_ms) for item in items]
+    entries = all_entries[-limit:]
     return {
         "source": "facet.work_record",
         "task_id": task_id,
@@ -1090,6 +1179,16 @@ def _execution_transcript(
         "entries": entries,
         "truncated": len(items) > len(entries),
         "reason": None,
+        "preservation": {
+            "limit": limit,
+            "entries_observed": len(items),
+            "entries_returned": len(entries),
+            "entries_omitted": max(0, len(items) - len(entries)),
+            "full_entries_sha256": _canonical_sha256(all_entries),
+            "source_table": "bench_obs.obs_fact_events",
+            "source_schema": "facet.work_record",
+            "recovery": "full transcript rows remain in obs_fact_events (kind=transcript); entries[].source_fact_id pinpoints returned rows and re-export with a larger transcript_limit recovers omitted turns",
+        },
     }
 
 
@@ -1142,7 +1241,12 @@ def _work_task_transcripts(
         execution_id = record.get("executionId")
         execution_key = str(execution_id) if execution_id not in (None, "") else None
         out.setdefault(task_id, {}).setdefault(execution_key, []).append(
-            {"at_ms": int(at_ms), "seq": seq_int, "record": record}
+            {
+                "at_ms": int(at_ms),
+                "seq": seq_int,
+                "record": record,
+                "fact_id": row.get("fact_id"),
+            }
         )
     return out
 
@@ -1625,6 +1729,505 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+
+def _content_fingerprint(spawn: dict[str, Any]) -> dict[str, Any]:
+    task_input = (
+        spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
+    )
+    prompt_raw = task_input.get("prompt")
+    prompt = (
+        prompt_raw
+        if task_input.get("status") == "available"
+        and isinstance(prompt_raw, str)
+        and prompt_raw.strip()
+        else None
+    )
+    acceptance_raw = task_input.get("acceptance")
+    acceptance = (
+        acceptance_raw
+        if task_input.get("status") == "available" and acceptance_raw is not None
+        else None
+    )
+    prompt_sha = (
+        hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt is not None else None
+    )
+    acceptance_sha = (
+        _canonical_sha256(acceptance) if acceptance is not None else None
+    )
+    task_input_sha = (
+        _canonical_sha256({"prompt": prompt, "acceptance": acceptance})
+        if prompt is not None or acceptance is not None
+        else None
+    )
+    return {
+        "schema": CONTENT_FINGERPRINT_SCHEMA,
+        "prompt_sha256": prompt_sha,
+        "acceptance_sha256": acceptance_sha,
+        "task_input_sha256": task_input_sha,
+        "basis": "exact_raw_prompt_and_canonical_acceptance_json"
+        if prompt is not None or acceptance is not None
+        else "unavailable",
+    }
+
+
+def _ability_attribution(spawn: dict[str, Any]) -> dict[str, Any]:
+    abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
+    normalized = [a for a in abilities if isinstance(a, dict)]
+    single = spawn.get("ability_count") == 1 and len(normalized) == 1
+    primary = (
+        {
+            "ability_id": normalized[0].get("ability_id"),
+            "version": normalized[0].get("version"),
+            "digest": normalized[0].get("digest"),
+        }
+        if single
+        else None
+    )
+    return {
+        "schema": ABILITY_ATTRIBUTION_SCHEMA,
+        "scope": "single_ability" if single else "multi_ability_unattributed",
+        "attributable": single,
+        "primary_ability": primary,
+        "ability_versions": sorted(
+            {
+                f"{a.get('ability_id')}@{a.get('version')}"
+                for a in normalized
+                if a.get("ability_id") and a.get("version")
+            }
+        ),
+        "limit": None
+        if single
+        else "outcome/tier are execution-level for multi-ability spawns and are not attributed to any single ability; training_rows only includes single-ability samples",
+    }
+
+
+def _training_eligibility(spawn: dict[str, Any]) -> dict[str, Any]:
+    sample = (
+        spawn.get("training_sample")
+        if isinstance(spawn.get("training_sample"), dict)
+        else {}
+    )
+    tier = str(sample.get("tier") or "unusable")
+    reasons: list[str] = []
+    if tier != "complete":
+        reasons.append(f"tier_{tier}")
+    if sample.get("single_ability") is not True:
+        reasons.append("multi_ability_unattributed")
+    if sample.get("has_error_transcript") is True:
+        reasons.append("transcript_error")
+    if sample.get("transcript_truncated") is True:
+        reasons.append("transcript_truncated")
+    if sample.get("evidence_truncated") is True:
+        reasons.append("evidence_truncated")
+    return {
+        "schema": TRAINING_ELIGIBILITY_SCHEMA,
+        "policy_version": TRAINING_READY_POLICY["schema_version"],
+        "eligible": len(reasons) == 0,
+        "exclusion_reasons": sorted(reasons),
+    }
+
+
+def _split_bucket(group_key: str, seed: str) -> int:
+    digest = hashlib.sha256(f"{seed}:{group_key}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % 10000
+
+
+def _normalize_split_ratios(
+    train_ratio: float,
+    validation_ratio: float,
+    test_ratio: float,
+) -> tuple[float, float, float]:
+    values = {
+        "train": float(train_ratio),
+        "validation": float(validation_ratio),
+        "test": float(test_ratio),
+    }
+    for name, value in values.items():
+        if value < 0 or value > 1:
+            raise ValueError(f"split ratio out of range: {name}={value}")
+    total = values["train"] + values["validation"] + values["test"]
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError(f"split ratios must sum to 1.0; got {total}")
+    return values["train"], values["validation"], values["test"]
+
+
+def _training_split(
+    spawn: dict[str, Any],
+    split_seed: str,
+    train_ratio: float,
+    validation_ratio: float,
+    test_ratio: float,
+) -> dict[str, Any]:
+    group = (
+        spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+    )
+    group_key = group.get("group_key")
+    split: Optional[str] = None
+    bucket: Optional[int] = None
+    if group_key:
+        bucket = _split_bucket(str(group_key), split_seed)
+        test_bp = round(test_ratio * 10000)
+        validation_bp = round(validation_ratio * 10000)
+        if bucket < test_bp:
+            split = "test"
+        elif bucket < test_bp + validation_bp:
+            split = "validation"
+        else:
+            split = "train"
+    return {
+        "schema": TRAINING_SPLIT_SCHEMA,
+        "split": split,
+        "group_key": group_key,
+        "seed": split_seed,
+        "bucket": bucket,
+    }
+
+
+def _training_row(spawn: dict[str, Any]) -> Optional[dict[str, Any]]:
+    eligibility = (
+        spawn.get("training_eligibility")
+        if isinstance(spawn.get("training_eligibility"), dict)
+        else {}
+    )
+    sample_key = spawn.get("spawn_execution_id")
+    if eligibility.get("eligible") is not True or sample_key in (None, ""):
+        return None
+    task_input = (
+        spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
+    )
+    transcript = (
+        spawn.get("execution_transcript")
+        if isinstance(spawn.get("execution_transcript"), dict)
+        else {}
+    )
+    entries = [
+        entry
+        for entry in (transcript.get("entries") if isinstance(transcript.get("entries"), list) else [])
+        if isinstance(entry, dict)
+    ]
+    response = None
+    for entry in reversed(entries):
+        value = entry.get("response")
+        if isinstance(value, str) and value.strip():
+            response = value
+            break
+    group = (
+        spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+    )
+    split = (
+        spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
+    )
+    attribution = (
+        spawn.get("ability_attribution")
+        if isinstance(spawn.get("ability_attribution"), dict)
+        else {}
+    )
+    ability = attribution.get("primary_ability")
+    return {
+        "schema": TRAINING_ROW_SCHEMA,
+        "sample_key": str(sample_key),
+        "group_key": group.get("group_key"),
+        "split": split.get("split"),
+        "task_id": spawn.get("task_id"),
+        "bucket": spawn.get("bucket"),
+        "ability": ability,
+        "ability_domains": list(spawn.get("ability_domains") or []),
+        "ability_lineage_families": list(spawn.get("ability_lineage_families") or []),
+        "prompt": task_input.get("prompt"),
+        "acceptance": task_input.get("acceptance"),
+        "response": response,
+        "turns": copy.deepcopy(entries),
+        "outcome": copy.deepcopy(spawn.get("outcome")),
+        "signals": copy.deepcopy(spawn.get("training_signals")),
+        "training_sample": copy.deepcopy(spawn.get("training_sample")),
+        "content_fingerprint": copy.deepcopy(spawn.get("content_fingerprint")),
+        "provenance": {
+            "spawn_execution_id": str(sample_key),
+            "created_at": spawn.get("created_at"),
+            "task_id_source": spawn.get("task_id_source"),
+            "related_decision_ids": list(spawn.get("related_decision_ids") or []),
+        },
+    }
+
+
+def _content_dedupe_summary(spawns: list[dict[str, Any]]) -> dict[str, Any]:
+    def summarize(cluster_map: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+        duplicate_clusters = []
+        duplicate_spawns = 0
+        cross_group_clusters = []
+        cross_group_spawns = 0
+        with_fp = sum(len(v) for v in cluster_map.values())
+        for fp, items in cluster_map.items():
+            if len(items) < 2:
+                continue
+            sample_keys = sorted(
+                str(s.get("spawn_execution_id")) for s in items if s.get("spawn_execution_id")
+            )
+            group_keys = sorted(
+                {
+                    str(
+                        (s.get("training_group") or {}).get("group_key")
+                    )
+                    for s in items
+                    if isinstance(s.get("training_group"), dict)
+                    and (s.get("training_group") or {}).get("group_key")
+                }
+            )
+            duplicate_spawns += len(sample_keys)
+            cluster = {
+                "fingerprint": fp,
+                "spawn_count": len(sample_keys),
+                "group_count": len(group_keys),
+                "sample_keys": sample_keys,
+                "group_keys": group_keys,
+            }
+            duplicate_clusters.append(cluster)
+            if len(group_keys) >= 2:
+                cross_group_spawns += len(sample_keys)
+                cross_group_clusters.append(cluster)
+        duplicate_clusters.sort(key=lambda c: (-c["spawn_count"], c["fingerprint"]))
+        cross_group_clusters.sort(key=lambda c: (-c["spawn_count"], c["fingerprint"]))
+        return {
+            "with_fingerprint": with_fp,
+            "without_fingerprint": len(spawns) - with_fp,
+            "distinct_fingerprints": len(cluster_map),
+            "duplicate_cluster_count": len(duplicate_clusters),
+            "duplicate_spawn_count": duplicate_spawns,
+            "cross_group_cluster_count": len(cross_group_clusters),
+            "cross_group_spawn_count": cross_group_spawns,
+            "cross_group_clusters": cross_group_clusters[:50],
+            "clusters_truncated": len(cross_group_clusters) > 50,
+        }
+
+    by_task_input: dict[str, list[dict[str, Any]]] = {}
+    by_prompt: dict[str, list[dict[str, Any]]] = {}
+    for spawn in spawns:
+        fp = spawn.get("content_fingerprint") if isinstance(spawn.get("content_fingerprint"), dict) else {}
+        task_fp = fp.get("task_input_sha256")
+        prompt_fp = fp.get("prompt_sha256")
+        if task_fp:
+            by_task_input.setdefault(str(task_fp), []).append(spawn)
+        if prompt_fp:
+            by_prompt.setdefault(str(prompt_fp), []).append(spawn)
+    return {
+        "schema": "bench-observation-content-dedupe.v1",
+        "policy": CONTENT_DEDUPE_POLICY,
+        "task_input": summarize(by_task_input),
+        "prompt": summarize(by_prompt),
+    }
+
+
+def _ability_ref_version_key(value: Any) -> Optional[str]:
+    if not isinstance(value, dict):
+        return None
+    aid = value.get("ability_id") or value.get("id") or value.get("ability")
+    version = value.get("version")
+    if aid and version:
+        return f"{aid}@{version}"
+    return None
+
+
+def _ability_comparability(
+    snapshots: list[dict[str, Any]],
+    lineage: list[dict[str, Any]],
+) -> dict[str, Any]:
+    by_ability: dict[str, list[dict[str, Any]]] = {}
+    for snapshot in snapshots:
+        aid = snapshot.get("ability_id")
+        if aid:
+            by_ability.setdefault(str(aid), []).append(snapshot)
+    out_by_ability: dict[str, Any] = {}
+    multi_version_ids: list[str] = []
+    for ability_id in sorted(by_ability):
+        versions = sorted(
+            by_ability[ability_id],
+            key=lambda s: (int(s.get("published_at_ms") or 0), str(s.get("version") or ""), str(s.get("digest") or "")),
+        )
+        entries = []
+        for snapshot in versions:
+            contract = snapshot.get("contract")
+            content_summary = snapshot.get("content_summary")
+            contract_sha = _canonical_sha256(contract)
+            content_sha = _canonical_sha256(content_summary)
+            semantic_fp = _canonical_sha256(
+                {
+                    "contract": contract,
+                    "content_summary": content_summary,
+                    "domain": snapshot.get("domain"),
+                }
+            )
+            version = str(snapshot.get("version") or "")
+            incoming = []
+            outgoing = []
+            for edge in lineage:
+                on_from = _ability_ref_version_key(edge.get("from"))
+                on_to = _ability_ref_version_key(edge.get("to"))
+                record = {
+                    "relation_id": edge.get("relation_id"),
+                    "relation": edge.get("relation"),
+                    "from": on_from,
+                    "to": on_to,
+                }
+                if on_to == f"{ability_id}@{version}":
+                    incoming.append(record)
+                if on_from == f"{ability_id}@{version}":
+                    outgoing.append(record)
+            entries.append(
+                {
+                    "version": version,
+                    "digest": snapshot.get("digest"),
+                    "published_at": snapshot.get("published_at"),
+                    "deprecated": snapshot.get("deprecated") is True,
+                    "contract_sha256": contract_sha,
+                    "content_summary_sha256": content_sha,
+                    "semantic_fingerprint": semantic_fp,
+                    "incoming_relations": sorted(
+                        incoming, key=lambda r: (str(r.get("relation_id")), str(r.get("relation")))
+                    ),
+                    "outgoing_relations": sorted(
+                        outgoing, key=lambda r: (str(r.get("relation_id")), str(r.get("relation")))
+                    ),
+                }
+            )
+        comparisons = []
+        for prev, current in zip(entries, entries[1:]):
+            lineage_relations = []
+            for edge in lineage:
+                on_from = _ability_ref_version_key(edge.get("from"))
+                on_to = _ability_ref_version_key(edge.get("to"))
+                if {on_from, on_to} & {f"{ability_id}@{prev['version']}", f"{ability_id}@{current['version']}"}:
+                    if on_from in (f"{ability_id}@{prev['version']}", f"{ability_id}@{current['version']}") and on_to in (f"{ability_id}@{prev['version']}", f"{ability_id}@{current['version']}"):
+                        lineage_relations.append(
+                            {
+                                "relation_id": edge.get("relation_id"),
+                                "relation": edge.get("relation"),
+                                "from": on_from,
+                                "to": on_to,
+                            }
+                        )
+            comparisons.append(
+                {
+                    "from": prev["version"],
+                    "to": current["version"],
+                    "digest_equal": prev["digest"] == current["digest"],
+                    "contract_equal": prev["contract_sha256"] == current["contract_sha256"],
+                    "content_summary_equal": prev["content_summary_sha256"]
+                    == current["content_summary_sha256"],
+                    "semantic_fingerprint_equal": prev["semantic_fingerprint"]
+                    == current["semantic_fingerprint"],
+                    "lineage_relations": sorted(
+                        lineage_relations,
+                        key=lambda r: (str(r.get("relation_id")), str(r.get("relation"))),
+                    ),
+                }
+            )
+        if len(entries) > 1:
+            multi_version_ids.append(ability_id)
+        out_by_ability[ability_id] = {
+            "versions": entries,
+            "comparisons": comparisons,
+        }
+    return {
+        "schema": ABILITY_COMPARABILITY_SCHEMA,
+        "policy": "deterministic structural comparison of exported immutable snapshots: contract_sha256, content_summary_sha256 and semantic_fingerprint cover exported contract, skill/mcp/permission summary and domain; equality does not claim semantic equivalence or score comparability, and explicit lineage relations are reported verbatim without inferring compatibility",
+        "by_ability_id": out_by_ability,
+        "multi_version_ability_ids": multi_version_ids,
+    }
+
+
+def _split_manifest(
+    spawns: list[dict[str, Any]],
+    split_seed: str,
+    train_ratio: float,
+    validation_ratio: float,
+    test_ratio: float,
+) -> dict[str, Any]:
+    sample_counts = {"train": 0, "validation": 0, "test": 0}
+    group_splits: dict[str, dict[str, Any]] = {}
+    unassigned = 0
+    for spawn in spawns:
+        split_info = spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
+        split = split_info.get("split")
+        if split not in sample_counts:
+            unassigned += 1
+            continue
+        sample_counts[split] += 1
+        group_key = split_info.get("group_key")
+        if group_key:
+            entry = group_splits.setdefault(
+                str(group_key),
+                {"group_key": str(group_key), "split": split, "sample_count": 0},
+            )
+            entry["sample_count"] += 1
+    group_counts = {"train": 0, "validation": 0, "test": 0}
+    for entry in group_splits.values():
+        group_counts[entry["split"]] += 1
+    groups_sorted = sorted(group_splits.values(), key=lambda g: g["group_key"])
+    return {
+        "schema": "bench-observation-split-manifest.v1",
+        "policy": TRAINING_SPLIT_POLICY,
+        "seed": split_seed,
+        "ratios": {
+            "train": train_ratio,
+            "validation": validation_ratio,
+            "test": test_ratio,
+        },
+        "sample_counts": sample_counts,
+        "group_counts": group_counts,
+        "group_count": len(groups_sorted),
+        "unassigned_samples": unassigned,
+        "groups": groups_sorted[:500],
+        "groups_truncated": len(groups_sorted) > 500,
+        "join_field": "spawn_executions[].training_split.split",
+    }
+
+
+def _truncation_preservation_summary(
+    spawns: list[dict[str, Any]],
+    transcript_limit: int,
+    evidence_limit: int,
+) -> dict[str, Any]:
+    out = {
+        "schema": "bench-observation-truncation-preservation.v1",
+        "transcript_limit": transcript_limit,
+        "evidence_limit": evidence_limit,
+        "transcript_truncated_executions": 0,
+        "transcript_entries_returned": 0,
+        "transcript_entries_omitted": 0,
+        "transcript_full_digests_recorded": 0,
+        "transcript_entries_with_source_fact_id": 0,
+        "evidence_truncated_executions": 0,
+        "evidence_items_returned": 0,
+        "evidence_items_omitted": 0,
+        "ledger_items_returned": 0,
+        "ledger_items_omitted": 0,
+        "evidence_full_digests_recorded": 0,
+        "recovery": "full source rows remain in bench_obs.obs_fact_events (facet.work_record); omitted counts + full_*_sha256 + source_fact_id allow verification and re-export recovery without loss",
+    }
+    for spawn in spawns:
+        transcript = spawn.get("execution_transcript") if isinstance(spawn.get("execution_transcript"), dict) else {}
+        t_pres = transcript.get("preservation") if isinstance(transcript.get("preservation"), dict) else {}
+        if transcript.get("truncated") is True:
+            out["transcript_truncated_executions"] += 1
+        out["transcript_entries_returned"] += int(t_pres.get("entries_returned") or 0)
+        out["transcript_entries_omitted"] += int(t_pres.get("entries_omitted") or 0)
+        if t_pres.get("full_entries_sha256"):
+            out["transcript_full_digests_recorded"] += 1
+        for entry in transcript.get("entries") if isinstance(transcript.get("entries"), list) else []:
+            if isinstance(entry, dict) and entry.get("source_fact_id"):
+                out["transcript_entries_with_source_fact_id"] += 1
+        evidence = spawn.get("execution_evidence") if isinstance(spawn.get("execution_evidence"), dict) else {}
+        e_pres = evidence.get("preservation") if isinstance(evidence.get("preservation"), dict) else {}
+        if evidence.get("truncated") is True:
+            out["evidence_truncated_executions"] += 1
+        out["evidence_items_returned"] += int(e_pres.get("evidence_returned") or 0)
+        out["evidence_items_omitted"] += int(e_pres.get("evidence_omitted") or 0)
+        out["ledger_items_returned"] += int(e_pres.get("ledger_returned") or 0)
+        out["ledger_items_omitted"] += int(e_pres.get("ledger_omitted") or 0)
+        if e_pres.get("full_evidence_sha256") or e_pres.get("full_ledger_sha256"):
+            out["evidence_full_digests_recorded"] += 1
+    return out
+
 def build_training_dataset(
     conn,
     *,
@@ -1638,6 +2241,14 @@ def build_training_dataset(
     max_records: Optional[int] = None,
     generated_at: Optional[str] = None,
     include_incomplete: bool = False,
+    incremental_since: Optional[str] = None,
+    parent_dataset_id: Optional[str] = None,
+    split_seed: str = "bench-obs-default-v1",
+    train_ratio: float = 0.8,
+    validation_ratio: float = 0.1,
+    test_ratio: float = 0.1,
+    transcript_limit: int = _WORK_TRANSCRIPT_LIMIT,
+    evidence_limit: int = _WORK_DETAIL_LIMIT,
 ) -> dict[str, Any]:
     """Build a deterministic training export from active bench_obs snapshots.
 
@@ -1653,6 +2264,26 @@ def build_training_dataset(
     generated_dt = _parse_iso(generated_at) if generated_at else datetime.now(timezone.utc)
     if generated_dt.tzinfo is None:
         generated_dt = generated_dt.replace(tzinfo=timezone.utc)
+    incremental_dt = _parse_iso(incremental_since) if incremental_since else None
+    if incremental_dt is not None and incremental_dt.tzinfo is None:
+        incremental_dt = incremental_dt.replace(tzinfo=timezone.utc)
+    incremental_ms = int(incremental_dt.timestamp() * 1000) if incremental_dt else None
+    effective_since_computed_at = since_computed_at or (
+        iso_utc(incremental_dt) if incremental_dt else None
+    )
+    split_seed = str(split_seed).strip() if split_seed is not None else ""
+    if not split_seed:
+        raise ValueError("split_seed must be non-empty")
+    train_ratio, validation_ratio, test_ratio = _normalize_split_ratios(
+        train_ratio, validation_ratio, test_ratio
+    )
+    if transcript_limit < 1:
+        raise ValueError("transcript_limit must be >= 1")
+    if evidence_limit < 1:
+        raise ValueError("evidence_limit must be >= 1")
+    parent_dataset_id = (
+        str(parent_dataset_id).strip() if parent_dataset_id not in (None, "") else None
+    )
     statuses = set(include_quality_statuses)
     if include_stale:
         statuses.add("stale")
@@ -1668,7 +2299,7 @@ def build_training_dataset(
         tenant_id=tenant_id,
         from_date=from_date,
         to_date=to_date,
-        since_computed_at=since_computed_at,
+        since_computed_at=effective_since_computed_at,
     )
 
     records: list[dict[str, Any]] = []
@@ -1763,6 +2394,7 @@ def build_training_dataset(
     )
     decisions: list[dict[str, Any]] = []
     decisions_skipped_incomplete = 0
+    decisions_skipped_since = 0
     decision_audit_checked = 0
     decision_audit_valid = 0
     decision_audit_invalid = 0
@@ -1819,6 +2451,9 @@ def build_training_dataset(
         bucket_complete = bucket_is_complete(bucket, generated_dt)
         if not bucket_complete and not include_incomplete:
             decisions_skipped_incomplete += 1
+            continue
+        if incremental_dt is not None and decided_at < incremental_dt:
+            decisions_skipped_since += 1
             continue
         if max_records is not None and len(decisions) >= max_records:
             break
@@ -1880,6 +2515,7 @@ def build_training_dataset(
 
     ability_snapshots: list[dict[str, Any]] = []
     snapshot_index: dict[tuple[str, str, str], dict[str, Any]] = {}
+    ability_snapshots_skipped_since = 0
     for row in ability_snapshot_rows:
         payload = row.get("payload") or {}
         ability_id = str(payload.get("ability_id") or "")
@@ -1894,6 +2530,9 @@ def build_training_dataset(
         if key in snapshot_index:
             continue
         manifest = payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {}
+        if incremental_ms is not None and int(published_ms) < incremental_ms:
+            ability_snapshots_skipped_since += 1
+            continue
         published_at = iso_utc(datetime.fromtimestamp(int(published_ms) / 1000.0, tz=timezone.utc))
         bucket = str(payload.get("bucket") or published_at[:10])
         record = {
@@ -1925,6 +2564,7 @@ def build_training_dataset(
     ability_snapshots_jsonl, ability_snapshots_digest = _jsonl_digest(ability_snapshots)
 
     ability_lineage: list[dict[str, Any]] = []
+    ability_lineage_skipped_since = 0
     for row in ability_lineage_rows:
         payload = row.get("payload") or {}
         relation_id = str(payload.get("relation_id") or "")
@@ -1934,6 +2574,9 @@ def build_training_dataset(
         if created_ms is None:
             created_ms = _iso_ms(row.get("occurred_at"))
         if not relation_id or not relation or on_from is None or created_ms is None:
+            continue
+        if incremental_ms is not None and int(created_ms) < incremental_ms:
+            ability_lineage_skipped_since += 1
             continue
         created_at = iso_utc(datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc))
         ability_lineage.append(
@@ -1960,6 +2603,7 @@ def build_training_dataset(
 
     spawn_executions: list[dict[str, Any]] = []
     spawn_skipped_incomplete = 0
+    spawn_skipped_since = 0
     ability_audit_checked = 0
     ability_audit_valid = 0
     ability_audit_invalid = 0
@@ -1974,6 +2618,9 @@ def build_training_dataset(
         if created_ms is not None and not bucket:
             bucket = datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc).astimezone(SH_TZ).date().isoformat()
         if bucket and (bucket < from_date or bucket > to_date):
+            continue
+        if incremental_ms is not None and created_ms is not None and int(created_ms) < incremental_ms:
+            spawn_skipped_since += 1
             continue
         ability_audit_checked += 1
         codes: list[str] = []
@@ -2121,7 +2768,12 @@ def build_training_dataset(
             decision_ids_by_session.setdefault(linked_session, []).append(str(decision["decision_id"]))
     spawn_task_ids = {s["task_id"] for s in spawn_executions if s.get("task_id")}
     work_outcomes, work_details, work_attempt_outcomes, work_attempt_details = (
-        _work_task_details(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
+        _work_task_details(
+            conn,
+            tenant_id=tenant_id,
+            task_ids=spawn_task_ids,
+            evidence_limit=evidence_limit,
+        )
     )
     work_task_inputs = _work_task_inputs(
         conn, tenant_id=tenant_id, task_ids=spawn_task_ids
@@ -2178,6 +2830,7 @@ def build_training_dataset(
             spawn.get("spawn_execution_id"),
             work_transcripts,
             _iso_ms,
+            limit=transcript_limit,
         )
         related: set[str] = set(decision_ids_by_task.get(task_id, [])) if task_id else set()
         session_id = spawn.get("session_id")
@@ -2191,10 +2844,26 @@ def build_training_dataset(
         spawn["training_group"] = _training_group(spawn)
         spawn["training_signals"] = _training_signals(spawn)
         spawn["training_sample"] = _training_sample(spawn)
+        spawn["content_fingerprint"] = _content_fingerprint(spawn)
+        spawn["ability_attribution"] = _ability_attribution(spawn)
+        spawn["training_eligibility"] = _training_eligibility(spawn)
+        spawn["training_split"] = _training_split(
+            spawn,
+            split_seed,
+            train_ratio,
+            validation_ratio,
+            test_ratio,
+        )
     spawn_executions.sort(
         key=lambda r: (r["bucket"], r["created_at"], r["spawn_execution_id"])
     )
     spawn_executions_jsonl, spawn_executions_digest = _jsonl_digest(spawn_executions)
+    training_rows = [
+        row
+        for row in (_training_row(spawn) for spawn in spawn_executions)
+        if row is not None
+    ]
+    training_rows_jsonl, training_rows_digest = _jsonl_digest(training_rows)
 
     missing_snapshot_keys: set[tuple[str, str, str]] = set()
     for spawn in spawn_executions:
@@ -2893,6 +3562,46 @@ def build_training_dataset(
         if s["decision_count"] == 0 and s["metric_record_count"] > 0
     ]
     spawn_buckets = sorted({s["bucket"] for s in spawn_executions})
+    ready_exclusion_reason_counts: dict[str, int] = {}
+    ready_by_split = {"train": 0, "validation": 0, "test": 0}
+    ready_by_ability_version: dict[str, int] = {}
+    attribution_scope_counts = {"single_ability_attributable": 0, "multi_ability_unattributed": 0}
+    for spawn in spawn_executions:
+        eligibility = spawn.get("training_eligibility") if isinstance(spawn.get("training_eligibility"), dict) else {}
+        for reason in eligibility.get("exclusion_reasons") or []:
+            ready_exclusion_reason_counts[str(reason)] = (
+                ready_exclusion_reason_counts.get(str(reason), 0) + 1
+            )
+        attribution = spawn.get("ability_attribution") if isinstance(spawn.get("ability_attribution"), dict) else {}
+        scope = attribution.get("scope")
+        if scope == "single_ability":
+            attribution_scope_counts["single_ability_attributable"] += 1
+        else:
+            attribution_scope_counts["multi_ability_unattributed"] += 1
+    for row in training_rows:
+        ability = row.get("ability") if isinstance(row.get("ability"), dict) else {}
+        if ability.get("ability_id") and ability.get("version"):
+            key = f"{ability['ability_id']}@{ability['version']}"
+            ready_by_ability_version[key] = ready_by_ability_version.get(key, 0) + 1
+        split = row.get("split")
+        if split in ready_by_split:
+            ready_by_split[split] += 1
+    training_ready = {
+        "schema": "bench-observation-training-ready.v1",
+        "policy": TRAINING_READY_POLICY,
+        "eligible_count": len(training_rows),
+        "excluded_count": len(spawn_executions) - len(training_rows),
+        "exclusion_reason_counts": dict(sorted(ready_exclusion_reason_counts.items())),
+        "rows_count": len(training_rows),
+        "rows_by_split": ready_by_split,
+        "rows_by_ability_version": dict(sorted(ready_by_ability_version.items())),
+        "join_key": "sample_key == spawn_execution_id",
+        "spawn_eligibility_field": "spawn_executions[].training_eligibility",
+        "row_schema": TRAINING_ROW_SCHEMA,
+        "rows_file": "training_rows.jsonl",
+        "rows_digest": training_rows_digest,
+        "note": "training_rows.jsonl contains only eligible complete single-ability samples with no error/truncation; excluded samples stay in spawn_executions with explicit exclusion_reasons",
+    }
     dataset_seed = json.dumps(
         {
             "tenant_id": tenant_id,
@@ -2900,8 +3609,15 @@ def build_training_dataset(
             "to_date": to_date,
             "domains": sorted(domain_filter) if domain_filter else None,
             "include_quality_statuses": sorted(statuses),
-            "since_computed_at": since_computed_at,
+            "since_computed_at": effective_since_computed_at,
             "include_incomplete": bool(include_incomplete),
+            "incremental_since": iso_utc(incremental_dt) if incremental_dt else None,
+            "split_seed": split_seed,
+            "train_ratio": train_ratio,
+            "validation_ratio": validation_ratio,
+            "test_ratio": test_ratio,
+            "transcript_limit": transcript_limit,
+            "evidence_limit": evidence_limit,
             "digest": digest,
             "decisions_digest": decisions_digest,
             "decision_summaries_digest": decision_summaries_digest,
@@ -2909,6 +3625,7 @@ def build_training_dataset(
             "ability_snapshots_digest": ability_snapshots_digest,
             "spawn_executions_digest": spawn_executions_digest,
             "ability_lineage_digest": ability_lineage_digest,
+            "training_rows_digest": training_rows_digest,
             "ability_audit_invalid": ability_audit_invalid,
         },
         ensure_ascii=False,
@@ -2925,9 +3642,17 @@ def build_training_dataset(
             "to_date": to_date,
             "domains": sorted(domain_filter) if domain_filter else None,
             "include_quality_statuses": sorted(statuses),
-            "since_computed_at": since_computed_at,
+            "since_computed_at": effective_since_computed_at,
+            "incremental_since": iso_utc(incremental_dt) if incremental_dt else None,
+            "parent_dataset_id": parent_dataset_id,
             "max_records": max_records,
             "include_incomplete": bool(include_incomplete),
+            "split_seed": split_seed,
+            "train_ratio": train_ratio,
+            "validation_ratio": validation_ratio,
+            "test_ratio": test_ratio,
+            "transcript_limit": transcript_limit,
+            "evidence_limit": evidence_limit,
         },
         "catalogs": catalog_summary,
         "counts": {
@@ -2946,13 +3671,18 @@ def build_training_dataset(
             "decisions_by_domain": dict(sorted(decisions_by_domain.items())),
             "decisions_by_type": dict(sorted(decisions_by_type.items())),
             "decisions_skipped_incomplete": decisions_skipped_incomplete,
+            "decisions_skipped_since": decisions_skipped_since,
             "decisions_invalid_skipped": decision_audit_invalid,
             "decision_summaries": len(decision_summaries),
             "ability_snapshots": len(ability_snapshots),
+            "ability_snapshots_skipped_since": ability_snapshots_skipped_since,
             "ability_lineage": len(ability_lineage),
+            "ability_lineage_skipped_since": ability_lineage_skipped_since,
             "spawn_executions": len(spawn_executions),
             "spawn_executions_skipped_incomplete": spawn_skipped_incomplete,
+            "spawn_executions_skipped_since": spawn_skipped_since,
             "spawn_executions_invalid_skipped": ability_audit_invalid,
+            "training_rows": len(training_rows),
         },
         "decision_audit": {
             "checked": decision_audit_checked,
@@ -3047,6 +3777,58 @@ def build_training_dataset(
                 )
             },
         },
+        "contract_version": {
+            "manifest_schema": TRAINING_MANIFEST_SCHEMA,
+            "record_schema": TRAINING_RECORD_SCHEMA,
+            "decision_schema": DECISION_RECORD_SCHEMA,
+            "ability_snapshot_schema": ABILITY_SNAPSHOT_RECORD_SCHEMA,
+            "ability_lineage_schema": ABILITY_LINEAGE_RECORD_SCHEMA,
+            "spawn_execution_schema": SPAWN_EXECUTION_RECORD_SCHEMA,
+            "training_sample_schema": TRAINING_SAMPLE_SCHEMA,
+            "training_row_schema": TRAINING_ROW_SCHEMA,
+            "export_contract": "v16",
+            "compatibility_policy": "additive fields only within the same schema string; breaking changes require a new schema string; consumers must ignore unknown fields and validate manifest/digests via validate-export",
+        },
+        "dataset_versioning": {
+            "schema": "bench-observation-dataset-versioning.v1",
+            "dataset_id_basis": "sha256 of deterministic content/config (tenant, date range, filters, split config, per-file digests); generated_at excluded so identical content yields the same dataset_id",
+            "export_mode": "incremental" if incremental_dt else "full",
+            "incremental_since": iso_utc(incremental_dt) if incremental_dt else None,
+            "parent_dataset_id": parent_dataset_id,
+            "row_keys": INCREMENTAL_EXPORT_POLICY["row_keys"],
+            "policy": INCREMENTAL_EXPORT_POLICY,
+            "counts_skipped_since": {
+                "decisions": decisions_skipped_since,
+                "ability_snapshots": ability_snapshots_skipped_since,
+                "ability_lineage": ability_lineage_skipped_since,
+                "spawn_executions": spawn_skipped_since,
+            },
+        },
+        "training_ready": training_ready,
+        "content_dedupe": _content_dedupe_summary(spawn_executions),
+        "split_manifest": _split_manifest(
+            spawn_executions,
+            split_seed,
+            train_ratio,
+            validation_ratio,
+            test_ratio,
+        ),
+        "ability_attribution": {
+            "schema": "bench-observation-ability-attribution-summary.v1",
+            "schema_version": ABILITY_ATTRIBUTION_SCHEMA,
+            "scope_counts": attribution_scope_counts,
+            "multi_ability_policy": "multi-ability spawns are execution-level only; they are excluded from training_rows and never attributed to a single ability without per-ability observations",
+            "field": "spawn_executions[].ability_attribution",
+        },
+        "truncation_preservation": _truncation_preservation_summary(
+            spawn_executions,
+            transcript_limit,
+            evidence_limit,
+        ),
+        "ability_version_comparability": _ability_comparability(
+            ability_snapshots,
+            ability_lineage,
+        ),
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
             "scope": "exported_dataset",
@@ -3120,6 +3902,7 @@ def build_training_dataset(
             "ability_snapshots": "ability_snapshots.jsonl",
             "spawn_executions": "spawn_executions.jsonl",
             "ability_lineage": "ability_lineage.jsonl",
+            "training_rows": "training_rows.jsonl",
             "manifest": "manifest.json",
         },
         "digest": {
@@ -3130,6 +3913,7 @@ def build_training_dataset(
             "ability_snapshots_jsonl": ability_snapshots_digest,
             "spawn_executions_jsonl": spawn_executions_digest,
             "ability_lineage_jsonl": ability_lineage_digest,
+            "training_rows_jsonl": training_rows_digest,
         },
         "limitations": EXPORT_LIMITATIONS,
     }
@@ -3147,6 +3931,8 @@ def build_training_dataset(
         "spawn_executions_jsonl": spawn_executions_jsonl,
         "ability_lineage": ability_lineage,
         "ability_lineage_jsonl": ability_lineage_jsonl,
+        "training_rows": training_rows,
+        "training_rows_jsonl": training_rows_jsonl,
     }
 
 
@@ -3161,6 +3947,7 @@ def write_training_dataset(
     ability_snapshots_name: str = "ability_snapshots.jsonl",
     spawn_executions_name: str = "spawn_executions.jsonl",
     ability_lineage_name: str = "ability_lineage.jsonl",
+    training_rows_name: str = "training_rows.jsonl",
 ) -> dict[str, str]:
     """Write a built dataset to ``out_dir`` and return the file paths."""
     directory = Path(out_dir)
@@ -3172,6 +3959,7 @@ def write_training_dataset(
     ability_snapshots_path = directory / ability_snapshots_name
     spawn_executions_path = directory / spawn_executions_name
     ability_lineage_path = directory / ability_lineage_name
+    training_rows_path = directory / training_rows_name
     records_path.write_text(dataset["jsonl"], encoding="utf-8")
     decisions_path.write_text(dataset.get("decisions_jsonl") or "", encoding="utf-8")
     decision_summaries_path.write_text(
@@ -3186,6 +3974,9 @@ def write_training_dataset(
     ability_lineage_path.write_text(
         dataset.get("ability_lineage_jsonl") or "", encoding="utf-8"
     )
+    training_rows_path.write_text(
+        dataset.get("training_rows_jsonl") or "", encoding="utf-8"
+    )
     manifest = dict(dataset["manifest"])
     manifest["files"] = {
         "records": records_name,
@@ -3194,6 +3985,7 @@ def write_training_dataset(
         "ability_snapshots": ability_snapshots_name,
         "spawn_executions": spawn_executions_name,
         "ability_lineage": ability_lineage_name,
+        "training_rows": training_rows_name,
         "manifest": manifest_name,
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -3205,6 +3997,7 @@ def write_training_dataset(
         "ability_snapshots_path": str(ability_snapshots_path),
         "spawn_executions_path": str(spawn_executions_path),
         "ability_lineage_path": str(ability_lineage_path),
+        "training_rows_path": str(training_rows_path),
         "manifest_path": str(manifest_path),
         "dataset_id": manifest["dataset_id"],
         "records": manifest["counts"]["records"],
@@ -3213,8 +4006,258 @@ def write_training_dataset(
         "ability_snapshots": manifest["counts"].get("ability_snapshots", 0),
         "spawn_executions": manifest["counts"].get("spawn_executions", 0),
         "ability_lineage": manifest["counts"].get("ability_lineage", 0),
+        "training_rows": manifest["counts"].get("training_rows", 0),
     }
 
+
+
+def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if not path.exists():
+        return records
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path.name}:{line_no}: invalid JSON: {exc}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{path.name}:{line_no}: expected JSON object")
+        records.append(value)
+    return records
+
+
+def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
+    """Validate an exported training dataset directory against its manifest.
+
+    Deterministic, read-only audit: recomputes per-file sha256 digests, counts,
+    training_row eligibility/joins, split group consistency, manifest matrix
+    totals, exclusion reason counts, duplicate diagnostics and dataset-id
+    metadata. Legacy manifests without training_rows are validated with an
+    explicit warning instead of being treated as corrupted.
+    """
+    directory = Path(export_dir)
+    checks: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    def add(name: str, ok: bool, detail: Any = None) -> None:
+        check: dict[str, Any] = {"name": name, "ok": bool(ok)}
+        if detail is not None:
+            check["detail"] = detail
+        checks.append(check)
+
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.exists():
+        return {
+            "schema": TRAINING_VALIDATION_SCHEMA,
+            "valid": False,
+            "export_dir": str(directory),
+            "dataset_id": None,
+            "checks": [{"name": "manifest_exists", "ok": False, "detail": "manifest.json missing"}],
+            "failed_checks": ["manifest_exists"],
+            "warnings": [],
+        }
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        add("manifest_json_parse", True)
+    except Exception as exc:
+        add("manifest_json_parse", False, str(exc))
+        return {
+            "schema": TRAINING_VALIDATION_SCHEMA,
+            "valid": False,
+            "export_dir": str(directory),
+            "dataset_id": None,
+            "checks": checks,
+            "failed_checks": [c["name"] for c in checks if not c["ok"]],
+            "warnings": warnings,
+        }
+    files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+    digest = manifest.get("digest") if isinstance(manifest.get("digest"), dict) else {}
+    counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
+    file_specs = [
+        ("records", "records_jsonl", "records"),
+        ("decisions", "decisions_jsonl", "decisions"),
+        ("decision_summaries", "decision_summaries_jsonl", "decision_summaries"),
+        ("ability_snapshots", "ability_snapshots_jsonl", "ability_snapshots"),
+        ("spawn_executions", "spawn_executions_jsonl", "spawn_executions"),
+        ("ability_lineage", "ability_lineage_jsonl", "ability_lineage"),
+        ("training_rows", "training_rows_jsonl", "training_rows"),
+    ]
+    loaded: dict[str, list[dict[str, Any]]] = {}
+    for file_key, digest_key, count_key in file_specs:
+        file_name = files.get(file_key)
+        if not file_name:
+            if file_key == "training_rows":
+                warnings.append("legacy manifest has no training_rows file")
+                add("file_present:training_rows", True, "legacy export without training_rows")
+            else:
+                add(f"file_present:{file_key}", False, "file key missing from manifest.files")
+            continue
+        path = directory / str(file_name)
+        if not path.exists():
+            add(f"file_present:{file_key}", False, str(path))
+            continue
+        add(f"file_present:{file_key}", True)
+        raw = path.read_bytes()
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        expected_sha = digest.get(digest_key)
+        add(f"digest:{digest_key}", actual_sha == expected_sha, {"expected": expected_sha, "actual": actual_sha})
+        try:
+            records = _read_jsonl_records(path)
+        except ValueError as exc:
+            add(f"jsonl_parse:{file_key}", False, str(exc))
+            continue
+        add(f"jsonl_parse:{file_key}", True)
+        loaded[file_key] = records
+        if count_key in counts:
+            add(
+                f"count:{count_key}",
+                len(records) == counts.get(count_key),
+                {"count": len(records), "manifest": counts.get(count_key)},
+            )
+        elif file_key == "training_rows":
+            warnings.append("legacy manifest has no counts.training_rows")
+        else:
+            add(f"count:{count_key}", False, "count key missing from manifest.counts")
+
+    spawns = loaded.get("spawn_executions", [])
+    rows = loaded.get("training_rows")
+    if rows is not None:
+        by_sample = {str(row.get("sample_key")): row for row in rows}
+        add("training_rows_sample_key_unique", len(by_sample) == len(rows))
+        eligible_spawns = []
+        for spawn in spawns:
+            eligibility = spawn.get("training_eligibility") if isinstance(spawn.get("training_eligibility"), dict) else {}
+            if eligibility.get("eligible") is True:
+                eligible_spawns.append(spawn)
+        eligible_ids = {str(s.get("spawn_execution_id")) for s in eligible_spawns}
+        row_ids = {str(r.get("sample_key")) for r in rows if r.get("sample_key") not in (None, "")}
+        add("training_rows_match_eligible_spawns", eligible_ids == row_ids, {"eligible": len(eligible_ids), "rows": len(row_ids), "missing_rows": sorted(eligible_ids - row_ids)[:10], "extra_rows": sorted(row_ids - eligible_ids)[:10]})
+        bad_joins = []
+        for spawn in spawns:
+            sid = str(spawn.get("spawn_execution_id"))
+            eligibility = spawn.get("training_eligibility") if isinstance(spawn.get("training_eligibility"), dict) else {}
+            if eligibility.get("eligible") is True and sid not in by_sample:
+                bad_joins.append({"sample_key": sid, "reason": "missing_row"})
+            if sid in by_sample:
+                row = by_sample[sid]
+                split_info = spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
+                group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+                if row.get("split") != split_info.get("split") or row.get("group_key") != group.get("group_key"):
+                    bad_joins.append({"sample_key": sid, "reason": "split_or_group_mismatch"})
+        add("training_rows_join_consistency", not bad_joins, bad_joins[:10])
+        ready_block = manifest.get("training_ready") if isinstance(manifest.get("training_ready"), dict) else {}
+        if ready_block:
+            add("training_ready_rows_count", ready_block.get("rows_count") == len(rows), {"rows": len(rows), "manifest": ready_block.get("rows_count")})
+            add("training_ready_rows_digest", ready_block.get("rows_digest") == digest.get("training_rows_jsonl"))
+
+    # Split consistency: every sample in one group_key must share a split; counts must reconcile.
+    group_split: dict[str, str] = {}
+    split_sample_counts = {"train": 0, "validation": 0, "test": 0}
+    split_group_keys: dict[str, set[str]] = {"train": set(), "validation": set(), "test": set()}
+    split_conflicts = []
+    for spawn in spawns:
+        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+        split_info = spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
+        gk = group.get("group_key")
+        sp = split_info.get("split")
+        if sp in split_sample_counts:
+            split_sample_counts[sp] += 1
+            if gk:
+                split_group_keys[sp].add(str(gk))
+        if gk:
+            if str(gk) in group_split and group_split[str(gk)] != sp:
+                split_conflicts.append({"group_key": gk, "splits": [group_split[str(gk)], sp]})
+            else:
+                group_split[str(gk)] = sp
+    add("split_group_consistency", not split_conflicts, split_conflicts[:10])
+    split_manifest = manifest.get("split_manifest") if isinstance(manifest.get("split_manifest"), dict) else {}
+    if split_manifest:
+        add("split_sample_counts", split_manifest.get("sample_counts") == split_sample_counts, {"actual": split_sample_counts, "manifest": split_manifest.get("sample_counts")})
+        expected_group_counts = {k: len(v) for k, v in split_group_keys.items()}
+        add("split_group_counts", split_manifest.get("group_counts") == expected_group_counts, {"actual": expected_group_counts, "manifest": split_manifest.get("group_counts")})
+
+    # Manifest training-sample matrix reconciliation from spawn rows.
+    tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    flag_counts = {flag: 0 for flag in TRAINING_SAMPLE_FLAGS}
+    exclusion_counts: dict[str, int] = {}
+    for spawn in spawns:
+        sample = spawn.get("training_sample") if isinstance(spawn.get("training_sample"), dict) else {}
+        tier = str(sample.get("tier") or "unusable")
+        if tier not in tier_counts:
+            tier = "unusable"
+        tier_counts[tier] += 1
+        if sample.get("single_ability") is True:
+            single_tier_counts[tier] += 1
+        for flag in sample.get("flags") if isinstance(sample.get("flags"), list) else []:
+            if flag in flag_counts:
+                flag_counts[flag] += 1
+        eligibility = spawn.get("training_eligibility") if isinstance(spawn.get("training_eligibility"), dict) else {}
+        for reason in eligibility.get("exclusion_reasons") or []:
+            exclusion_counts[str(reason)] = exclusion_counts.get(str(reason), 0) + 1
+    quality = manifest.get("ability_training_quality") if isinstance(manifest.get("ability_training_quality"), dict) else {}
+    samples_block = quality.get("training_samples") if isinstance(quality.get("training_samples"), dict) else {}
+    if samples_block:
+        add("matrix_tier_counts", samples_block.get("tier_counts") == tier_counts, {"actual": tier_counts, "manifest": samples_block.get("tier_counts")})
+        add("matrix_single_ability_tier_counts", samples_block.get("single_ability_tier_counts") == single_tier_counts, {"actual": single_tier_counts, "manifest": samples_block.get("single_ability_tier_counts")})
+        add("matrix_flag_counts", samples_block.get("flag_counts") == flag_counts, {"actual": flag_counts, "manifest": samples_block.get("flag_counts")})
+    ready_block = manifest.get("training_ready") if isinstance(manifest.get("training_ready"), dict) else {}
+    if ready_block:
+        add("training_ready_eligible_count", ready_block.get("eligible_count") == len(loaded.get("training_rows", [])) if rows is not None else ready_block.get("eligible_count") == 0)
+        add("training_ready_exclusion_reasons", ready_block.get("exclusion_reason_counts") == dict(sorted(exclusion_counts.items())))
+
+    # Content-dedupe diagnostics reconciliation.
+    dedupe = manifest.get("content_dedupe") if isinstance(manifest.get("content_dedupe"), dict) else {}
+    task_fp_block = dedupe.get("task_input") if isinstance(dedupe.get("task_input"), dict) else {}
+    if task_fp_block:
+        clusters: dict[str, list[dict[str, Any]]] = {}
+        for spawn in spawns:
+            fp = spawn.get("content_fingerprint") if isinstance(spawn.get("content_fingerprint"), dict) else {}
+            value = fp.get("task_input_sha256")
+            if value:
+                clusters.setdefault(str(value), []).append(spawn)
+        cross_clusters = 0
+        cross_spawns = 0
+        duplicate_clusters = 0
+        duplicate_spawns = 0
+        for items in clusters.values():
+            if len(items) < 2:
+                continue
+            duplicate_clusters += 1
+            duplicate_spawns += len(items)
+            groups = {
+                str((s.get("training_group") or {}).get("group_key"))
+                for s in items
+                if isinstance(s.get("training_group"), dict)
+                and (s.get("training_group") or {}).get("group_key")
+            }
+            if len(groups) >= 2:
+                cross_clusters += 1
+                cross_spawns += len(items)
+        expected = {
+            "distinct_fingerprints": len(clusters),
+            "duplicate_cluster_count": duplicate_clusters,
+            "duplicate_spawn_count": duplicate_spawns,
+            "cross_group_cluster_count": cross_clusters,
+            "cross_group_spawn_count": cross_spawns,
+        }
+        actual = {k: task_fp_block.get(k) for k in expected}
+        add("content_dedupe_task_input_counts", actual == expected, {"actual": expected, "manifest": actual})
+    add("manifest_schema_present", isinstance(manifest.get("schema"), str) and bool(manifest.get("schema")), manifest.get("schema"))
+    add("contract_version_present", isinstance(manifest.get("contract_version"), dict) and bool(manifest.get("contract_version", {}).get("export_contract")))
+    failed = [c["name"] for c in checks if not c["ok"]]
+    return {
+        "schema": TRAINING_VALIDATION_SCHEMA,
+        "valid": not failed,
+        "export_dir": str(directory),
+        "dataset_id": manifest.get("dataset_id"),
+        "export_contract": (manifest.get("contract_version") or {}).get("export_contract") if isinstance(manifest.get("contract_version"), dict) else None,
+        "checks": checks,
+        "failed_checks": failed,
+        "warnings": warnings,
+    }
 
 __all__ = [
     "DEFAULT_QUALITY_STATUSES",
@@ -3226,6 +4269,9 @@ __all__ = [
     "SPAWN_EXECUTION_RECORD_SCHEMA",
     "TRAINING_MANIFEST_SCHEMA",
     "TRAINING_RECORD_SCHEMA",
+    "TRAINING_ROW_SCHEMA",
+    "TRAINING_VALIDATION_SCHEMA",
     "build_training_dataset",
     "write_training_dataset",
+    "validate_training_export",
 ]

@@ -255,6 +255,14 @@ def cmd_export_training(args) -> int:
             generated_at=args.generated_at,
             since_computed_at=args.since_computed_at,
             max_records=args.max_records,
+            incremental_since=args.incremental_since,
+            parent_dataset_id=args.parent_dataset_id,
+            split_seed=args.split_seed,
+            train_ratio=args.train_ratio,
+            validation_ratio=args.validation_ratio,
+            test_ratio=args.test_ratio,
+            transcript_limit=args.transcript_limit,
+            evidence_limit=args.evidence_limit,
         )
     written = obs_export.write_training_dataset(dataset, args.out)
     _print(
@@ -269,6 +277,7 @@ def cmd_export_training(args) -> int:
             "ability_snapshots_path": written.get("ability_snapshots_path"),
             "spawn_executions_path": written.get("spawn_executions_path"),
             "ability_lineage_path": written.get("ability_lineage_path"),
+            "training_rows_path": written.get("training_rows_path"),
             "manifest_path": written["manifest_path"],
             "counts": dataset["manifest"]["counts"],
             "watermark": dataset["manifest"]["watermark"],
@@ -279,10 +288,18 @@ def cmd_export_training(args) -> int:
             "ability_join": dataset["manifest"].get("ability_join"),
             "decision_audit": dataset["manifest"].get("decision_audit"),
             "decision_join": dataset["manifest"].get("decision_join"),
+            "training_ready": dataset["manifest"].get("training_ready"),
+            "dataset_versioning": dataset["manifest"].get("dataset_versioning"),
             "digest": dataset["manifest"]["digest"],
         }
     )
     return 0
+
+
+def cmd_validate_export(args) -> int:
+    result = obs_export.validate_training_export(args.dir)
+    _print(result)
+    return 0 if result.get("valid") else 1
 
 
 def cmd_health(args) -> int:
@@ -552,8 +569,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="incremental export: only snapshots with computed_at >= this ISO timestamp",
     )
     p.add_argument("--max-records", type=int, default=None)
+    p.add_argument(
+        "--incremental-since",
+        default=None,
+        help="incremental export watermark (ISO timestamp): filter metric snapshots/decisions/ability rows to timestamp >= since",
+    )
+    p.add_argument("--parent-dataset-id", default=None, help="metadata lineage: prior dataset id this delta builds on")
+    p.add_argument("--split-seed", default="bench-obs-default-v1")
+    p.add_argument("--train-ratio", type=float, default=0.8)
+    p.add_argument("--validation-ratio", type=float, default=0.1)
+    p.add_argument("--test-ratio", type=float, default=0.1)
+    p.add_argument("--transcript-limit", type=int, default=50)
+    p.add_argument("--evidence-limit", type=int, default=20)
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_export_training)
+
+    p = sub.add_parser(
+        "validate-export",
+        help="validate an exported training dataset directory against manifest digests/counts/joins",
+    )
+    p.add_argument("--dir", required=True, help="export directory containing manifest.json")
+    p.set_defaults(func=cmd_validate_export)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)
