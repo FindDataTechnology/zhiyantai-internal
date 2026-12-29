@@ -1254,3 +1254,41 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - `leakage_cross_split_clusters`：prompt 1 → 0，task_input 0 → 0；`spawn_executions` changed 26（split 组件字段变化），`training_rows` changed 5 / added 0 / removed 0；`training_row_split_changes`：`split_changed_count=1`、`component_changed_count=5`、`group_key_changed_count=0`；
   - 左右均 valid，左侧 warning 为 prompt 泄漏 1 簇 + validation 空 split，右侧 warning 仅 validation 空 split（minimum 2）。
 - 保留边界：diff 基于文档化 row key 和 JSON 顶层字段相等比较，不做语义等价或行内容相似度匹配；无 `split_coverage` 的 legacy 左侧不做空 split 回归比较；`records` 等带时间窗口的派生快照会按 key 变化体现为 added/removed，需要结合业务语义阅读；diff 不修改导出文件，也不重新校验数据来源，仅复用两边 manifest/文件内容与 `validate-export` 结果。
+
+
+## 45. Ability 训练数据 v21：面向训练消费的分包、SFT 投影、数据卡与包校验（2026-12-29）
+
+### 45.1 为什么补这一层
+
+- v16–v20 把导出契约、split/leakage/coverage 诊断、增量 merge、导出 diff 做完整了，但下游训练消费仍要自己从单个 `training_rows.jsonl` 按 `split` 拆分、提取 `messages`、整理来源/告警/保真元数据。
+- v21 新增 `build_training_package(export_dir, out_dir)` 与 CLI `package-export --dir DIR --out PKG_DIR`，把任意通过 `validate-export` 的导出（full / incremental / merged / prompt basis）物化成直接可供训练管线消费的数据包，并配套 `validate_training_package` / `validate-package` 校验器。
+
+### 45.2 数据包布局与契约
+
+- 包目录固定包含：
+  - `splits/train.jsonl`、`splits/validation.jsonl`、`splits/test.jsonl`：**无损完整 training rows**（保留 ability、provenance、outcome、signals、fidelity 等全部元数据），行序与源导出一致；空 split 生成显式 0 字节文件，不删除、不重新平衡。
+  - `sft/train.jsonl`、`sft/validation.jsonl`、`sft/test.jsonl`：仅含 `{"messages": [...]}` 的 SFT 投影，与 `splits/` 同 split 逐行一一对应，可直接交给标准 SFT 训练器。
+  - `dataset_card.md`：来源 dataset_id / manifest sha256 / export contract / export mode、split 配置、逐文件行数与 sha256、split 覆盖、ability 版本分布、保真与泄漏统计、告警及使用说明；包含 `package_id`。
+  - `package_manifest.json`：`schema="bench-observation-training-package.v1"`，记录 `policy`、`package_id`、`source`（dataset_id、generated_at、manifest_sha256、manifest_digest、export_contract、export_mode、merged_from、split_basis/seed/min_rows、validation 摘要）、`counts`（total/by_split/by_ability_version/by_ability_version_by_split/rows_missing_ability）、`split_coverage`、`training_leakage`、`fidelity`、`files`（各文件 format/split/rows/bytes/sha256）、`warnings`、`usage`。
+- 确定性与约束：
+  - `package_id = "obs-pkg-" + sha256(package schema + source dataset_id + source manifest.digest + split/SFT 文件摘要)[:16]`，不存构建时间戳，同一源内容重复打包得到相同 `package_id`、`package_manifest.json` 与 `dataset_card.md` 字节级一致。
+  - 源导出必须先通过 `validate-export`（invalid 直接拒绝）；每条 training row 必须带合法 `split`（`train|validation|test`）和非空 `messages` 且每条消息含字符串 `role`/`content`；缺 messages（如 legacy 导出）显式报错并列出 sample_key，不伪造空 SFT 行；重复 `sample_key` 或非法 split 直接拒绝。
+  - 泄漏/空 split/低于最小样本等 diagnostic 原样保留在 `warnings`、manifest 与数据卡中，不在打包阶段静默删除或修复；输出目录不得与源导出目录相同。
+- `validate_training_package(package_dir)` / CLI `validate-package --dir PKG_DIR` 校验：`package_manifest.json` 存在/解析/schema/package_id、源导出 validation.valid=true、预期文件存在与 bytes/sha256/行数匹配、JSONL 可解析、`sample_key` 全局唯一且 split 归属一致、SFT 投影与完整 rows 逐行等价（`{"messages": row.messages}`）、manifest 的 `split_coverage`/`training_leakage`/`fidelity`/`counts` 能从打包行重算一致、`dataset_card.md` 存在且含 package_id；valid 返回 0，invalid 返回 1。
+- 保留边界：打包只做 lossless split 与 `messages` 投影，不生成 loss mask、不做 tokenizer/chat template、不重新计算 reward/label，也不在打包时修复泄漏或重新 split；需要不同 split 或清洗策略时先在上游用 `split_basis`/过滤条件重导。
+
+### 45.3 测试、提交与部署
+
+- 测试：扩展现有 `test_training_rows_split_dedupe_comparability_and_validation`，覆盖：从 base 导出构建包并 `validate-package` 通过、7 个文件齐备、`sft` 与 `splits` 逐行等价、泄漏告警被保留、重复打包 package_id/package_manifest/dataset_card 字节一致、输出=源目录拒绝、invalid 源导出拒绝、缺 messages 的“valid 源导出”显式拒绝、篡改 SFT 文件 sha 检出 `file_sha256:sft/train.jsonl`、同步改 manifest 后仍由 `sft_matches_splits` 检出语义不一致、CLI `package-export`/`validate-package` 正常与篡改退出码 0/1。全量 `pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **34 passed**。
+- 提交 `5b7bcb5` 已推 github main 并 ff 部署到本机 8110；重启后 `/healthz` 返回 200。
+
+### 45.4 本机 live 打包实测
+
+- 默认 v19 导出（`obs-train-ebe901cfbe2068df`）→ `obs-training-exports/2026-12-29-ability-v19-package`：
+  - `package_id=obs-pkg-c822820947a8b6d5`，`validate-package` valid=true、failed_checks=[]；
+  - `counts.total_rows=9`，`by_split={train:6, test:3, validation:0}`，`by_ability_version` 保留 5 个版本键（company 1 / research 5 / store 1 / local-ops-smoke@1.0.0 1 / local-ops-smoke@1.0.1 1）；
+  - `splits/train.jsonl` 150131 bytes sha256 `65d783374488850ef831d6fbe1096c249c029453db3e88b398e28d5e0161e895`，`splits/test.jsonl` 80740 bytes `de7abb8be4a4f46285bae1211f0cbb292d58df20148d374edd022a4df07e3817`，`splits/validation.jsonl` 0 bytes `e3b0c442...b855`；`sft/train.jsonl` 62904 bytes `c4a09112967c480deff16fb20a09a25f1630af33776448f71f8e4bad7c037109`，`sft/test.jsonl` 33776 bytes `0530856e9fe26323fedb10f2a95fff7e49acfaaf3adaa0b392c5eb88a47288fe`；
+  - `fidelity`：9/9 行有 fidelity，turns_observed/turns_returned=9/9，evidence_items_observed/returned=10/10，omitted 均为 0，truncated rows 0；leakage 保留 `task_input=0`、`prompt=1 簇`；warnings 为 prompt 泄漏 1 簇 3 行 + validation 空 split（minimum 1）。
+- prompt 变体导出（`obs-train-3a33c2ea01a16fda`）→ `obs-training-exports/2026-12-29-ability-v19-prompt-package`：
+  - `package_id=obs-pkg-e41f95f2e0253d12`，`validate-package` valid=true、failed_checks=[]；`by_split={train:7, test:2, validation:0}`；`splits/train.jsonl` 172087 bytes `f62e21435718da00c38cfe6750ae828b86bd420aba44e7f83a02a85045353ccf`，`splits/test.jsonl` 58684 bytes `e07b228f8940853f3a1548151b614217f98702696a7326c5eebdd537b394a352`，`sft/train.jsonl` 71828 bytes `2d778f57691bf7c38367970a1f590c5ae12938c2b0d14cc4f7be7f2c8098ce5a`，`sft/test.jsonl` 24852 bytes `c3baa4bc1a608304bfcf607b1f32112ec0ce459a5b6d09d70fd0f95044e91f89`；`fidelity` 同 9 行/9 turns/10 evidence、无省略；leakage task_input=0、prompt=0；warnings 仅 validation 空 split（minimum 2）。
+- 合并导出的临时包（`/tmp/obs-v19-live-merged` → 临时目录）也通过 `package-export` + `validate-package`，9 行 / train6 / test3 / validation0，证明包构建对 merged 导出可用。
