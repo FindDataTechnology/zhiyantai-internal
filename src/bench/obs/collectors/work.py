@@ -6,9 +6,10 @@ same work task). Records are append-only and keyed by ``seq``.
 
 All execution-bearing kinds are collected: ``evidence`` (executor output,
 verdict items/failures), ``ledger`` (tokens/cost/latency/model), ``run`` and
-``settlement`` (state/verdict/reason). Task cards from ``fleet.work_tasks``
-are also collected (``facet.work_task``) so exported spawn samples can carry
-the actual prompt/acceptance input. An empty/missing table is an explicit gap
+``settlement`` (state/verdict/reason), and ``transcript`` (per-turn actual
+prompt/response, stop reason, usage/context/cost, and normalized tool events).
+Task cards from ``fleet.work_tasks`` are also collected (``facet.work_task``)
+so exported spawn samples can carry the actual prompt/acceptance input. An empty/missing table is an explicit gap
 and never coerced into a zero. Outcome, task input and execution evidence
 derivation from these facts lives in ``export.py``, so real ``facet work``
 verdicts, outputs, failure classes, token/cost/latency and task prompts can be
@@ -32,10 +33,10 @@ from .. import store
 from ..contracts import iso_utc
 
 COLLECTOR_ID = "work"
-COLLECTOR_VERSION = "0.3.0"
+COLLECTOR_VERSION = "0.4.0"
 WORK_RECORD_SCHEMA = "facet.work_record"
 WORK_TASK_SCHEMA = "facet.work_task"
-WORK_KINDS = ("evidence", "ledger", "run", "settlement")
+WORK_KINDS = ("evidence", "ledger", "run", "settlement", "transcript")
 SH_TZ = ZoneInfo("Asia/Shanghai")
 OWNER = {
     "domain_id": "platform",
@@ -129,8 +130,11 @@ def collect_work(
                 )
                 rows = cur.fetchall()
             source_counts["work_records_total"] = len(rows)
+            transcript_total = sum(1 for row in rows if str(row.get("kind") or "") == "transcript")
+            source_counts["work_transcripts_total"] = transcript_total
             produced_dims.append("facet.work_records")
             in_window = 0
+            transcripts_in_window = 0
             for row in rows:
                 seq = row.get("seq")
                 kind = str(row.get("kind") or "")
@@ -151,6 +155,8 @@ def collect_work(
                 if at_int < start_ms or at_int > now_ms:
                     continue
                 in_window += 1
+                if kind == "transcript":
+                    transcripts_in_window += 1
                 if not task_id:
                     gaps.append(
                         {
@@ -205,6 +211,7 @@ def collect_work(
                     }
                 )
             source_counts["work_records_in_window"] = in_window
+            source_counts["work_transcripts_in_window"] = transcripts_in_window
 
         task_rows: list[dict[str, Any]] = []
         if not _table_exists(src, "work_tasks"):

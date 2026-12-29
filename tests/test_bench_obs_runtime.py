@@ -1332,6 +1332,17 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
             "with_acceptance": 0,
             "with_ability_refs": 0,
         },
+        "execution_transcript_status_counts": {"unavailable": 3},
+        "execution_transcript": {
+            "with_turns": 0,
+            "with_tool_events": 0,
+            "with_usage": 0,
+            "with_context_window": 0,
+            "with_cost": 0,
+            "with_multi_turn": 0,
+            "with_error_transcript": 0,
+            "total_turns": 0,
+        },
         "runtime_prompt_counts": {"prompt_text": 0, "digest_only": 3, "none": 0},
         "executions_with_decisions": 3,
         "executions_with_inferred_task_link": 1,
@@ -3138,6 +3149,32 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "tool": "harness", "kind": "harness", "executor": "harness", "provider": "test", "model": "test-model",
                     "tokensIn": 100, "tokensOut": 80, "tokens": 180, "costUsd": 0.002, "latency": 900, "output": "fake acp ok",
                 }),
+                # Transcripts are matched strictly by ability spawn execution_id (not mixed across attempts).
+                ("transcript", "work-task-1", decided_ms + 1100, {
+                    "taskId": "work-task-1", "space": "space-a", "node": "node-a", "sessionId": "session-exec-work-override",
+                    "executionId": "exec-work-override", "mountId": "mount-exec-work-override", "abilityDigest": "b" * 64,
+                    "harness": "acp", "model": "test-model", "attempt": 1, "turnIndex": 1,
+                    "startedAt": decided_ms + 1090, "endedAt": decided_ms + 1100, "durationMs": 10,
+                    "prompt": "先读取资料", "promptChars": 5, "response": "已读取资料", "responseChars": 5,
+                    "stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 5, "totalTokens": 25},
+                    "contextWindow": {"used": 100, "size": 1000}, "cost": {"amount": 0.0005, "currency": "USD"},
+                    "toolEvents": [
+                        {"type": "tool_call", "callId": "call-1", "toolName": "read", "args": {"path": "a.txt"}},
+                        {"type": "tool_result", "callId": "call-1", "toolName": "read", "resultText": "ok", "isError": False},
+                    ],
+                    "toolEventCount": 2, "error": None, "errorCode": None,
+                }),
+                ("transcript", "work-task-1", decided_ms + 1200, {
+                    "taskId": "work-task-1", "executionId": "exec-work-override", "turnIndex": 2,
+                    "prompt": "继续总结", "response": "最终结论", "stopReason": "end_turn",
+                    "usage": {"inputTokens": 30, "outputTokens": 10, "totalTokens": 40},
+                    "toolEvents": [], "toolEventCount": 0, "error": None,
+                }),
+                ("transcript", "work-task-3", decided_ms + 2100, {
+                    "taskId": "work-task-3", "executionId": "exec-work-other", "turnIndex": 1,
+                    "prompt": "不属于本次执行", "response": "other attempt", "stopReason": "end_turn",
+                    "toolEvents": [], "toolEventCount": 0,
+                }),
                 # Outside the collection window must be ignored.
                 ("run", "work-task-1", decided_ms - 40 * 86_400_000, {"taskId": "work-task-1", "state": "committed", "verdict": "pass"}),
             ]
@@ -3206,15 +3243,17 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
 
     collected = collect_work(conn, work_dsn=dsn + "?schema=fleet", tenant_id="finddata", days=30, now_ms=now_ms)
     conn.commit()
-    assert collected["facts"]["produced"] == 10
-    assert collected["facts"]["source_counts"]["work_records_total"] == 9
-    assert collected["facts"]["source_counts"]["work_records_in_window"] == 8
+    assert collected["facts"]["produced"] == 13
+    assert collected["facts"]["source_counts"]["work_records_total"] == 12
+    assert collected["facts"]["source_counts"]["work_records_in_window"] == 11
+    assert collected["facts"]["source_counts"]["work_transcripts_total"] == 3
+    assert collected["facts"]["source_counts"]["work_transcripts_in_window"] == 3
     assert collected["facts"]["source_counts"]["work_tasks_total"] == 3
     assert collected["facts"]["source_counts"]["work_tasks_in_window"] == 2
     assert collected["health"] == {"status": "ok", "gaps": []}
     again = collect_work(conn, work_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
     conn.commit()
-    assert again["facts"]["produced"] == 10
+    assert again["facts"]["produced"] == 13
 
     dataset = obs_export.build_training_dataset(
         conn,
@@ -3302,10 +3341,70 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert missing_input["source"] is None
     assert missing_input["prompt"] is None
     assert missing_input["task_snapshot"] is None
+    assert manifest["ability_summary"]["execution_transcript_status_counts"] == {
+        "available": 1,
+        "unavailable": 2,
+    }
+    assert manifest["ability_summary"]["execution_transcript"] == {
+        "with_turns": 1,
+        "with_tool_events": 1,
+        "with_usage": 1,
+        "with_context_window": 1,
+        "with_cost": 1,
+        "with_multi_turn": 1,
+        "with_error_transcript": 0,
+        "total_turns": 2,
+    }
+    transcript = spawns["exec-work-override"]["execution_transcript"]
+    assert transcript["source"] == "facet.work_record"
+    assert transcript["status"] == "available"
+    assert transcript["matched_by"] == "execution_id"
+    assert transcript["execution_id"] == "exec-work-override"
+    assert transcript["records_observed"] == 2
+    assert transcript["task_transcript_records"] == 2
+    assert transcript["truncated"] is False
+    assert [e["turn_index"] for e in transcript["entries"]] == [1, 2]
+    first_turn = transcript["entries"][0]
+    assert first_turn["prompt"] == "先读取资料"
+    assert first_turn["response"] == "已读取资料"
+    assert first_turn["stop_reason"] == "end_turn"
+    assert first_turn["model"] == "test-model"
+    assert first_turn["usage"] == {"inputTokens": 20, "outputTokens": 5, "totalTokens": 25}
+    assert first_turn["context_window"] == {"used": 100, "size": 1000}
+    assert first_turn["cost"] == {"amount": 0.0005, "currency": "USD"}
+    assert first_turn["tool_event_count"] == 2
+    assert first_turn["tool_events"][0] == {
+        "type": "tool_call",
+        "call_id": "call-1",
+        "tool_name": "read",
+        "args": {"path": "a.txt"},
+    }
+    assert first_turn["tool_events"][1] == {
+        "type": "tool_result",
+        "call_id": "call-1",
+        "tool_name": "read",
+        "result_text": "ok",
+        "is_error": False,
+    }
+    assert transcript["entries"][1]["prompt"] == "继续总结"
+    assert transcript["entries"][1]["response"] == "最终结论"
+    other_attempt = spawns["exec-work-only"]["execution_transcript"]
+    assert other_attempt["status"] == "unavailable"
+    assert other_attempt["source"] == "facet.work_record"
+    assert other_attempt["reason"] == "no_transcript_for_execution"
+    assert other_attempt["task_transcript_records"] == 1
+    assert other_attempt["entries"] == []
+    missing_transcript = spawns["exec-work-tide-fallback"]["execution_transcript"]
+    assert missing_transcript["status"] == "unavailable"
+    assert missing_transcript["source"] is None
+    assert missing_transcript["reason"] == "no_transcript_observations"
     assert spawns["exec-work-only"]["runtime"]["promptText"] == "full spawn prompt"
     assert manifest["ability_join"]["outcome_sources"] == ["facet.work_record", "tide.task_event"]
     assert "facet.work_record" in manifest["ability_join"]["outcome_source"]
     assert manifest["ability_join"]["execution_evidence_sources"] == ["facet.work_record"]
     assert manifest["ability_join"]["execution_evidence_kinds"] == ["evidence", "ledger"]
     assert manifest["ability_join"]["task_input_sources"] == ["facet.work_task"]
+    assert manifest["ability_join"]["execution_transcript_sources"] == ["facet.work_record"]
+    assert manifest["ability_join"]["execution_transcript_kinds"] == ["transcript"]
+    assert "execution_id" in manifest["ability_join"]["execution_transcript_match"]
     assert "promptText" in manifest["ability_join"]["prompt_text_field"]

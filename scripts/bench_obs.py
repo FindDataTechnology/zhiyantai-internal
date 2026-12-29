@@ -450,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "collect-work",
-        help="collect FACET work-store evidence/ledger/run/settlement records and task cards",
+        help="collect FACET work-store evidence/ledger/run/settlement/transcript records and task cards",
     )
     p.add_argument("--work-dsn", default=None)
     p.add_argument("--dsn", default=None)

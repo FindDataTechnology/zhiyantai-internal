@@ -803,3 +803,28 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 新增 v4 dogfood 执行在导出中：`task_input.status=available` 且 prompt/acceptance/abilityRefs 与任务卡一致；`runtime.promptText` 3682 字符；outcome `passed`（source `facet.work_record`，work_state `committed`，work_verdict `pass`）；latest_evidence `success=true, output="fake acp ok"`。
 - 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `aef8d23b3405fb9d0cac5aa7e51055b688e965d405196e4a4da7c517ad88564e`、`ability_snapshots.jsonl` `7bfe3af4…`、`ability_lineage.jsonl` `58ac4e72…`（后两者与前版一致）。
 - 保留边界：真实多轮 ACP transcript/tool loop 与真实模型 token/cost 仍未采集（当前 fake ACP 的 tokens/cost 为 null，latency_ms=0 是真实写值）；provider/model 级语义与更多业务领域输入继续如实等待真实执行数据接入。
+
+## 30. Ability 训练数据 v6：逐轮 work transcript 采集与按 execution_id 对齐导出（2026-12-29）
+
+### 30.1 work collector 0.4.0 采集 transcript 记录
+
+- `WORK_KINDS` 增加 `transcript`，`work` collector version 升至 `0.4.0`；`fleet.work_records` 中每轮 `work-transcript/1` 记录进入 `facet.work_record` 事实（沿用通用 schema，`payload.kind="transcript"`）。
+- `source_counts` 增加 `work_transcripts_total/work_transcripts_in_window`，与 `work_records_total/work_records_in_window` 并行；缺表/旧版本无 transcript 记录时计数为 0 且不伪造轮次。
+
+### 30.2 导出 execution_transcript（严格按 execution_id 对齐）
+
+- `spawn_executions.jsonl` 每条执行新增 `execution_transcript`：只匹配 `record.executionId == spawn_execution_id` 的 transcript 记录；同一任务其他 attempt 的 transcript 单独存放，不会混入当前 spawn（`match` 语义写入 `manifest.ability_join.execution_transcript_match`）。
+- 每条 `entries[]` 输出：`record_seq/at/started_at/ended_at/duration_ms/execution_id/mount_id/ability_digest/session_id/session_key/harness/model/space/node/attempt/turn_index/prompt/prompt_chars/response/response_chars/stop_reason/usage/context_window/cost/cancelled/resumed/resume_degraded/tool_events/tool_event_count/error/error_code`；`tool_events[]` 规范化为 `{type, call_id, tool_name, args?, result_text?, is_error?}`。
+- 轮次按 `(at_ms, record_seq)` 升序，最多保留最新 50 轮；超出时 `truncated=true` 且 `records_observed` 保留总数；缺失时显式 `status=unavailable`，`reason=no_transcript_for_execution`（该任务有 transcript 但属于其他 execution）或 `no_transcript_observations`（无任何 transcript 观测），`source` 分别显式 `facet.work_record`/null。
+- `manifest.ability_summary` 新增 `execution_transcript_status_counts` 与 `execution_transcript={with_turns, with_tool_events, with_usage, with_context_window, with_cost, with_multi_turn, with_error_transcript, total_turns}`；`ability_join` 增加 `execution_transcript_field/execution_transcript_sources/execution_transcript_kinds/execution_transcript_match`；`EXPORT_LIMITATIONS` 同步说明。
+
+### 30.3 测试、本机 dogfood 与 live 导出
+
+- bench 契约测试：`pytest -q tests/test_bench_obs_contracts.py` → **7 passed**；运行态定向测试 `test_collect_work_outcomes_and_ability_join_priority` → **1 passed**（含 3 条 transcript 记录：2 轮同 execution 多轮 transcript + 1 条其他 attempt transcript，断言对齐、轮次、tool events、usage/context/cost、`no_transcript_for_execution` 与 `no_transcript_observations` 显式缺口）。
+- 平台真实 dogfood（worktree CLI，含 `workStore` 传递与 transcript 记录）：任务 `ability-dogfood-work-v5-20261229`（单 ability `commercial-analysis-research@1.0.0`，prompt `请用商业分析-研究能力输出 v5 简要结论，用于验证逐轮 transcript 采集。`）→ `committed/pass`，spawn execution `180d536b-84e0-43bd-98ec-b4eb99f6ad99`；`fleet.work_records` 新增 kind=`transcript` seq 985，executionId 与 spawn 一致，response `fake acp ok`、stopReason `end_turn`、`contextWindow={used:120,size:200}`、`cost=0.001`（fake ACP 模拟 usage_update 值）、`usage=null`、`toolEventCount=0`、`durationMs=850`。
+- 本机 live `collect-work --work-dsn 'postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet' --days 30`：produced **1422**（976 条 work_records，其中 transcript **1** 条；446 条 work_tasks），`facts_total_after=85346`，`health=ok, gaps=[]`。
+- 本机 live `collect-ability --facet-dsn postgresql://chengsishi@127.0.0.1:5432/facet --days 90`：produced **15**（4 versions + 4 relations + 7 spawn executions），`facts_total_after=85347`，`health=ok, gaps=[]`。
+- 导出 `/Users/chengsishi/finddata/obs-training-exports/2026-12-29-ability-v6`：`dataset_id=obs-train-9b518d29a6e17ce2`，`records=751`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=7`；`task_input_status_counts={available:4, unavailable:3}`、`runtime_prompt_counts={prompt_text:2, digest_only:5, none:0}`、`outcome_status_counts={passed:3, failed:1, unavailable:3}`、`execution_evidence_status_counts={available:4, unavailable:3}`；新增 `execution_transcript_status_counts={available:1, unavailable:6}` 与 `execution_transcript={with_turns:1, with_tool_events:0, with_usage:0, with_context_window:1, with_cost:1, with_multi_turn:0, with_error_transcript:0, total_turns:1}`。
+- v5 dogfood 执行在导出中 `execution_transcript.status=available`、`matched_by=execution_id`、`records_observed=1`；唯一 turn：prompt 为任务卡同一句真实输入（43 字符）、response `fake acp ok`、stopReason `end_turn`、context_window `{used:120,size:200}`、cost `0.001`、usage `null`、tool_events `[]`。
+- 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `bcf8cf779b2244a0b8644f64a939e76c3e7fa1cf0d669bd078b258a594a89846`、`ability_snapshots.jsonl` `7bfe3af4…`、`ability_lineage.jsonl` `58ac4e72…`（与前版一致）。
+- 保留边界：fake ACP 不产生真实模型 token usage 与 tool loop，因此 live dogfood 的 `usage=null`、`tool_events=[]`（tool events 与 usage 采集路径已由平台/bench 单测覆盖，不伪造观测）；多轮真实会话、真实 provider/model 与真实 cost 继续等待真实执行数据进入。

@@ -57,7 +57,7 @@ EXPORT_LIMITATIONS = [
     "默认仅导出已收口完整日（Asia/Shanghai 桶结束时间 <= generated_at）；当日进行中桶需显式 include_incomplete 才会纳入，且记录 time.bucket_complete=false。",
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
-    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出与 runtime（新执行含 promptText），不从租户会话复制多轮 transcript；outcome/证据缺少观测时显式 unavailable，不伪造成功/失败或 0 值。",
+    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -734,6 +734,168 @@ def _work_task_details(
     return out, details
 
 
+_WORK_TRANSCRIPT_LIMIT = 50
+
+
+def _work_transcript_item(item: dict[str, Any], iso_ms) -> dict[str, Any]:
+    record = item.get("record") if isinstance(item.get("record"), dict) else {}
+    raw_tools = record.get("toolEvents") if isinstance(record.get("toolEvents"), list) else []
+    tool_events: list[dict[str, Any]] = []
+    for ev in raw_tools:
+        if not isinstance(ev, dict):
+            continue
+        out = {
+            "type": ev.get("type"),
+            "call_id": ev.get("callId"),
+            "tool_name": ev.get("toolName"),
+        }
+        if ev.get("args") is not None:
+            out["args"] = ev.get("args")
+        if ev.get("resultText") is not None:
+            out["result_text"] = ev.get("resultText")
+        if ev.get("isError") is not None:
+            out["is_error"] = bool(ev.get("isError"))
+        tool_events.append(out)
+    return {
+        "record_seq": item.get("seq"),
+        "at": iso_ms(item.get("at_ms")),
+        "started_at": iso_ms(record.get("startedAt")) or iso_ms(item.get("at_ms")),
+        "ended_at": iso_ms(record.get("endedAt")),
+        "duration_ms": record.get("durationMs"),
+        "execution_id": record.get("executionId"),
+        "mount_id": record.get("mountId"),
+        "ability_digest": record.get("abilityDigest"),
+        "session_id": record.get("sessionId"),
+        "session_key": record.get("sessionKey"),
+        "harness": record.get("harness"),
+        "model": record.get("model"),
+        "space": record.get("space"),
+        "node": record.get("node"),
+        "attempt": record.get("attempt"),
+        "turn_index": record.get("turnIndex"),
+        "prompt": record.get("prompt"),
+        "prompt_chars": record.get("promptChars"),
+        "response": record.get("response"),
+        "response_chars": record.get("responseChars"),
+        "stop_reason": record.get("stopReason"),
+        "usage": record.get("usage"),
+        "context_window": record.get("contextWindow"),
+        "cost": record.get("cost"),
+        "cancelled": record.get("cancelled") is True,
+        "resumed": record.get("resumed"),
+        "resume_degraded": record.get("resumeDegraded") is True,
+        "tool_events": tool_events,
+        "tool_event_count": len(tool_events),
+        "error": record.get("error"),
+        "error_code": record.get("errorCode"),
+    }
+
+
+def _work_empty_transcript(task_id: Optional[str], execution_id: Optional[str]) -> dict[str, Any]:
+    return {
+        "source": None,
+        "task_id": task_id,
+        "execution_id": execution_id,
+        "status": "unavailable",
+        "matched_by": None,
+        "records_observed": 0,
+        "task_transcript_records": 0,
+        "entries": [],
+        "truncated": False,
+        "reason": "no_transcript_observations",
+    }
+
+
+def _execution_transcript(
+    task_id: Optional[str],
+    execution_id: Optional[str],
+    transcripts_by_task: dict[str, dict[Optional[str], list[dict[str, Any]]]],
+    iso_ms,
+) -> dict[str, Any]:
+    task_map = transcripts_by_task.get(task_id or "") or {}
+    task_total = sum(len(entries) for entries in task_map.values())
+    selected = task_map.get(execution_id, []) if execution_id else []
+    if not selected:
+        out = _work_empty_transcript(task_id, execution_id)
+        if task_total:
+            out.update(
+                {
+                    "source": "facet.work_record",
+                    "task_transcript_records": task_total,
+                    "reason": "no_transcript_for_execution" if execution_id else "no_execution_id",
+                }
+            )
+        return out
+    items = sorted(selected, key=lambda item: (item["at_ms"], item["seq"]))
+    entries = [_work_transcript_item(item, iso_ms) for item in items[-_WORK_TRANSCRIPT_LIMIT:]]
+    return {
+        "source": "facet.work_record",
+        "task_id": task_id,
+        "execution_id": execution_id,
+        "status": "available",
+        "matched_by": "execution_id",
+        "records_observed": len(items),
+        "task_transcript_records": task_total,
+        "entries": entries,
+        "truncated": len(items) > len(entries),
+        "reason": None,
+    }
+
+
+def _work_task_transcripts(
+    conn,
+    *,
+    tenant_id: str,
+    task_ids: set[str],
+) -> dict[str, dict[Optional[str], list[dict[str, Any]]]]:
+    """Load collected work `transcript` records grouped by task_id and execution_id.
+
+    Transcript rows are append-only `facet.work_record` facts with
+    `payload.kind == "transcript"`; entries for a task but a different ability
+    spawn execution stay in a separate bucket so attempts are never mixed.
+    """
+    if not task_ids:
+        return {}
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT fact_id, payload
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'facet.work_record'
+              AND payload->>'kind' = 'transcript'
+              AND payload->>'task_id' = ANY(%s)
+            ORDER BY occurred_at, fact_id
+            """,
+            (tenant_id, sorted(task_ids)),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    out: dict[str, dict[Optional[str], list[dict[str, Any]]]] = {}
+    for row in rows:
+        payload = row.get("payload") or {}
+        task_id = str(payload.get("task_id") or "")
+        if not task_id:
+            continue
+        record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        at_ms = payload.get("at_ms")
+        if at_ms is None:
+            at_ms = _iso_ms(row.get("occurred_at"))
+        if at_ms is None:
+            continue
+        seq = payload.get("record_seq")
+        try:
+            seq_int = int(seq) if seq is not None else 0
+        except (TypeError, ValueError):
+            seq_int = 0
+        execution_id = record.get("executionId")
+        execution_key = str(execution_id) if execution_id not in (None, "") else None
+        out.setdefault(task_id, {}).setdefault(execution_key, []).append(
+            {"at_ms": int(at_ms), "seq": seq_int, "record": record}
+        )
+    return out
+
+
 def _tide_session_task_ids(
     conn,
     *,
@@ -1342,6 +1504,9 @@ def build_training_dataset(
     work_task_inputs = _work_task_inputs(
         conn, tenant_id=tenant_id, task_ids=spawn_task_ids
     )
+    work_transcripts = _work_task_transcripts(
+        conn, tenant_id=tenant_id, task_ids=spawn_task_ids
+    )
     tide_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
@@ -1355,6 +1520,12 @@ def build_training_dataset(
         spawn["task_input"] = (
             work_task_inputs.get(task_id) if task_id else None
         ) or _work_empty_task_input(task_id)
+        spawn["execution_transcript"] = _execution_transcript(
+            task_id,
+            spawn.get("spawn_execution_id"),
+            work_transcripts,
+            _iso_ms,
+        )
         related: set[str] = set(decision_ids_by_task.get(task_id, [])) if task_id else set()
         session_id = spawn.get("session_id")
         if session_id:
@@ -1406,6 +1577,17 @@ def build_training_dataset(
         "with_prompt": 0,
         "with_acceptance": 0,
         "with_ability_refs": 0,
+    }
+    transcript_status_counts: dict[str, int] = {}
+    transcript_feature_counts = {
+        "with_turns": 0,
+        "with_tool_events": 0,
+        "with_usage": 0,
+        "with_context_window": 0,
+        "with_cost": 0,
+        "with_multi_turn": 0,
+        "with_error_transcript": 0,
+        "total_turns": 0,
     }
     runtime_prompt_counts: dict[str, int] = {"prompt_text": 0, "digest_only": 0, "none": 0}
     prompt_renderer_counts: dict[str, int] = {}
@@ -1465,6 +1647,53 @@ def build_training_dataset(
             task_input_feature_counts["with_acceptance"] += 1
         if isinstance(task_input.get("ability_refs"), list) and task_input.get("ability_refs"):
             task_input_feature_counts["with_ability_refs"] += 1
+        transcript = (
+            spawn.get("execution_transcript")
+            if isinstance(spawn.get("execution_transcript"), dict)
+            else {}
+        )
+        transcript_status = str(transcript.get("status") or "unavailable")
+        transcript_status_counts[transcript_status] = (
+            transcript_status_counts.get(transcript_status, 0) + 1
+        )
+        transcript_entries = (
+            transcript.get("entries") if isinstance(transcript.get("entries"), list) else []
+        )
+        if transcript_entries:
+            transcript_feature_counts["with_turns"] += 1
+            transcript_feature_counts["total_turns"] += len(transcript_entries)
+            if any(
+                isinstance(entry.get("tool_events"), list) and entry.get("tool_events")
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_tool_events"] += 1
+            if any(
+                entry.get("usage") is not None
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_usage"] += 1
+            if any(
+                entry.get("context_window") is not None
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_context_window"] += 1
+            if any(
+                entry.get("cost") is not None
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_cost"] += 1
+            if len(transcript_entries) > 1:
+                transcript_feature_counts["with_multi_turn"] += 1
+            if any(
+                entry.get("error")
+                for entry in transcript_entries
+                if isinstance(entry, dict)
+            ):
+                transcript_feature_counts["with_error_transcript"] += 1
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -1484,6 +1713,8 @@ def build_training_dataset(
         "execution_evidence": dict(evidence_feature_counts),
         "task_input_status_counts": dict(sorted(task_input_status_counts.items())),
         "task_input": dict(task_input_feature_counts),
+        "execution_transcript_status_counts": dict(sorted(transcript_status_counts.items())),
+        "execution_transcript": dict(transcript_feature_counts),
         "runtime_prompt_counts": dict(runtime_prompt_counts),
         "executions_with_decisions": sum(
             1 for s in spawn_executions if s.get("related_decision_ids")
@@ -1643,6 +1874,10 @@ def build_training_dataset(
             "execution_evidence_kinds": ["evidence", "ledger"],
             "task_input_field": "task_input (fleet.work_tasks card snapshot joined by task_id: prompt/card/acceptance/ability_refs/task_snapshot; unavailable is explicit)",
             "task_input_sources": ["facet.work_task"],
+            "execution_transcript_field": "execution_transcript (per-turn work transcript entries aligned by execution_id: actual prompt/response, stop_reason, usage/context_window/cost, model, normalized tool_call/tool_result events; newest 50 turns kept with truncated flag; unavailable is explicit)",
+            "execution_transcript_sources": ["facet.work_record"],
+            "execution_transcript_kinds": ["transcript"],
+            "execution_transcript_match": "execution_id (transcripts for other attempts of the same task are not mixed into this spawn)",
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
