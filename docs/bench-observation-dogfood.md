@@ -1329,3 +1329,36 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - `decision_audit`/`ability_audit` 顶层 basis 均为 `merged_exported_rows`，upstream 保留 base/delta 原始审计；`truncation_limits={transcript_limit:50,evidence_limit:20}`；`catalog_merge` 记录 base/delta/merged 数量与冲突列表（无冲突）；
   - 将合并导出打包为临时包 `obs-pkg-e87f5c0ac9cc430d` 后 `validate-package` valid=true，新检查 `package_id_recomputes=true`；对已交付的 v19 默认包 `obs-pkg-c822820947a8b6d5` 重跑新版 `validate-package` 同样 valid=true 且 `package_id_recomputes=true`（向后兼容）。
 - 保留边界：merge 仍不重新查询源库补回导出后被上游删除的记录，`decision_audit`/`ability_audit` 只校验 merged 导出行的完整性与引用缺失，不重放上游原始 invalid 行；catalog 合并按条目去重并集，同 `catalog_id` 多版本以 `catalog_merge.version_conflicts` 显式列出而不擅自择一；merged manifest 的 `generated_at` 与 `dataset_id` 随合并生成时间/父链变化，其余数据派生块与对应全量导出一致。
+
+
+## 47. Ability 训练数据 v23：训练就绪门禁 assess-export 与首个三 split 可用包（2026-12-29）
+
+### 47.1 为什么补这一层
+
+- v16–v22 已具备导出校验、split/泄漏/覆盖诊断、diff、merge、训练包与包校验，但“当前导出能不能进入训练”仍需要消费方自己拼 warnings/coverage/leakage 判断；`validate-export` 刻意把空 split 与跨 split 泄漏保留为 warning，不让导出 invalid。
+- v23 新增只读门禁 `assess_training_readiness(export_dir, ...)` 与 CLI `assess-export --dir DIR [--out FILE]`：在导出校验之上按显式、可配置的策略把训练准入条件分成 blocker 与 informational，给出 `ready | ready_with_warnings | blocked`，不查源库、不改行、不自动重 split/修复泄漏/造数据。
+
+### 47.2 契约变化
+
+- 新增 `TRAINING_READINESS_SCHEMA = "bench-observation-training-readiness.v1"` 与 `TRAINING_READINESS_POLICY`：
+  - 默认 blocker 检查：`export_valid`（先通过 `validate-export`）、`eligible_rows_minimum`（默认 ≥1）、`split_minimum_rows`（train/validation/test 每个 split 的 eligible rows ≥ 阈值；默认取 manifest `split_coverage.minimum_rows_per_split`，无则 1，可用 `--min-rows-per-split` 覆盖）、`cross_split_leakage`（task_input 与 prompt 跨 split 簇数均 ≤ `--max-cross-split-leakage-clusters`，默认 0）、`messages_well_formed`（默认要求每行有非空 role/content `messages`，可用 `--allow-missing-messages` 降为 informational）、`fidelity_complete`（默认要求每行有 fidelity 且无 turns/evidence 截断或省略，可用 `--allow-truncated` 降为 informational）、`ability_metadata_complete`（默认要求每行 ability_id+version 完整，可用 `--allow-missing-ability-metadata` 降为 informational）。
+  - `optional_signals_observation` 固定为 informational：只报告 `rows_with_tokens` / `rows_with_cost` / `rows_with_latency_ms`，tokens/cost/latency 缺失不阻塞训练就绪，不把积分换算成 token 或成本。
+  - 状态规则：有 blocker 失败 → `blocked`（`ready=false`）；无 blocker 失败但 `validate-export` 仍有 warnings → `ready_with_warnings`（`ready=true`）；否则 `ready`。报告包含 `failed_blockers`、`validation`、`checks[]`（name/category/severity/passed/detail）、`summary`（by_split、ability/version 分布、outcome 状态、leakage/fidelity/signals 统计）、`recommendations`、`errors` 与生效 `policy`（含 `min_rows_per_split_source`）。
+  - 负参数抛 `ValueError`；缺目录/坏 manifest 不崩溃，返回 `blocked` 报告并在 `errors` 中显式记录。
+- CLI `assess-export`：`--dir` 必填，支持 `--out`、`--min-eligible-rows`、`--min-rows-per-split`、`--max-cross-split-leakage-clusters`、`--allow-missing-messages`、`--allow-truncated`、`--allow-missing-ability-metadata`；退出码 `0=ready|ready_with_warnings`、`1=blocked`、`2=参数错误`。
+- 与现有工具组合：门禁只读消费导出目录，因此 full / incremental / merged / prompt-basis 导出均适用；通过门禁后再走 `package-export`，门禁不替代 `validate-export` / `validate-package`。
+
+### 47.3 测试、提交与部署
+
+- 测试：扩展现有 `test_training_rows_split_dedupe_comparability_and_validation`：默认 base 导出 `status=blocked` 且 blockers 为 `split_minimum_rows` + `cross_split_leakage`，导出/消息/保真/能力元数据 blocker 通过、optional signals 为 informational；`min_rows_per_split=0` 覆盖后仅剩泄漏 blocker；leakage-aware prompt 导出在放宽 split 阈值后 `ready=true` 且保留 validation warnings 为 `ready_with_warnings`；缺 messages 的合法导出默认被 `messages_well_formed` 阻塞、显式 `require_messages=False` 后降级通过；缺失目录返回 blocked 报告不抛异常；负参数抛错；CLI `assess-export --out` blocked 退出码 1 与 ready 退出码 0。全量 `pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **34 passed**。
+- 提交 `47e0358` 已推 github main 并 ff 部署到本机 8110；重启后 `/healthz` 返回 200。
+
+### 47.4 本机 live 门禁实测与首个 ready 包
+
+- 用 live 导出运行 `assess-export`：
+  - v19 默认导出（`obs-train-ebe901cfbe2068df`，train6/validation0/test3）：`blocked`，blockers=`split_minimum_rows`,`cross_split_leakage`（prompt 泄漏 1 簇 3 行）；
+  - v19 prompt 导出（`obs-train-3a33c2ea01a16fda`，train7/validation0/test2，min=2）：`blocked`，blocker=`split_minimum_rows`，泄漏 task_input/prompt 均 0；
+  - v22 合并导出（`obs-train-8af3093105c16a38`，与 v19 默认内容同源）：`blocked`，blockers 同 v19 默认，说明 merge 不会掩盖 readiness 缺口。
+- 用同一批 live 9 行以 `split_basis=prompt`、`split_seed=ability-v23-2` 重新导出到 `obs-training-exports/2026-12-29-ability-v23-ready`（26 spawns / 9 training rows，train5/validation1/test3，task_input/prompt 泄漏 0/0，fidelity 完整）：`assess-export` → `status=ready`、`ready=true`、`failed_blockers=[]`、`warnings=[]`；8 项检查中 7 个 blocker 全 true，optional signals 为 informational（9 行中 latency 9、cost 9、tokens 0，tokens 缺失不阻塞）。
+- 打包该 ready 导出 → `obs-training-exports/2026-12-29-ability-v23-ready-package`：`package_id=obs-pkg-a6b666924ee9ab49`，9 行 train5/validation1/test3，warnings=[]；`validate-package` valid=true、failed_checks=[]、`package_id_recomputes=true`；文件：`dataset_card.md` 2791 bytes，`splits/train.jsonl` 141611 bytes sha `41b95c5b1a95...`，`splits/validation.jsonl` 16207 bytes `6244decd83ca...`，`splits/test.jsonl` 72957 bytes `d5be03e84962...`，`sft/train.jsonl` 60340 bytes `62dacfef1ea3...`，`sft/validation.jsonl` 6210 bytes `c0c3c720b3fe...`，`sft/test.jsonl` 30130 bytes `471b68fa5f6c...`。
+- 保留边界：`split_seed=ability-v23-2` 是在 10 个候选 seed 中为 9 行小样本 smoke 演示选出的三 split 可用配置，不代表生产应事后挑 seed；正式训练应预先固定 seed 并通过扩样/提前设定 split 配比解决覆盖，门禁不会改 split。门禁判断基于导出目录的 manifest + training_rows，不重新查询源库；warning 不会自动变成 blocker，只有显式策略开关才放宽对应 blocker；异常/缺失/截断仍按原语义显式保留。
