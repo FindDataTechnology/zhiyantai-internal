@@ -1060,3 +1060,36 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - per-ability-version：`research@1.0.0` total 18（`agent_failed=1, infra_failed=4, unobserved=13`；组合 `none=5`、`missing_transcript=3`、`missing_outcome+missing_transcript=1`、`missing_transcript_response=2`、`missing_transcript_response+transcript_error=5`、`missing_task_input_prompt+missing_outcome+missing_transcript=2`）；`company@1.0.0`/`store@1.0.0` 各 1 条旧全缺失 unusable；`pilot@0.1.0` 全零（空组合）。
 - 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-5424d0f2183ae175`，`failure_class_counts`、`quality_issue_combination_counts`、`by_harness` 与磁盘 manifest 完全一致。
 - 保留边界：`failure_class` 仅结构化 evidence 字段，未观测保持 null；`unobserved` 不是成功/失败结论；问题组合只反映观测到的缺失/错误/截断；旧记录缺 transcript/outcome 的缺口继续显式保留，不补造。
+
+
+## 39. Ability 训练数据 v15：按能力谱系家族汇聚训练矩阵（2026-12-29）
+
+### 39.1 为什么补这一层
+
+- v12/v13/v14 的 by_ability_version 按单个 `<ability_id>@<version>` 计成员，能看出每个版本自己的样本；但没有表达 append-only 谱系里的 split/merge/rename 关系。live 中 `commercial-analysis-pilot@0.1.0` 已通过 3 条 split + 1 条 deprecate 拆成 research/company/store 三个 1.0.0 版本，直接看版本桶时 pilot 是 0、research 18、company 1、store 1，无法在 manifest 层面直接看到“这四个版本属于同一段历史，家族总共有 19 个去重 spawn（其中 18 个单能力）”。
+- 能力定义快速迭代时，新 split/rename 出来的版本可能暂时零直达样本，但同一谱系家族里已有历史执行数据；需要显式区分**版本级样本**与**谱系家族级上下文**，同时绝不暗示家族内各版本定义等价。
+
+### 39.2 契约变化
+
+- 新增纯函数构建的谱系家族索引：以所有已发布 snapshot 版本与 spawn 引用版本为节点，把 `ability_lineage` 中同时带 `from`/`to` 版本引用的边（split/merge/rename 等）视为无向连通边，得到弱连通分量：
+  - `family_key`：取分量内无入边节点（roots）排序后拼 `lineage:<root1>|<root2>`；merge 多根时列出全部根；无根环分量回退 `lineage:cycle:<最小成员>`；无谱系边的版本是 `lineage:<version>` 单例；缺少 snapshot 的 spawn 引用版本也作为显式单例家族出现，不丢弃。
+  - `spawn_executions[].ability_lineage_families`：spawn 引用能力版本的家族键排序去重列表。**同一 spawn 引用同一家族内多个版本时只计一次家族成员**（区别于 `by_ability_version` 逐版本各计一次）；空/异常引用保留 `unrecorded`。
+  - `manifest.ability_summary.ability_lineage_families` 列出每个家族的 `roots` 与 `members`；`ability_lineage_family_counts` 给出成员计数。
+- manifest `ability_training_quality` 新增同构矩阵：
+  - `training_samples.by_ability_lineage_family`
+  - `training_signals.by_ability_lineage_family`
+  - transcript coverage `by_ability_lineage_family`
+  - 每个家族桶继承现有全部字段（tier / single_ability 细分 / failure_class_counts / quality_issue_combination_counts / signal 观测计数）；所有已发布 snapshot 所在家族预置零计数桶，显式展示零样本家族。
+- `training_sample_policy.ability_lineage_family_attribution`、`ability_join.ability_lineage_family_field` / `ability_lineage_family_matrix` 与 `EXPORT_LIMITATIONS` 同步规则。
+
+### 39.3 测试、提交与本机实测
+
+- 测试：新增 `test_ability_lineage_family_index_merges_cycles_and_spawn_membership`（多根 merge 家族、单例、环回退、同家族多版本 spawn 去重、缺失版本成单例、空能力 `unrecorded`）；扩展两个导出测试的 `ability_summary` / family 样本、信号、coverage 精确断言，并验证多能力跨版本 spawn 在家族桶只计一次。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **33 passed**。
+- 提交 `5c313aa` 已推 github main 并 ff 部署到本机 8110；重启后 health 200（degraded 为既有其他域问题）。
+- live 重新采集并导出到 `obs-training-exports/2026-12-29-ability-v15`：`dataset_id=obs-train-8b63834827247d64`（新增 spawn 字段使 spawn digest 变化），19 spawns / 751 records；`manifest.json` size 56213 sha256 `5a01c565453823ecb17a6c7e512a1915a72825a2acfdc4caa419d1d1f2c92cbc`，`spawn_executions.jsonl` size 325504 sha256 `f8fb23e8d1b68c25a3544e8d30aadb6ffbe2762966ec8713cab06826d665045f`；snapshots/lineage digest 不变。
+- live 家族实测：唯一家族 `lineage:commercial-analysis-pilot@0.1.0`，`roots=["commercial-analysis-pilot@0.1.0"]`，`members=["commercial-analysis-company@1.0.0","commercial-analysis-pilot@0.1.0","commercial-analysis-research@1.0.0","commercial-analysis-store@1.0.0"]`；19 个 spawn 全部归入该家族（含唯一多能力 spawn 同时引用 company+research 1.0.0，在家族桶只计 1 次）。
+  - family 样本桶：`total=19`，`tier_counts complete 5 / partial 11 / unusable 3`，`single_ability_total=18`（`complete 5 / partial 11 / unusable 2`），`outcome_status failed 7 / passed 8 / unavailable 4`，`failure_class_counts={"agent_failed":1,"infra_failed":4,"unobserved":14}`，质量组合与全局一致（5 none + 14 缺口组合）。
+  - family 信号桶：`total=19, with_latency=15, with_tokens=2, with_cost=3, without_observed_latency=4, without_observed_tokens=17, without_observed_cost=16`。
+  - family transcript coverage：`available=12, unavailable=7, total=19`。
+- 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-8b63834827247d64`，`ability_lineage_families`、`ability_lineage_family_counts`、family 样本/信号/coverage 与磁盘 manifest 一致（仅 `generated_at` 时间戳不同）。
+- 保留边界：家族聚合只提供跨版本历史上下文，**不代表家族内版本定义等价**；它不替代 `by_ability_version` 的精确版本归因；同家族内多版本 spawn 在家族桶合并计数，不能用于估算各版本单独样本量；环回退键不表达真实版本先后关系。
