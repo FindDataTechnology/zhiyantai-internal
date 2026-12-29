@@ -1132,3 +1132,32 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 本机通过 CLI 发布 `local-ops-smoke@1.0.1`（`published_by=local-dogfood-cli`，digest `f2f67ba561c2db5c123bcb1d0afa9de7b72021d314710c9c6254bff0a5be4e3f`），并用官方 doubao ACP 执行真实任务 `ability-dogfood-ops-v17-20261229`（abilityRefs 1.0.1，acceptance `output-contains=ABILITY-OPS-OK-TOKEN-7702`）→ `committed/pass`。未带身份 HTTP POST 仍 403，RBAC 未放宽。
 - 重新采集并导出 `obs-training-exports/2026-12-29-ability-v17`：`dataset_id=obs-train-d81881c3c420f299`；`ability_snapshots=6`、`spawn_executions=24`、`training_rows=7`；`eligible_count=7`、`excluded_count=17`；`rows_by_split={train:5, validation:0, test:2}`；`rows_by_ability_version={commercial-analysis-research@1.0.0:5, local-ops-smoke@1.0.0:1, local-ops-smoke@1.0.1:1}`；`ability_domain_counts={commercial-analysis:19, local-ops:5}`。`manifest.json` size 87198 sha256 `0dab517b9588ebcdd3eee00118aeeffe30b118e938f38d56ced952c6ff671668`；`training_rows.jsonl` size 60334 sha256 `aaaa8210330572def324a9cfcc0ccd13a290011b5a0ff1752c7c80564a8d7df9`；`spawn_executions.jsonl` size 474582 sha256 `d03ab7e72c33762df0cb6845f3a1a72e59c37ceacc872d5f5fd29588d9a59159`；`ability_snapshots.jsonl` size 11157 sha256 `7b785a8a941b41d71329b39bdbc1d9ed212d63ff81d4813f899d9f3212a0ac6c`；`validate-export` valid=true、无失败/warning。
 - `ability_version_comparability` 首次 live 出现多版本 ability：`multi_version_ability_ids=["local-ops-smoke"]`；`1.0.0 → 1.0.1` 比较结果 `digest_equal=false`、`contract_equal=true`、`content_summary_equal=false`、`semantic_fingerprint_equal=false`、`lineage_relations=[]`（contract 未变、技能内容变化；无显式 lineage 边，不推断语义等价）。
+
+
+## 42. Ability 训练数据 v18：训练行跨 split 内容泄漏诊断与校验（2026-12-29）
+
+### 42.1 为什么补这一层
+
+- v16 的 `content_dedupe` 只看全部 spawn（含被排除样本），按 `training_group` 统计跨 group 重复；它不能回答下游训练最关心的问题：**已经进入 `training_rows.jsonl` 的 eligible 训练行，是否有相同 `task_input` 或相同 `prompt` 被确定性 split 分到了不同 split（train/validation/test）**。同一 prompt/task 跨 split 会直接造成训练集/测试集内容泄漏。
+- v18 在 manifest 新增 `training_leakage` 诊断块，只针对 eligible `training_rows` 计算，不改变任何 split、不自动重写/丢弃行；校验器同步核对诊断与真实行数据是否一致。
+
+### 42.2 契约变化
+
+- 新增常量 `TRAINING_LEAKAGE_SCHEMA = "bench-observation-training-leakage.v1"` 与 `TRAINING_LEAKAGE_POLICY`；`contract_version` 增加 `training_leakage_schema`（`export_contract` 仍为 `v16`，按 additive-only 策略只加字段/顶层块，旧导出保持兼容）。
+- `manifest.training_leakage`：
+  - 顶层：`schema`、`policy`、`rows_total`、`task_input`、`prompt` 两个诊断桶。
+  - 每个诊断桶：`with_fingerprint`、`without_fingerprint`、`distinct_fingerprints`、`duplicate_cluster_count`、`duplicate_row_count`、`cross_group_cluster_count`、`cross_group_row_count`、`cross_split_cluster_count`、`cross_split_row_count`、`cross_split_clusters`（最多 50 个，超出 `clusters_truncated=true`）。
+  - 每个 cluster：`fingerprint`、`row_count`、`group_count`、`split_count`、`splits`（排序）、`sample_keys`、`group_keys`。
+  - 指纹来源为 `training_rows[].content_fingerprint` 的 `task_input_sha256` / `prompt_sha256`；无指纹行计入 `without_fingerprint`，不参与聚类。只做 exact bytes/canonical JSON 比较，不声称语义等价。
+- 校验器 `validate_training_export`：
+  - 存在 `training_leakage` 块时，用 `training_rows` 重算完整诊断块并比对（check `training_leakage_reconciles`）；任何计数/簇被篡改都会判 invalid。
+  - `cross_split_cluster_count > 0` 时输出显式 warning（`training content leakage: N cross-split task_input|prompt cluster(s), M eligible training row(s)`），**不判 invalid、不自动改 split**。
+  - 旧版（v16/v17）导出没有 `training_leakage` 块时保持 valid，并给 warning `manifest has no training_leakage block (legacy export)`。
+
+### 42.3 测试、提交与本机实测
+
+- 测试：扩展现有 `test_training_rows_split_dedupe_comparability_and_validation`，用 `split_seed="ability-v16"` 使 `task:task-1`（validation）与 `task:task-2`（train）落在不同 split，断言 `task_input` 与 `prompt` 各 1 个跨 split 簇（2 行），并验证 validator 的 warning、篡改 `training_leakage` 检出 `training_leakage_reconciles`、以及移除该块的 legacy 导出仍 valid 且带 legacy warning。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **34 passed**。
+- live 导出 `obs-training-exports/2026-12-29-ability-v18`：`dataset_id=obs-train-d81881c3c420f299`（确定性内容与 v17 相同，因 `dataset_id` 不含 schema 扩展字段；`manifest.json` size 89572 sha256 `54d4b4f77d0b06509b4dc42be1667845efe5c197b41388bb1a6b1c58f8d3b3e4`；`training_rows.jsonl` 与 v17 字节一致 size 60334 sha256 `aaaa8210330572def324a9cfcc0ccd13a290011b5a0ff1752c7c80564a8d7df9`）。
+- live `training_leakage` 实测（7 条 eligible training rows）：`task_input` 7 行全部有指纹，6 个不同指纹，1 个重复簇（2 行，跨 group 但 split 相同，`cross_split_cluster_count=0`）；`prompt` 7 行全部有指纹，4 个不同指纹，2 个重复簇（共 5 行），**其中 1 个跨 split 簇（3 行，splits=[test, train]），位于三个不同的 dogfood task group**：`task:ability-dogfood-attempt-v9c-20261229`、`task:ability-dogfood-ops-v16d-20261229`、`task:ability-dogfood-ops-v17-20261229`。这是首个 live 捕获到的真实跨 split prompt 泄漏信号。
+- live 校验：`validate-export --dir obs-training-exports/2026-12-29-ability-v18` → `valid=True`、`failed_checks=[]`、`warnings=["training content leakage: 1 cross-split prompt cluster(s), 3 eligible training row(s)"]`。提示仅诊断、不阻断；训练侧可据此决定按 prompt 重新分组/剔除重复行或调整 split。
+- 保留边界：`training_leakage` 只报告 exact `task_input` / `prompt` 指纹相等，不判断不同 acceptance 下是否“同一任务”；跨 split 只提示风险，不在导出层自动改 split 或删样本；`training_rows` 与 spawn 的关系仍以 v16 join 校验为准。
