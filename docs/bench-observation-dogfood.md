@@ -941,3 +941,27 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - per-harness 信号矩阵实测：`doubao` 9 条中 `with_tokens=0, with_cost=0`（`without_observed_tokens=9, without_observed_cost=9`），但仍有 4 条 `tier=complete`，验证样本完整性不依赖 token usage；`opencode` 2 条 `with_tokens=2, with_cost=2`；`acp` 4 条中 `with_cost=1, with_tokens=0`；`codex` 1 条 tokens/cost=0；`unrecorded` 3 条全无信号。
 - 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-b36c6de13158f429`，`training_sample_policy.required_for_complete`、`training_samples.by_harness`（5 个 harness 键）及 `training_signals.by_harness.doubao` 与磁盘导出一致。
 - 保留边界：per-harness `without_observed_*` 仅表示“本次导出未观测到值”（可能来自 harness 不开放、特定轮次未返回或旧记录缺字段），不宣称所有未观测 harness 均永久不支持该信号；tokens/cost 仍保留可用时的显式 provenance 与观测零值，不伪造积分/成本换算。
+
+
+## 35. Ability 训练数据 v11：能力领域维度矩阵与样本保真度显式字段（2026-12-29）
+
+### 35.1 为什么补这一层
+
+- 用户此前强调“不同领域的数据采集是否一致”；v10 已有 per-harness 质量/信号矩阵，但 spawn 记录没有能力领域字段，无法比较不同能力域的采集完整率。同时 `training_sample` 只携带组件缺失/错误转录标记，没有把 acceptance 是否存在、transcript/evidence 是否截断显式进入样本契约。
+- v11 将能力领域与样本保真度补齐为与既有 v9/v10 一致的显式契约，不引入新的绑定或伪造字段。
+
+### 35.2 契约变化
+
+- `spawn_executions[].ability_domains`：由 spawn `abilities` 与不可变 `ability_snapshots` 的 `manifest.domain` 联表派生，排序去重；缺失快照显式标 `missing_snapshot`，快照无 domain 显式标 `unrecorded`；多能力跨域 spawn 列出全部领域。能力领域来自 ability 快照 manifest，与观测域导出参数 `domains`（tide/platform/collab/solution_ops/pack_agent）分属不同体系，`domains` 参数不裁剪 ability 层导出（已验证 `domains=["tide"]` 时 ability 记录仍全量导出）。
+- `manifest.ability_summary.ability_domain_counts` 与 `manifest.ability_training_quality` 三个 `by_ability_domain` 视图：transcript coverage（available/unavailable/total）、training_samples（tier/outcome scope/outcome status）、training_signals（latency/tokens/cost with/without_observed）。按成员关系计数：多领域 spawn 在每个所属领域各计一次，领域 total 之和可能大于 spawn 总数。
+- `training_sample` 新增 `has_acceptance`、`transcript_truncated`、`evidence_truncated` 字段及对应 flags `with_acceptance`、`with_truncated_transcript`、`with_truncated_evidence`；`training_sample_policy.fidelity_fields/fidelity_flag_policy` 明确：tier 仍只反映必需组件是否存在，截断不重建旧轮次、不静默当作完整轨迹，需要完整轨迹的下游按显式字段/flag 过滤。
+- `ability_join` 与 `EXPORT_LIMITATIONS` 同步说明能力领域字段、观测域 vs 能力域 taxonomy、多领域 membership 语义与保真度字段。
+
+### 35.3 测试、提交与本机实测
+
+- 测试：补充 fixture 快照 domain 与 spawn 的 `ability_domains` 断言；新增/更新 per-ability-domain 三个矩阵精确断言；新增 `test_training_sample_fidelity_flags_and_ability_domain_membership`（覆盖 acceptance/transcript_truncated/evidence_truncated 字段/flags、完整 tier 不因截断降级、多领域成员与 `missing_snapshot`/`unrecorded` 哨兵）。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **30 passed**。
+- 提交 `6f9125b` 已推 github main 并部署到本机 8110 OBS API；重启后接口验证通过。
+- 本机 live 重新采集并导出到 `obs-training-exports/2026-12-29-ability-v11`：`dataset_id=obs-train-f350e7263e353769`（spawn 记录因新增 `ability_domains` 字段 digest 变化），19 spawns / 751 records；全部 19 条当前属于 `commercial-analysis` 能力域（`ability_domain_counts={commercial-analysis:19}`）；`training_sample.flags` 实测 `with_acceptance=16`、`with_truncated_transcript=0`、`with_truncated_evidence=0`；`manifest.json` sha256 `f011a4455f5dfefde09592dfd583a21850bf41cb6befd1771f06ebf2cb8d9c44`，`spawn_executions.jsonl` sha256 `cd4f7682780da4225b390b748fa84eb5bb01b1f7060690cc335472855386f074`。
+- per-ability-domain 矩阵实测：`commercial-analysis` total=19，`tier_counts={complete:5,partial:11,unusable:3}`，`outcome_scope_counts={attempt:4,task:11,unavailable:4}`，`outcome_status_counts={passed:8,failed:7,unavailable:4}`；信号 `with_latency=15, with_tokens=2, with_cost=3`（与全量一致，因为当前只有单能力域）。
+- 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-f350e7263e353769`，`ability_domain_counts`、`training_samples.by_ability_domain`、`training_signals.by_ability_domain`、`fidelity_fields` 与磁盘导出/manifest 一致。
+- 保留边界：当前 live 数据只覆盖 `commercial-analysis` 一个能力域，不能据此对其他领域下结论；多领域 membership（同一 spawn 跨 `legal` 与 `unrecorded` 等）已有测试覆盖，待真实跨领域 spawn 进入导出后自动体现。当前 live 导出截断计数为 0，是真实未观测到截断，不伪造截断样例。
