@@ -78,6 +78,7 @@ TRAINING_SAMPLE_POLICY = {
     "optional_signal_absence_impact": "none: tokens/cost are harness-dependent observations (for example credit-based harnesses may not expose token usage); missing values stay null and never lower training_sample.tier or enter training_sample.missing",
     "outcome_scope_policy": "attempt when executionId-matched work records exist; explicit task fallback for legacy task-level records; unavailable when unobserved",
     "ability_domain_attribution": "ability_domains are derived by joining spawn abilities to immutable snapshots; a spawn is counted in every derived domain bucket it belongs to (multi-domain spawns may exceed total executions); missing snapshot -> missing_snapshot, missing snapshot domain -> unrecorded; ability domains are independent from the observation domains export filter",
+    "ability_version_attribution": "by_ability_version keys are <ability_id>@<version> from immutable spawn ability references; every published snapshot version is seeded so zero-count buckets explicitly show versions with no spawn samples; a spawn is counted once per referenced ability version (multi-ability spawns count in each version bucket; bucket totals may exceed total executions); digest remains on spawn.abilities and ability_snapshots",
 }
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
@@ -105,7 +106,7 @@ EXPORT_LIMITATIONS = [
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
     "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。tokens/cost 是依赖 harness 能力的可选观测信号（例如按积分计费、不暴露 token usage 的 harness）；缺失保持 null，既不进入 training_sample.missing，也不降低 training_sample.tier，manifest.ability_training_quality.training_sample_policy 与 per-harness 矩阵显式区分样本完整性与可选信号可用性。",
-    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。",
+    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。by_ability_version 以 <ability_id>@<version> 为键并按成员关系计数，所有已发布 snapshot 版本（包括零 spawn 样本的版本）预置为零计数桶；digest 保留在 spawn.abilities 与 ability_snapshots 中用于精确版本溯源。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -2069,6 +2070,7 @@ def build_training_dataset(
         "by_harness": {},
         "by_ability": {},
         "by_ability_domain": {},
+        "by_ability_version": {},
     }
     sample_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
     sample_single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
@@ -2090,6 +2092,8 @@ def build_training_dataset(
     signal_harness_stats: dict[str, dict[str, int]] = {}
     sample_domain_stats: dict[str, dict[str, Any]] = {}
     signal_domain_stats: dict[str, dict[str, int]] = {}
+    sample_ability_version_stats: dict[str, dict[str, Any]] = {}
+    signal_ability_version_stats: dict[str, dict[str, int]] = {}
 
     def _cov_inc(dim: str, key: Any, status: str) -> None:
         name = str(key) if key not in (None, "") else "unknown"
@@ -2160,6 +2164,40 @@ def build_training_dataset(
             bucket["with_cost"] += 1
         else:
             bucket["without_observed_cost"] += 1
+
+    def _seed_ability_version(version_key: str) -> None:
+        sample_ability_version_stats.setdefault(
+            version_key,
+            {
+                "total": 0,
+                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+                "outcome_status_counts": {},
+            },
+        )
+        signal_ability_version_stats.setdefault(
+            version_key,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        transcript_coverage["by_ability_version"].setdefault(
+            version_key, {"available": 0, "unavailable": 0, "total": 0}
+        )
+
+    # Seed every published snapshot version (including versions without spawns)
+    # so absence of training samples is explicit rather than silently omitted.
+    for snapshot in ability_snapshots:
+        snapshot_ability_id = snapshot.get("ability_id")
+        snapshot_version = snapshot.get("version")
+        if snapshot_ability_id and snapshot_version:
+            _seed_ability_version(f"{snapshot_ability_id}@{snapshot_version}")
 
     for spawn in spawn_executions:
         outcome = spawn.get("outcome") or {}
@@ -2321,6 +2359,18 @@ def build_training_dataset(
         )
         for ability_domain in ability_domains:
             _cov_inc("by_ability_domain", ability_domain, transcript_status)
+        ability_version_keys: list[str] = []
+        for ability in abilities:
+            if not isinstance(ability, dict):
+                continue
+            version_ability_id = ability.get("ability_id") or ability.get("id")
+            version_value = ability.get("version")
+            if version_ability_id and version_value:
+                ability_version_keys.append(f"{version_ability_id}@{version_value}")
+        ability_version_keys = sorted(set(ability_version_keys))
+        for version_key in ability_version_keys:
+            _seed_ability_version(version_key)
+            _cov_inc("by_ability_version", version_key, transcript_status)
         sample = (
             spawn.get("training_sample")
             if isinstance(spawn.get("training_sample"), dict)
@@ -2378,6 +2428,9 @@ def build_training_dataset(
             domain_name = str(ability_domain) if ability_domain not in (None, "") else "unrecorded"
             _record_sample_stats(sample_domain_stats, domain_name, sample, tier)
             _record_signal_stats(signal_domain_stats, domain_name, signals)
+        for version_key in ability_version_keys:
+            _record_sample_stats(sample_ability_version_stats, version_key, sample, tier)
+            _record_signal_stats(signal_ability_version_stats, version_key, signals)
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -2410,6 +2463,9 @@ def build_training_dataset(
         "prompt_renderer_counts": dict(sorted(prompt_renderer_counts.items())),
         "ability_domain_counts": {
             k: v["total"] for k, v in sorted(sample_domain_stats.items())
+        },
+        "ability_version_counts": {
+            k: v["total"] for k, v in sorted(sample_ability_version_stats.items())
         },
         "lineage_edges": len(ability_lineage),
         "lineage_by_relation": dict(sorted(lineage_by_relation.items())),
@@ -2568,6 +2624,19 @@ def build_training_dataset(
                     }
                     for k, v in sorted(sample_domain_stats.items())
                 },
+                "by_ability_version": {
+                    k: {
+                        "total": v["total"],
+                        "tier_counts": dict(sorted(v["tier_counts"].items())),
+                        "outcome_scope_counts": dict(
+                            sorted(v["outcome_scope_counts"].items())
+                        ),
+                        "outcome_status_counts": dict(
+                            sorted(v["outcome_status_counts"].items())
+                        ),
+                    }
+                    for k, v in sorted(sample_ability_version_stats.items())
+                },
             },
             "training_signals": {
                 **signal_feature_counts,
@@ -2581,6 +2650,10 @@ def build_training_dataset(
                 "by_ability_domain": {
                     k: dict(sorted(v.items()))
                     for k, v in sorted(signal_domain_stats.items())
+                },
+                "by_ability_version": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_ability_version_stats.items())
                 },
             },
             "by_space": {
@@ -2603,6 +2676,10 @@ def build_training_dataset(
                 k: dict(sorted(v.items()))
                 for k, v in sorted(transcript_coverage["by_ability_domain"].items())
             },
+            "by_ability_version": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_ability_version"].items())
+            },
         },
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
@@ -2620,6 +2697,8 @@ def build_training_dataset(
             "primary_key": "spawn_execution_id",
             "ability_domain_field": "spawn_executions[].ability_domains = sorted unique domains derived by joining abilities to ability_snapshots[].domain; missing_snapshot/unrecorded are explicit sentinels; multi-domain spawns list every domain; independent from observation domains export filter",
             "ability_domain_taxonomy": "ability domains come from ability snapshot manifest.domain; observation domains (tide/platform/collab/solution_ops/pack_agent) drive metric/decision filters and do not restrict ability layer exports; manifest.ability_training_quality.training_samples.by_ability_domain and training_signals.by_ability_domain count spawn memberships (multi-domain spawns count once per domain)",
+            "ability_version_key": "<ability_id>@<version>",
+            "ability_version_matrix": "manifest.ability_training_quality.training_samples.by_ability_version, training_signals.by_ability_version and transcript coverage by_ability_version are keyed by <ability_id>@<version>; all published snapshot versions are seeded (zero-count buckets show published versions with no spawn samples); spawn memberships count once per referenced ability version (multi-ability spawns count in each bucket); digest remains on spawn.abilities and ability_snapshots for exact provenance",
             "execution_file": "spawn_executions.jsonl",
             "snapshot_file": "ability_snapshots.jsonl",
             "lineage_file": "ability_lineage.jsonl",
@@ -2644,8 +2723,8 @@ def build_training_dataset(
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
-            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; has_acceptance and transcript_truncated/evidence_truncated are explicit fidelity fields; flags expose single_ability/acceptance/truncation/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness / by_ability_domain record tier/outcome distribution",
-            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null and is not a defect for harnesses that do not expose token usage, observed zero preserved). manifest.ability_training_quality.training_signals.by_harness and by_ability_domain record observed vs without_observed counts per harness and per derived ability domain",
+            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; has_acceptance and transcript_truncated/evidence_truncated are explicit fidelity fields; flags expose single_ability/acceptance/truncation/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness / by_ability_domain / by_ability_version record tier/outcome distribution",
+            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null and is not a defect for harnesses that do not expose token usage, observed zero preserved). manifest.ability_training_quality.training_signals.by_harness, by_ability_domain and by_ability_version record observed vs without_observed counts per harness, derived ability domain and ability version",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
             "enforced_binding": "none",

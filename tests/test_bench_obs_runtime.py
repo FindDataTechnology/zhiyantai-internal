@@ -1349,6 +1349,10 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "executions_with_inferred_task_link": 1,
         "prompt_renderer_counts": {"ability-context/2": 1, "unrecorded": 2},
         "ability_domain_counts": {"legal": 2, "unrecorded": 2},
+        "ability_version_counts": {
+            "legal-research@1.0.0": 2,
+            "legal-search@1.0.0": 2,
+        },
         "lineage_edges": 1,
         "lineage_by_relation": {"split": 1},
     }
@@ -1427,6 +1431,45 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     assert filtered["manifest"]["ability_summary"]["ability_domain_counts"] == {
         "legal": 2,
         "unrecorded": 2,
+    }
+    quality = manifest["ability_training_quality"]
+    assert quality["training_samples"]["by_ability_version"] == {
+        "legal-research@1.0.0": {
+            "total": 2,
+            "tier_counts": {"complete": 0, "partial": 1, "unusable": 1},
+            "outcome_scope_counts": {"attempt": 0, "task": 1, "unavailable": 1},
+            "outcome_status_counts": {"passed": 1, "unavailable": 1},
+        },
+        "legal-search@1.0.0": {
+            "total": 2,
+            "tier_counts": {"complete": 0, "partial": 1, "unusable": 1},
+            "outcome_scope_counts": {"attempt": 0, "task": 1, "unavailable": 1},
+            "outcome_status_counts": {"passed": 1, "unavailable": 1},
+        },
+    }
+    assert quality["training_signals"]["by_ability_version"] == {
+        "legal-research@1.0.0": {
+            "total": 2,
+            "with_latency": 0,
+            "without_observed_latency": 2,
+            "with_tokens": 0,
+            "without_observed_tokens": 2,
+            "with_cost": 0,
+            "without_observed_cost": 2,
+        },
+        "legal-search@1.0.0": {
+            "total": 2,
+            "with_latency": 0,
+            "without_observed_latency": 2,
+            "with_tokens": 0,
+            "without_observed_tokens": 2,
+            "with_cost": 0,
+            "without_observed_cost": 2,
+        },
+    }
+    assert quality["by_ability_version"] == {
+        "legal-research@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
+        "legal-search@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
     }
 
 
@@ -3043,7 +3086,25 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "domain": "legal-research",
                 },
             },
-        )
+        ),
+        ability_fact(
+            "legal-research@2.0.0",
+            "ability.snapshot",
+            1,
+            "ability:version:legal-research@2.0.0",
+            {
+                "ability_id": "legal-research",
+                "version": "2.0.0",
+                "digest": "f" * 64,
+                "published_at_ms": decided_ms,
+                "bucket": "2026-12-20",
+                "manifest": {
+                    "id": "legal-research",
+                    "version": "2.0.0",
+                    "domain": "legal-research",
+                },
+            },
+        ),
     ]
     spawn_specs = [
         ("exec-work-override", "work-task-1"),
@@ -3514,6 +3575,10 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     ]
     assert spawns["exec-work-override"]["ability_domains"] == ["legal-research"]
     assert manifest["ability_summary"]["ability_domain_counts"] == {"legal-research": 3}
+    assert manifest["ability_summary"]["ability_version_counts"] == {
+        "legal-research@1.0.0": 3,
+        "legal-research@2.0.0": 0,
+    }
     assert manifest["ability_training_quality"]["training_samples"] == {
         "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
         "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
@@ -3560,6 +3625,20 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
                 "outcome_status_counts": {"failed": 1, "passed": 2},
+            },
+        },
+        "by_ability_version": {
+            "legal-research@1.0.0": {
+                "total": 3,
+                "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
+                "outcome_status_counts": {"failed": 1, "passed": 2},
+            },
+            "legal-research@2.0.0": {
+                "total": 0,
+                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+                "outcome_status_counts": {},
             },
         },
     }
@@ -3610,6 +3689,26 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "without_observed_cost": 1,
             },
         },
+        "by_ability_version": {
+            "legal-research@1.0.0": {
+                "total": 3,
+                "with_latency": 2,
+                "without_observed_latency": 1,
+                "with_tokens": 2,
+                "without_observed_tokens": 1,
+                "with_cost": 2,
+                "without_observed_cost": 1,
+            },
+            "legal-research@2.0.0": {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        },
     }
     policy = manifest["ability_training_quality"]["training_sample_policy"]
     assert policy["required_for_complete"] == [
@@ -3628,6 +3727,7 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     }
     assert "full trajectory fidelity" in policy["fidelity_flag_policy"]
     assert "every derived domain bucket" in policy["ability_domain_attribution"]
+    assert "zero-count buckets" in policy["ability_version_attribution"]
     zero_signals = obs_export._training_signals(
         {
             "execution_transcript": {
@@ -3751,6 +3851,10 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     }
     assert coverage["by_ability_domain"] == {
         "legal-research": {"available": 1, "unavailable": 2, "total": 3},
+    }
+    assert coverage["by_ability_version"] == {
+        "legal-research@1.0.0": {"available": 1, "unavailable": 2, "total": 3},
+        "legal-research@2.0.0": {"available": 0, "unavailable": 0, "total": 0},
     }
     other_attempt = spawns["exec-work-only"]["execution_transcript"]
     assert other_attempt["status"] == "unavailable"
