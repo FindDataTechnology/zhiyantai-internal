@@ -5745,6 +5745,105 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert "package_id_recomputes" in package_id_val["failed_checks"]
     assert original_package_id != id_manifest["package_id"]
 
+    # Training readiness gate: blockers vs informational checks, policy overrides, legacy/no-message exports and CLI exit codes.
+    readiness_blocked = obs_export.assess_training_readiness(base_dir)
+    assert readiness_blocked["schema"] == obs_export.TRAINING_READINESS_SCHEMA
+    assert readiness_blocked["status"] == "blocked"
+    assert readiness_blocked["ready"] is False
+    assert readiness_blocked["blocked"] is True
+    assert "split_minimum_rows" in readiness_blocked["failed_blockers"]
+    assert "cross_split_leakage" in readiness_blocked["failed_blockers"]
+    readiness_checks = {c["name"]: c for c in readiness_blocked["checks"]}
+    assert readiness_checks["export_valid"]["passed"] is True
+    assert readiness_checks["messages_well_formed"]["passed"] is True
+    assert readiness_checks["fidelity_complete"]["passed"] is True
+    assert readiness_checks["ability_metadata_complete"]["passed"] is True
+    assert readiness_checks["optional_signals_observation"]["severity"] == "informational"
+    assert readiness_checks["optional_signals_observation"]["passed"] is True
+    assert readiness_blocked["summary"]["leakage"]["prompt_cross_split_clusters"] == 1
+    # Overriding split minimum removes the coverage blocker but leakage still blocks.
+    readiness_leak_only = obs_export.assess_training_readiness(
+        base_dir, min_rows_per_split=0
+    )
+    assert readiness_leak_only["failed_blockers"] == ["cross_split_leakage"]
+    assert readiness_leak_only["policy"]["min_rows_per_split_source"] == "policy_override"
+    # Leakage-aware prompt-basis export passes blockers when split minimum is relaxed; validation warnings remain visible.
+    written_la_dir = written_la["out_dir"]
+    readiness_ready = obs_export.assess_training_readiness(
+        written_la_dir, min_rows_per_split=0, max_cross_split_leakage_clusters=0
+    )
+    assert readiness_ready["ready"] is True
+    assert readiness_ready["failed_blockers"] == []
+    assert readiness_ready["status"] == "ready_with_warnings"
+    assert any(
+        "has 0 eligible training rows" in warning for warning in readiness_ready["warnings"]
+    )
+    # Legacy/no-messages export is blocked by messages gate, and can be made informational explicitly.
+    readiness_no_messages = obs_export.assess_training_readiness(
+        no_messages_src, min_rows_per_split=0
+    )
+    assert readiness_no_messages["blocked"] is True
+    assert "messages_well_formed" in readiness_no_messages["failed_blockers"]
+    readiness_no_messages_allowed = obs_export.assess_training_readiness(
+        no_messages_src,
+        min_rows_per_split=0,
+        max_cross_split_leakage_clusters=1,
+        require_messages=False,
+    )
+    assert readiness_no_messages_allowed["ready"] is True
+    assert readiness_no_messages_allowed["failed_blockers"] == []
+    assert any(
+        c["name"] == "messages_well_formed" and c["severity"] == "informational"
+        for c in readiness_no_messages_allowed["checks"]
+    )
+    # Invalid/missing export path returns a blocked report instead of raising.
+    readiness_missing = obs_export.assess_training_readiness(tmp_path / "does-not-exist")
+    assert readiness_missing["blocked"] is True
+    assert "export_valid" in readiness_missing["failed_blockers"]
+    with pytest.raises(ValueError, match="non-negative integer"):
+        obs_export.assess_training_readiness(base_dir, min_eligible_rows=-1)
+
+    readiness_cli_out = tmp_path / "readiness-blocked.json"
+    cli_readiness_blocked = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "assess-export",
+            "--dir",
+            str(base_dir),
+            "--out",
+            str(readiness_cli_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_readiness_blocked.returncode == 1, cli_readiness_blocked.stderr
+    cli_readiness_payload = json.loads(readiness_cli_out.read_text(encoding="utf-8"))
+    assert cli_readiness_payload["status"] == "blocked"
+    assert "split_minimum_rows" in cli_readiness_payload["failed_blockers"]
+
+    readiness_cli_ready = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "assess-export",
+            "--dir",
+            str(written_la_dir),
+            "--min-rows-per-split",
+            "0",
+            "--max-cross-split-leakage-clusters",
+            "0",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert readiness_cli_ready.returncode == 0, readiness_cli_ready.stderr
+    assert json.loads(readiness_cli_ready.stdout)["ready"] is True
+
     # CLI package-export / validate-package paths.
     cli_package_dir = tmp_path / "cli-package"
     cli_package = subprocess.run(

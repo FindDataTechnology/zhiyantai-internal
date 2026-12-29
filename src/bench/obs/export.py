@@ -5929,6 +5929,15 @@ def diff_training_exports(left_dir: str | Path, right_dir: str | Path) -> dict[s
 TRAINING_PACKAGE_SCHEMA = "bench-observation-training-package.v1"
 TRAINING_PACKAGE_VALIDATION_SCHEMA = "bench-observation-training-package-validation.v1"
 TRAINING_PACKAGE_SPLITS = ("train", "validation", "test")
+TRAINING_READINESS_SCHEMA = "bench-observation-training-readiness.v1"
+TRAINING_READINESS_POLICY = {
+    "schema_version": "training-readiness.v1",
+    "scope": "read-only gate over a validated export directory (manifest + training_rows); does not query source facts, modify rows, rewrite splits, or fabricate data",
+    "blockers": "export valid; eligible rows >= min_eligible_rows; every split has >= min_rows_per_split eligible rows; cross-split leakage clusters <= max_cross_split_leakage_clusters; optional policy can require well-formed messages, complete fidelity and ability metadata",
+    "non_blockers": "validation warnings remain visible; optional signal absence (tokens/cost/latency) is informational only and never blocks training readiness",
+    "status": "blocked if any blocker fails; ready_with_warnings if no blocker fails but validation warnings remain; ready otherwise",
+    "exit_codes": "CLI assess-export: 0 ready|ready_with_warnings, 1 blocked, 2 usage/argument error",
+}
 TRAINING_PACKAGE_POLICY = {
     "layout": "splits/<split>.jsonl = lossless training_rows per split (full metadata); sft/<split>.jsonl = messages-only SFT rows; dataset_card.md; package_manifest.json",
     "determinism": "package_id hashes package schema, source dataset_id, source manifest digest block and packaged file digests; no build timestamp is stored; row order is preserved from the source export",
@@ -6519,6 +6528,353 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
     }
 
 
+def assess_training_readiness(
+    export_dir: str | Path,
+    *,
+    min_eligible_rows: int = 1,
+    min_rows_per_split: Optional[int] = None,
+    max_cross_split_leakage_clusters: int = 0,
+    require_messages: bool = True,
+    require_fidelity_complete: bool = True,
+    require_ability_metadata: bool = True,
+) -> dict[str, Any]:
+    """Assess whether a training export meets configurable training readiness gates.
+
+    Read-only over an export directory: never queries source facts, never rewrites
+    rows/splits, and never treats optional token/cost/latency absence as a blocker.
+    """
+    for name, value in (
+        ("min_eligible_rows", min_eligible_rows),
+        ("max_cross_split_leakage_clusters", max_cross_split_leakage_clusters),
+    ):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    if min_rows_per_split is not None and (
+        not isinstance(min_rows_per_split, int)
+        or isinstance(min_rows_per_split, bool)
+        or min_rows_per_split < 0
+    ):
+        raise ValueError("min_rows_per_split must be None or a non-negative integer")
+
+    directory = Path(export_dir)
+    validation = validate_training_export(directory)
+    manifest: dict[str, Any] = {}
+    manifest_error: Optional[str] = None
+    try:
+        loaded_manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        if isinstance(loaded_manifest, dict):
+            manifest = loaded_manifest
+        else:
+            manifest_error = "manifest.json root is not an object"
+    except Exception as exc:
+        manifest_error = str(exc)
+
+    rows: list[dict[str, Any]] = []
+    rows_error: Optional[str] = None
+    if manifest:
+        files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        rows_name = files.get("training_rows") or "training_rows.jsonl"
+        rows_path = directory / str(rows_name)
+        if rows_path.exists():
+            try:
+                rows = _read_jsonl_records(rows_path)
+            except ValueError as exc:
+                rows_error = str(exc)
+        else:
+            rows_error = f"training rows file missing: {rows_name}"
+    else:
+        rows_error = manifest_error or "manifest.json missing"
+
+    split_names = ("train", "validation", "test")
+    split_counts: dict[str, int] = {split: 0 for split in split_names}
+    unknown_split_rows = 0
+    for row in rows:
+        split = row.get("split")
+        if split in split_counts:
+            split_counts[str(split)] += 1
+        else:
+            unknown_split_rows += 1
+
+    coverage = manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
+    manifest_min_rows = coverage.get("minimum_rows_per_split")
+    if min_rows_per_split is not None:
+        effective_min_rows_per_split = min_rows_per_split
+        min_rows_source = "policy_override"
+    elif (
+        isinstance(manifest_min_rows, int)
+        and not isinstance(manifest_min_rows, bool)
+        and manifest_min_rows >= 0
+    ):
+        effective_min_rows_per_split = manifest_min_rows
+        min_rows_source = "manifest.split_coverage.minimum_rows_per_split"
+    else:
+        effective_min_rows_per_split = 1
+        min_rows_source = "default"
+
+    leakage = _training_leakage_summary(rows)
+    task_leakage = leakage.get("task_input") if isinstance(leakage.get("task_input"), dict) else {}
+    prompt_leakage = leakage.get("prompt") if isinstance(leakage.get("prompt"), dict) else {}
+    task_clusters = int(task_leakage.get("cross_split_cluster_count") or 0)
+    prompt_clusters = int(prompt_leakage.get("cross_split_cluster_count") or 0)
+    fidelity_summary = _training_row_fidelity_summary(rows)
+    fidelity_complete = (
+        fidelity_summary["rows_with_fidelity"] == len(rows)
+        and fidelity_summary["rows_with_any_truncation"] == 0
+        and fidelity_summary["turns_omitted"] == 0
+        and fidelity_summary["evidence_items_omitted"] == 0
+    )
+
+    missing_message_keys = [
+        str(row.get("sample_key") or "")
+        for row in rows
+        if _training_row_messages(row) is None
+    ]
+    missing_ability_keys: list[str] = []
+    ability_version_counts: dict[str, int] = {}
+    distinct_abilities: set[str] = set()
+    for row in rows:
+        ability = row.get("ability") if isinstance(row.get("ability"), dict) else {}
+        ability_id = ability.get("ability_id")
+        version = ability.get("version")
+        if isinstance(ability_id, str) and ability_id and isinstance(version, str) and version:
+            key = f"{ability_id}@{version}"
+            ability_version_counts[key] = ability_version_counts.get(key, 0) + 1
+            distinct_abilities.add(ability_id)
+        else:
+            missing_ability_keys.append(str(row.get("sample_key") or ""))
+
+    outcome_status_counts: dict[str, int] = {}
+    rows_with_tokens = 0
+    rows_with_cost = 0
+    rows_with_latency = 0
+    for row in rows:
+        sample = row.get("training_sample") if isinstance(row.get("training_sample"), dict) else {}
+        outcome_status = sample.get("outcome_status")
+        outcome_key = str(outcome_status) if outcome_status is not None else "unknown"
+        outcome_status_counts[outcome_key] = outcome_status_counts.get(outcome_key, 0) + 1
+        signals = row.get("signals") if isinstance(row.get("signals"), dict) else {}
+        if signals.get("tokens") is not None:
+            rows_with_tokens += 1
+        if signals.get("cost") is not None:
+            rows_with_cost += 1
+        if signals.get("latency_ms") is not None:
+            rows_with_latency += 1
+
+    checks: list[dict[str, Any]] = []
+
+    def add_check(
+        name: str,
+        category: str,
+        passed: bool,
+        detail: Any,
+        *,
+        blocker: bool = True,
+    ) -> None:
+        checks.append(
+            {
+                "name": name,
+                "category": category,
+                "severity": "blocker" if blocker else "informational",
+                "passed": bool(passed),
+                "detail": detail,
+            }
+        )
+
+    add_check(
+        "export_valid",
+        "contract",
+        bool(validation.get("valid")),
+        {
+            "valid": bool(validation.get("valid")),
+            "failed_checks": validation.get("failed_checks") or [],
+            "warnings": validation.get("warnings") or [],
+        },
+    )
+    add_check(
+        "eligible_rows_minimum",
+        "volume",
+        len(rows) >= min_eligible_rows,
+        {
+            "eligible_rows": len(rows),
+            "minimum": min_eligible_rows,
+            "shortfall": max(0, min_eligible_rows - len(rows)),
+        },
+    )
+    split_details = {
+        split: {
+            "eligible_rows": split_counts.get(split, 0),
+            "minimum": effective_min_rows_per_split,
+            "shortfall": max(0, effective_min_rows_per_split - split_counts.get(split, 0)),
+            "status": (
+                "ok"
+                if split_counts.get(split, 0) >= effective_min_rows_per_split
+                else ("empty" if split_counts.get(split, 0) == 0 else "below_minimum")
+            ),
+        }
+        for split in split_names
+    }
+    add_check(
+        "split_minimum_rows",
+        "split",
+        all(
+            split_counts.get(split, 0) >= effective_min_rows_per_split
+            for split in split_names
+        ),
+        {
+            "minimum_rows_per_split": effective_min_rows_per_split,
+            "source": min_rows_source,
+            "splits": split_details,
+            "unknown_split_rows": unknown_split_rows,
+        },
+    )
+    add_check(
+        "cross_split_leakage",
+        "leakage",
+        task_clusters <= max_cross_split_leakage_clusters
+        and prompt_clusters <= max_cross_split_leakage_clusters,
+        {
+            "max_allowed_clusters": max_cross_split_leakage_clusters,
+            "task_input": {
+                "cross_split_clusters": task_clusters,
+                "cross_split_rows": int(task_leakage.get("cross_split_row_count") or 0),
+            },
+            "prompt": {
+                "cross_split_clusters": prompt_clusters,
+                "cross_split_rows": int(prompt_leakage.get("cross_split_row_count") or 0),
+            },
+        },
+    )
+    add_check(
+        "messages_well_formed",
+        "messages",
+        not missing_message_keys,
+        {
+            "required": bool(require_messages),
+            "rows": len(rows),
+            "missing_messages": len(missing_message_keys),
+            "sample_keys": missing_message_keys[:20],
+        },
+        blocker=bool(require_messages),
+    )
+    add_check(
+        "fidelity_complete",
+        "fidelity",
+        fidelity_complete,
+        {
+            "required": bool(require_fidelity_complete),
+            **fidelity_summary,
+        },
+        blocker=bool(require_fidelity_complete),
+    )
+    add_check(
+        "ability_metadata_complete",
+        "ability",
+        not missing_ability_keys,
+        {
+            "required": bool(require_ability_metadata),
+            "rows": len(rows),
+            "missing_ability_metadata": len(missing_ability_keys),
+            "sample_keys": missing_ability_keys[:20],
+            "distinct_abilities": len(distinct_abilities),
+            "distinct_ability_versions": len(ability_version_counts),
+            "by_ability_version": dict(sorted(ability_version_counts.items())),
+        },
+        blocker=bool(require_ability_metadata),
+    )
+    add_check(
+        "optional_signals_observation",
+        "signals",
+        True,
+        {
+            "rows": len(rows),
+            "rows_with_tokens": rows_with_tokens,
+            "rows_with_cost": rows_with_cost,
+            "rows_with_latency_ms": rows_with_latency,
+            "note": "tokens/cost/latency are optional harness observations; absence is informational and never blocks readiness",
+        },
+        blocker=False,
+    )
+
+    failed_blockers = [
+        check["name"]
+        for check in checks
+        if check["severity"] == "blocker" and not check["passed"]
+    ]
+    warnings = [str(item) for item in (validation.get("warnings") or [])]
+    if failed_blockers:
+        status = "blocked"
+    elif warnings:
+        status = "ready_with_warnings"
+    else:
+        status = "ready"
+
+    recommendations: list[str] = []
+    recommendation_map = {
+        "export_valid": "fix export validation failures first (validate-export) before attempting training consumption",
+        "eligible_rows_minimum": "collect more eligible single-ability complete rows; do not fabricate or relax eligibility silently",
+        "split_minimum_rows": "expand sample volume or review split ratios/seed; splits are never auto-rewritten or padded",
+        "cross_split_leakage": "re-export with split_basis=prompt or split_basis=task_input (or review conflicting groups) so duplicate content does not cross splits; leakage is never auto-repaired",
+        "messages_well_formed": "re-export with a contract that emits well-formed training_rows[].messages; legacy rows cannot be SFT-packed without them",
+        "fidelity_complete": "re-export with sufficient transcript/evidence limits or keep truncated observations excluded; omitted counts are never hidden",
+        "ability_metadata_complete": "ensure training rows carry complete ability_id/version metadata (snapshot + lineage) before training",
+    }
+    for blocker in failed_blockers:
+        text = recommendation_map.get(blocker)
+        if text and text not in recommendations:
+            recommendations.append(text)
+
+    return {
+        "schema": TRAINING_READINESS_SCHEMA,
+        "policy": {
+            "schema_version": "training-readiness.v1",
+            "min_eligible_rows": min_eligible_rows,
+            "min_rows_per_split": effective_min_rows_per_split,
+            "min_rows_per_split_source": min_rows_source,
+            "max_cross_split_leakage_clusters": max_cross_split_leakage_clusters,
+            "require_messages": bool(require_messages),
+            "require_fidelity_complete": bool(require_fidelity_complete),
+            "require_ability_metadata": bool(require_ability_metadata),
+            "tokens_cost_latency": "optional informational signals; never blockers",
+        },
+        "export_dir": str(directory),
+        "dataset_id": manifest.get("dataset_id"),
+        "generated_at": manifest.get("generated_at"),
+        "status": status,
+        "ready": status != "blocked",
+        "blocked": status == "blocked",
+        "failed_blockers": failed_blockers,
+        "warnings": warnings,
+        "validation": {
+            "valid": bool(validation.get("valid")),
+            "failed_checks": validation.get("failed_checks") or [],
+            "warnings": warnings,
+        },
+        "checks": checks,
+        "summary": {
+            "eligible_rows": len(rows),
+            "by_split": dict(split_counts),
+            "distinct_abilities": len(distinct_abilities),
+            "distinct_ability_versions": len(ability_version_counts),
+            "by_ability_version": dict(sorted(ability_version_counts.items())),
+            "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
+            "leakage": {
+                "task_input_cross_split_clusters": task_clusters,
+                "task_input_cross_split_rows": int(task_leakage.get("cross_split_row_count") or 0),
+                "prompt_cross_split_clusters": prompt_clusters,
+                "prompt_cross_split_rows": int(prompt_leakage.get("cross_split_row_count") or 0),
+            },
+            "fidelity": fidelity_summary,
+            "signals": {
+                "rows_with_tokens": rows_with_tokens,
+                "rows_with_cost": rows_with_cost,
+                "rows_with_latency_ms": rows_with_latency,
+            },
+        },
+        "errors": [error for error in (manifest_error, rows_error) if error],
+        "recommendations": recommendations,
+    }
+
+
 __all__ = [
     "DEFAULT_QUALITY_STATUSES",
     "DOMAIN_ABILITIES",
@@ -6534,6 +6890,7 @@ __all__ = [
     "SPLIT_COVERAGE_SCHEMA",
     "TRAINING_PACKAGE_SCHEMA",
     "TRAINING_PACKAGE_VALIDATION_SCHEMA",
+    "TRAINING_READINESS_SCHEMA",
     "build_training_dataset",
     "write_training_dataset",
     "validate_training_export",
@@ -6541,4 +6898,5 @@ __all__ = [
     "diff_training_exports",
     "build_training_package",
     "validate_training_package",
+    "assess_training_readiness",
 ]

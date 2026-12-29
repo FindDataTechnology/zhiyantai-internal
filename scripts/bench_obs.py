@@ -401,6 +401,31 @@ def cmd_validate_package(args) -> int:
     return 0 if result.get("valid") else 1
 
 
+def cmd_assess_export(args) -> int:
+    try:
+        result = obs_export.assess_training_readiness(
+            args.dir,
+            min_eligible_rows=args.min_eligible_rows,
+            min_rows_per_split=args.min_rows_per_split,
+            max_cross_split_leakage_clusters=args.max_cross_split_leakage_clusters,
+            require_messages=not args.allow_missing_messages,
+            require_fidelity_complete=not args.allow_truncated,
+            require_ability_metadata=not args.allow_missing_ability_metadata,
+        )
+    except ValueError as exc:
+        print(f"assess-export: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _print(result)
+    return 0 if result.get("ready") else 1
+
+
 def cmd_health(args) -> int:
     try:
         with store.connect(args.dsn or None) as conn:
@@ -716,6 +741,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--dir", required=True, help="package directory containing package_manifest.json")
     p.set_defaults(func=cmd_validate_package)
+
+    p = sub.add_parser(
+        "assess-export",
+        help="assess training readiness of an export against volume, split, leakage, fidelity and metadata gates",
+    )
+    p.add_argument("--dir", required=True, help="export directory containing manifest.json")
+    p.add_argument("--out", default=None, help="optional path to write the readiness JSON report")
+    p.add_argument("--min-eligible-rows", type=int, default=1)
+    p.add_argument(
+        "--min-rows-per-split",
+        type=int,
+        default=None,
+        help="override per-split minimum eligible rows (default: manifest split_coverage.minimum_rows_per_split or 1)",
+    )
+    p.add_argument("--max-cross-split-leakage-clusters", type=int, default=0)
+    p.add_argument("--allow-missing-messages", action="store_true")
+    p.add_argument("--allow-truncated", action="store_true")
+    p.add_argument("--allow-missing-ability-metadata", action="store_true")
+    p.set_defaults(func=cmd_assess_export)
 
     p = sub.add_parser(
         "merge-export",
