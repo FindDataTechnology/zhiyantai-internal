@@ -1024,3 +1024,39 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - harness 维度：doubao total 9 / 单能力 9，acp 4 / 4，opencode 2 / 2，codex 1 / 1，unrecorded 3 / 单能力 2（其中 1 条为多能力 spawn）。
 - 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-66294b0c3bef9d43`，`training_groups` 与 `training_samples.by_ability_version` 和磁盘 manifest 完全一致。
 - 保留边界：分组和 split 只是下游指导，不生成实际 split；同一 `task_id` 字符串视为同一任务，不做内容级去重；缺失 task 的回退组不代表跨任务独立；单能力细分只解决能力归因，单能力样本内部仍可能截断（见 v11 fidelity flags）。
+
+
+## 38. Ability 训练数据 v14：失败归因与质量问题的显式诊断矩阵（2026-12-29）
+
+### 38.1 为什么补这一层
+
+- v13 已有 tier、missing、flags 和各维度矩阵，但 `partial` 11 条混着多种不同现象：旧记录缺 transcript、ACP 启动失败、空响应但无异常、缺 outcome 等；`unusable` 3 条也混着旧 `doubao-acp` 全缺失记录。下游训练筛选和采集改进需要直接看到“为什么不是 complete / 失败是什么类别”，而不必逐条自行拼接 missing+flags+evidence。
+- 同时 work evidence 里已有结构化 `failure_class`（如 `infra_failed`、`agent_failed`），但训练样本契约没有把它显式带出。
+
+### 38.2 契约变化
+
+- `training_sample` 新增两个观察字段（schema 仍为 `bench-observation-training-sample.v1`，增量字段）：
+  - `failure_class`：只从 `execution_evidence.latest_evidence.failure_class` 复制，缺失时回退 `latest_evidence.facts.failureClass`；没有结构化值时为 `null`。**绝不解析免费错误文本推断分类，也绝不是成功/失败标签**（成功样本通常为 null）。
+  - `quality_issue_codes`：有序的确定性问题列表：`missing_task_input_prompt`、`missing_outcome`、`missing_transcript`、`missing_transcript_response`、`transcript_error`、`transcript_truncated`、`evidence_truncated`。前四类镜像 `missing`；截断类只是保真度警告，**不降低 tier**。
+- manifest `ability_training_quality.training_samples` 新增全局与**每个 per-harness / per-domain / per-version 桶内**的：
+  - `failure_class_counts`：观察到的类别计数 + 显式 `unobserved`（= total - observed；包含通过样本和 evidence 无结构化 failure_class 的样本，绝不代表成功或失败）。
+  - `quality_issue_combination_counts`：精确的排序 `+` 拼接问题组合计数（无问题为 `none`），全部样本（含 complete/truncated）都计入。
+- `training_sample_policy.diagnostic_fields`、`quality_issue_combination_policy`、`failure_class_counts_policy`、`ability_join.training_sample_diagnostics_field` 与 `EXPORT_LIMITATIONS` 同步规则。
+
+### 38.3 测试、提交与本机实测
+
+- 测试：新增 `test_training_sample_diagnostics_failure_class_and_issue_codes`（facts.failureClass 回退、结构化 failure_class 直取、截断只进 quality_issue_codes 不降 tier、错误自由文本不被解析、全缺失 unusable 组合）；更新现有导出测试的每桶/全局精确断言与 policy 断言。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **32 passed**。
+- 提交 `4157f35` 已推 github main 并 ff 部署到本机 8110；重启后 health 200（degraded 为既有其他域问题）。
+- live 重新采集并导出到 `obs-training-exports/2026-12-29-ability-v14`：`dataset_id=obs-train-5424d0f2183ae175`（新增 training_sample 字段使 spawn digest 变化），19 spawns / 751 records；`manifest.json` size 51538 sha256 `8da21ae2f83df8107723471b306c8e2c1f36643e2d6c59c721b9ebb784c01595`，`spawn_executions.jsonl` size 324155 sha256 `9f18fc1c443b39aa472cf1a5d0563c10f0e3291bf9ca1d396b45272b51be0865`；snapshots/lineage digest 不变。
+- live 全局诊断分布：
+  - tier：`complete=5, partial=11, unusable=3`。
+  - `failure_class_counts = {"agent_failed": 1, "infra_failed": 4, "unobserved": 14}`（4 条 `infra_failed` 为 3 次 doubao ACP 启动超时 + 1 次 acp fake 启动失败；1 条 `agent_failed` 为 codex `Internal error`；`unobserved` 包含通过样本、opencode 空响应失败、旧全缺失记录等）。
+  - `quality_issue_combination_counts = {"none": 5, "missing_task_input_prompt+missing_outcome+missing_transcript": 3, "missing_transcript": 3, "missing_outcome+missing_transcript": 1, "missing_transcript_response": 2, "missing_transcript_response+transcript_error": 5}`，与 5 complete / 11 partial / 3 unusable 精确闭环（5+3+3+1+2+5=19）。
+- per-harness 诊断实测：
+  - `acp` total 4：`missing_transcript=3`（早期无 transcript 的 work dogfood）、`none=1`；`failure_class {"infra_failed":1,"unobserved":3}`。
+  - `doubao` total 9：`none=4`、`missing_transcript_response+transcript_error=4`、`missing_outcome+missing_transcript=1`；`failure_class {"infra_failed":3,"unobserved":6}`。
+  - `opencode` total 2：`missing_transcript_response=2`（空响应但无 transcript error，`failure_class` 为 unobserved —— 是 acceptance 失败，不是结构化错误类）；`codex` total 1：`missing_transcript_response+transcript_error=1`、`agent_failed=1`。
+  - `unrecorded` total 3：全部 `missing_task_input_prompt+missing_outcome+missing_transcript` unusable（早期 `doubao-acp` 未落 work 记录）。
+- per-ability-version：`research@1.0.0` total 18（`agent_failed=1, infra_failed=4, unobserved=13`；组合 `none=5`、`missing_transcript=3`、`missing_outcome+missing_transcript=1`、`missing_transcript_response=2`、`missing_transcript_response+transcript_error=5`、`missing_task_input_prompt+missing_outcome+missing_transcript=2`）；`company@1.0.0`/`store@1.0.0` 各 1 条旧全缺失 unusable；`pilot@0.1.0` 全零（空组合）。
+- 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-5424d0f2183ae175`，`failure_class_counts`、`quality_issue_combination_counts`、`by_harness` 与磁盘 manifest 完全一致。
+- 保留边界：`failure_class` 仅结构化 evidence 字段，未观测保持 null；`unobserved` 不是成功/失败结论；问题组合只反映观测到的缺失/错误/截断；旧记录缺 transcript/outcome 的缺口继续显式保留，不补造。
