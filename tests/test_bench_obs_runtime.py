@@ -1318,6 +1318,7 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "multi_ability_executions": 1,
         "outcome_status_counts": {"passed": 2, "unavailable": 1},
         "outcome_source_counts": {"tide.task_event": 3},
+        "outcome_scope_counts": {"attempt": 0, "task": 2, "unavailable": 1},
         "execution_evidence_status_counts": {"unavailable": 3},
         "execution_evidence": {
             "with_output": 0,
@@ -3494,6 +3495,7 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert manifest["ability_training_quality"]["training_samples"] == {
         "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
         "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+        "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
         "missing_counts": {
             "outcome": 0,
             "task_input_prompt": 1,
@@ -3636,3 +3638,318 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert manifest["ability_join"]["execution_transcript_kinds"] == ["transcript"]
     assert "execution_id" in manifest["ability_join"]["execution_transcript_match"]
     assert "promptText" in manifest["ability_join"]["prompt_text_field"]
+
+def test_work_attempt_outcome_attribution_prefers_execution_id(temp_db):
+    conn = temp_db["conn"]
+    decided_ms = int(datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    ability_digest = "a" * 64
+
+    def fact(suffix: str, schema_name: str, payload: dict, at_ms: int) -> dict:
+        occurred = datetime.fromtimestamp(at_ms / 1000.0, tz=timezone.utc)
+        return {
+            "fact_id": f"ability-v9:{suffix}",
+            "event_id": f"ability-v9:{suffix}",
+            "tenant_id": "finddata",
+            "schema_name": schema_name,
+            "schema_version": 1,
+            "occurred_at": occurred,
+            "recorded_at": occurred,
+            "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+            "source": {"system": "test", "table_or_endpoint": "test", "collector_id": "test", "collector_version": "0.1.0", "record_key": suffix},
+            "subject": {"kind": "test", "key": suffix},
+            "dimensions": {"bucket": "2026-12-20"},
+            "payload": payload,
+            "evidence_refs": [],
+        }
+
+    facts = [
+        fact(
+            "snapshot",
+            "ability.snapshot",
+            {
+                "ability_id": "legal-research",
+                "version": "1.0.0",
+                "digest": ability_digest,
+                "published_at_ms": decided_ms,
+                "bucket": "2026-12-20",
+                "manifest": {"id": "legal-research", "version": "1.0.0"},
+            },
+            decided_ms,
+        )
+    ]
+    for execution_id, task_id in (
+        ("exec-attempt-fail", "multi-attempt-task"),
+        ("exec-attempt-pass", "multi-attempt-task"),
+        ("exec-legacy", "legacy-task"),
+    ):
+        facts.append(
+            fact(
+                f"spawn:{execution_id}",
+                "ability.spawn_execution",
+                {
+                    "execution_id": execution_id,
+                    "mount_id": f"mount-{execution_id}",
+                    "ability_count": 1,
+                    "ability_set_digest": "b" * 64,
+                    "abilities": [
+                        {"ability_id": "legal-research", "version": "1.0.0", "digest": ability_digest}
+                    ],
+                    "created_at_ms": decided_ms,
+                    "bucket": "2026-12-20",
+                    "task_id": task_id,
+                    "session_id": f"session-{execution_id}",
+                    "harness": "acp",
+                    "mode": "spawn",
+                    "runtime": {"abilityPromptRenderer": "ability-context/2"},
+                },
+                decided_ms,
+            )
+        )
+
+    def work_record(
+        suffix: str,
+        task_id: str,
+        kind: str,
+        record: dict,
+        at_ms: int,
+        seq: int,
+    ) -> dict:
+        return fact(
+            f"work:{suffix}",
+            "facet.work_record",
+            {
+                "task_id": task_id,
+                "kind": kind,
+                "at_ms": at_ms,
+                "record_seq": seq,
+                "record": record,
+            },
+            at_ms,
+        )
+
+    t1 = decided_ms + 1000
+    t2 = decided_ms + 5000
+    t_legacy = decided_ms + 500
+    facts.extend(
+        [
+            work_record(
+                "fail-evidence",
+                "multi-attempt-task",
+                "evidence",
+                {
+                    "taskId": "multi-attempt-task",
+                    "executionId": "exec-attempt-fail",
+                    "at": t1,
+                    "executor": "harness",
+                    "kind": "harness",
+                    "evidence": {"success": False, "output": "", "facts": {"harness": "acp"}},
+                    "verdict": {"outcome": "fail", "items": [], "failed": [], "unknown": []},
+                },
+                t1,
+                1,
+            ),
+            work_record(
+                "fail-ledger",
+                "multi-attempt-task",
+                "ledger",
+                {
+                    "taskId": "multi-attempt-task",
+                    "executionId": "exec-attempt-fail",
+                    "run": "multi-attempt-task:1",
+                    "outcome": "fail",
+                    "tokensIn": 10,
+                    "tokensOut": 5,
+                    "tokens": 15,
+                    "costUsd": 0.1,
+                    "latency": 100,
+                    "output": "",
+                },
+                t1 + 1,
+                2,
+            ),
+            work_record(
+                "fail-run",
+                "multi-attempt-task",
+                "run",
+                {
+                    "taskId": "multi-attempt-task",
+                    "executionId": "exec-attempt-fail",
+                    "at": t1,
+                    "state": "predicate_failed",
+                    "verdict": "fail",
+                    "executor": "harness",
+                    "executorKind": "harness",
+                },
+                t1 + 2,
+                3,
+            ),
+            work_record(
+                "pass-evidence",
+                "multi-attempt-task",
+                "evidence",
+                {
+                    "taskId": "multi-attempt-task",
+                    "executionId": "exec-attempt-pass",
+                    "at": t2,
+                    "executor": "harness",
+                    "kind": "harness",
+                    "evidence": {"success": True, "output": "ok", "facts": {"harness": "acp"}},
+                    "verdict": {"outcome": "pass", "items": [], "failed": [], "unknown": []},
+                },
+                t2,
+                4,
+            ),
+            work_record(
+                "pass-ledger",
+                "multi-attempt-task",
+                "ledger",
+                {
+                    "taskId": "multi-attempt-task",
+                    "executionId": "exec-attempt-pass",
+                    "run": "multi-attempt-task:2",
+                    "outcome": "pass",
+                    "tokensIn": 20,
+                    "tokensOut": 7,
+                    "tokens": 27,
+                    "costUsd": 0.2,
+                    "latency": 200,
+                    "output": "ok",
+                },
+                t2 + 1,
+                5,
+            ),
+            work_record(
+                "pass-run",
+                "multi-attempt-task",
+                "run",
+                {
+                    "taskId": "multi-attempt-task",
+                    "executionId": "exec-attempt-pass",
+                    "at": t2,
+                    "state": "committed",
+                    "verdict": "pass",
+                    "executor": "harness",
+                    "executorKind": "harness",
+                },
+                t2 + 2,
+                6,
+            ),
+            work_record(
+                "legacy-evidence",
+                "legacy-task",
+                "evidence",
+                {
+                    "taskId": "legacy-task",
+                    "at": t_legacy,
+                    "executor": "harness",
+                    "kind": "harness",
+                    "evidence": {"success": True, "output": "legacy ok", "facts": {"harness": "acp"}},
+                    "verdict": {"outcome": "pass", "items": [], "failed": [], "unknown": []},
+                },
+                t_legacy,
+                7,
+            ),
+            work_record(
+                "legacy-ledger",
+                "legacy-task",
+                "ledger",
+                {
+                    "taskId": "legacy-task",
+                    "run": "legacy-task:1",
+                    "outcome": "pass",
+                    "tokensIn": 30,
+                    "tokensOut": 3,
+                    "tokens": 33,
+                    "costUsd": 0.3,
+                    "latency": 300,
+                    "output": "legacy ok",
+                },
+                t_legacy + 1,
+                8,
+            ),
+            work_record(
+                "legacy-run",
+                "legacy-task",
+                "run",
+                {
+                    "taskId": "legacy-task",
+                    "at": t_legacy,
+                    "state": "committed",
+                    "verdict": "pass",
+                    "executor": "harness",
+                    "executorKind": "harness",
+                },
+                t_legacy + 2,
+                9,
+            ),
+        ]
+    )
+    store.insert_facts(conn, facts)
+    conn.commit()
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    manifest = dataset["manifest"]
+    spawns = {s["spawn_execution_id"]: s for s in dataset["spawn_executions"]}
+    assert set(spawns) == {"exec-attempt-fail", "exec-attempt-pass", "exec-legacy"}
+    fail = spawns["exec-attempt-fail"]
+    assert fail["outcome"]["status"] == "failed"
+    assert fail["outcome"]["scope"] == "attempt"
+    assert fail["outcome"]["execution_id"] == "exec-attempt-fail"
+    assert fail["execution_evidence"]["scope"] == "attempt"
+    assert fail["execution_evidence"]["execution_id"] == "exec-attempt-fail"
+    assert fail["execution_evidence"]["records_observed"] == 3
+    assert fail["execution_evidence"]["latest_evidence"]["success"] is False
+    assert fail["execution_evidence"]["latest_ledger"]["tokens_in"] == 10
+    assert fail["execution_evidence"]["latest_ledger"]["cost_usd"] == 0.1
+    assert fail["execution_evidence"]["latest_ledger"]["latency_ms"] == 100
+    assert fail["training_sample"]["outcome_status"] == "failed"
+    assert fail["training_sample"]["outcome_scope"] == "attempt"
+
+    passed = spawns["exec-attempt-pass"]
+    assert passed["outcome"]["status"] == "passed"
+    assert passed["outcome"]["scope"] == "attempt"
+    assert passed["outcome"]["execution_id"] == "exec-attempt-pass"
+    assert passed["execution_evidence"]["records_observed"] == 3
+    assert passed["execution_evidence"]["latest_evidence"]["success"] is True
+    assert passed["execution_evidence"]["latest_ledger"]["tokens_total"] == 27
+    assert passed["execution_evidence"]["latest_ledger"]["cost_usd"] == 0.2
+    assert passed["training_sample"]["outcome_scope"] == "attempt"
+
+    legacy = spawns["exec-legacy"]
+    assert legacy["outcome"]["status"] == "passed"
+    assert legacy["outcome"]["scope"] == "task"
+    assert "execution_id" not in legacy["outcome"]
+    assert legacy["execution_evidence"]["scope"] == "task"
+    assert "execution_id" not in legacy["execution_evidence"]
+    assert legacy["training_sample"]["outcome_scope"] == "task"
+
+    assert manifest["ability_summary"]["outcome_status_counts"] == {
+        "failed": 1,
+        "passed": 2,
+    }
+    assert manifest["ability_summary"]["outcome_scope_counts"] == {
+        "attempt": 2,
+        "task": 1,
+        "unavailable": 0,
+    }
+    assert manifest["ability_training_quality"]["training_samples"]["outcome_scope_counts"] == {
+        "attempt": 2,
+        "task": 1,
+        "unavailable": 0,
+    }
+    assert manifest["ability_summary"]["execution_evidence"] == {
+        "with_output": 2,
+        "with_failure_evidence": 1,
+        "with_tokens": 3,
+        "with_cost_usd": 3,
+        "with_latency_ms": 3,
+    }
+    assert "outcome_scope_field" in manifest["ability_join"]
+    assert "execution_evidence_scope_field" in manifest["ability_join"]
+

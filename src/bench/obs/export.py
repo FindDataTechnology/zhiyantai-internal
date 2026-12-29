@@ -369,6 +369,7 @@ def _tide_task_outcomes(
                 "gate_settled_at": None,
                 "source": "tide.task_event",
                 "observed_events": 0,
+                "scope": "task",
             }
             continue
         gate = entry["gate"]
@@ -391,6 +392,7 @@ def _tide_task_outcomes(
         out[task_id] = {
             "status": status,
             "gate_verdict": verdict,
+            "scope": "task",
             "done": entry["done_at_ms"] is not None,
             "done_at": iso_ms(entry["done_at_ms"]),
             "gate_settled_at": iso_ms(gate["at_ms"]) if gate else None,
@@ -593,21 +595,27 @@ def _work_task_details(
     *,
     tenant_id: str,
     task_ids: set[str],
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Derive per-task outcomes and execution evidence from work-record facts.
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, dict[str, Any]]],
+    dict[str, dict[str, dict[str, Any]]],
+]:
+    """Derive per-task and per-attempt outcomes/evidence from work records.
 
     `facet work` runs produce evidence/ledger/run/settlement records in the
-    shared work ledger keyed by the same task_id a work-session spawn snapshot
-    carries. The latest run's explicit verdict (pass/fail) is authoritative;
-    settlement state is a fallback (`committed` -> done, `predicate_failed` ->
-    failed). Evidence and ledger records are returned separately as
-    `execution_evidence` (latest output/failure class/verdict items, token and
-    cost/latency signals), capped to the newest records per kind with an
-    explicit `truncated` flag. No record yields no entry, so callers can fall
-    back to another outcome source and keep `unavailable` explicit.
+    shared work ledger keyed by task_id. Newer rows carry `executionId` copied
+    from the ability spawn execution; those rows are grouped per
+    `(task_id, execution_id)` so each spawn can be attributed its own attempt
+    outcome/evidence instead of the task's latest verdict. Rows without
+    executionId remain task-scoped fallback (`scope="task"`). The latest run's
+    explicit verdict (pass/fail) is authoritative; settlement state is a
+    fallback (`committed` -> done, `predicate_failed` -> failed). Evidence and
+    ledger records are capped to the newest records per kind with an explicit
+    `truncated` flag; missing observations stay explicit/unavailable.
     """
     if not task_ids:
-        return {}, {}
+        return {}, {}, {}, {}
     store.set_tenant(conn, tenant_id)
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
@@ -628,7 +636,17 @@ def _work_task_details(
             return None
         return iso_utc(datetime.fromtimestamp(value / 1000.0, tz=timezone.utc))
 
+    def new_group() -> dict[str, Any]:
+        return {
+            "count": 0,
+            "runs": [],
+            "settlements": [],
+            "evidences": [],
+            "ledgers": [],
+        }
+
     grouped: dict[str, dict[str, Any]] = {}
+    exec_grouped: dict[str, dict[str, dict[str, Any]]] = {}
     for row in rows:
         payload = row.get("payload") or {}
         task_id = str(payload.get("task_id") or "")
@@ -648,36 +666,37 @@ def _work_task_details(
             seq_int = int(seq) if seq is not None else 0
         except (TypeError, ValueError):
             seq_int = 0
-        entry = grouped.setdefault(
-            task_id,
-            {
-                "count": 0,
-                "runs": [],
-                "settlements": [],
-                "evidences": [],
-                "ledgers": [],
-            },
-        )
+        entry = grouped.setdefault(task_id, new_group())
         entry["count"] += 1
         item = {"at_ms": int(at_ms), "seq": seq_int, "record": record}
-        if kind == "run":
-            entry["runs"].append(item)
-        elif kind == "settlement":
-            entry["settlements"].append(item)
-        elif kind == "evidence":
-            entry["evidences"].append(item)
-        elif kind == "ledger":
-            entry["ledgers"].append(item)
+        exec_id = record.get("executionId")
+        if exec_id is None:
+            exec_id = record.get("execution_id")
+        exec_key = str(exec_id) if exec_id not in (None, "") else None
+        targets = [entry]
+        if exec_key:
+            exec_entry = exec_grouped.setdefault(task_id, {}).setdefault(exec_key, new_group())
+            exec_entry["count"] += 1
+            targets.append(exec_entry)
+        for target in targets:
+            if kind == "run":
+                target["runs"].append(item)
+            elif kind == "settlement":
+                target["settlements"].append(item)
+            elif kind == "evidence":
+                target["evidences"].append(item)
+            elif kind == "ledger":
+                target["ledgers"].append(item)
 
     def by_time(item: dict[str, Any]) -> tuple[int, int]:
         return (item["at_ms"], item["seq"])
 
-    out: dict[str, dict[str, Any]] = {}
-    details: dict[str, dict[str, Any]] = {}
-    for task_id in sorted(task_ids):
-        entry = grouped.get(task_id)
-        if entry is None:
-            continue
+    def summarize_group(
+        entry: dict[str, Any],
+        task_id: str,
+        *,
+        execution_id: Optional[str] = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         runs = sorted(entry["runs"], key=by_time)
         settlements = sorted(entry["settlements"], key=by_time)
         evidences = sorted(entry["evidences"], key=by_time)
@@ -709,7 +728,7 @@ def _work_task_details(
         executor_kind = latest_run.get("executorKind")
         if executor_kind is None:
             executor_kind = latest_run.get("executor_kind")
-        out[task_id] = {
+        outcome: dict[str, Any] = {
             "status": status,
             "gate_verdict": work_verdict,
             "done": done,
@@ -723,12 +742,15 @@ def _work_task_details(
             "executor_kind": executor_kind,
             "reason": latest_settlement.get("reason") if settlements else None,
             "latest_at": iso_ms(latest_at),
+            "scope": "attempt" if execution_id else "task",
         }
+        if execution_id:
+            outcome["execution_id"] = execution_id
         evidence_items = [_work_evidence_item(item, iso_ms) for item in evidences]
         ledger_items = [_work_ledger_item(item, iso_ms) for item in ledgers]
         evidence_out = evidence_items[-_WORK_DETAIL_LIMIT:]
         ledger_out = ledger_items[-_WORK_DETAIL_LIMIT:]
-        details[task_id] = {
+        detail: dict[str, Any] = {
             "source": "facet.work_record",
             "task_id": task_id,
             "status": "available" if evidence_items or ledger_items else "unavailable",
@@ -739,14 +761,38 @@ def _work_task_details(
                 "run": len(runs),
                 "settlement": len(settlements),
             },
-            "latest_evidence": evidence_out[-1] if evidence_out else None,
-            "latest_ledger": ledger_out[-1] if ledger_out else None,
             "evidence": evidence_out,
             "ledger": ledger_out,
+            "latest_evidence": evidence_out[-1] if evidence_out else None,
+            "latest_ledger": ledger_out[-1] if ledger_out else None,
             "truncated": len(evidence_items) > len(evidence_out)
             or len(ledger_items) > len(ledger_out),
+            "scope": "attempt" if execution_id else "task",
         }
-    return out, details
+        if execution_id:
+            detail["execution_id"] = execution_id
+        return outcome, detail
+
+    out: dict[str, dict[str, Any]] = {}
+    details: dict[str, dict[str, Any]] = {}
+    execution_outcomes: dict[str, dict[str, dict[str, Any]]] = {}
+    execution_details: dict[str, dict[str, dict[str, Any]]] = {}
+    for task_id in sorted(task_ids):
+        entry = grouped.get(task_id)
+        if entry is None:
+            continue
+        outcome, detail = summarize_group(entry, task_id)
+        out[task_id] = outcome
+        details[task_id] = detail
+        for execution_id in sorted(exec_grouped.get(task_id, {})):
+            attempt_outcome, attempt_detail = summarize_group(
+                exec_grouped[task_id][execution_id],
+                task_id,
+                execution_id=execution_id,
+            )
+            execution_outcomes.setdefault(task_id, {})[execution_id] = attempt_outcome
+            execution_details.setdefault(task_id, {})[execution_id] = attempt_detail
+    return out, details, execution_outcomes, execution_details
 
 
 _WORK_TRANSCRIPT_LIMIT = 50
@@ -1208,6 +1254,8 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
     unusable: none of task input prompt, observed outcome or transcript exists.
     The tier is derived only from observed fields; ability_count == 1 is
     reported separately as a flag/filter, never baked into the tier.
+    outcome_scope reflects whether the outcome came from executionId-matched
+    attempt records (`attempt`) or task-level fallback (`task`).
     """
     task_input = (
         spawn.get("task_input") if isinstance(spawn.get("task_input"), dict) else {}
@@ -1221,6 +1269,8 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
     outcome = spawn.get("outcome") if isinstance(spawn.get("outcome"), dict) else {}
     outcome_status = str(outcome.get("status") or "unavailable")
     has_outcome = outcome_status not in ("", "unknown", "unavailable")
+    raw_scope = outcome.get("scope") if isinstance(outcome.get("scope"), str) else None
+    outcome_scope = "attempt" if raw_scope == "attempt" else "task"
     transcript = (
         spawn.get("execution_transcript")
         if isinstance(spawn.get("execution_transcript"), dict)
@@ -1296,7 +1346,7 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
         "has_task_input": has_task_input,
         "has_outcome": has_outcome,
         "outcome_status": outcome_status if has_outcome else None,
-        "outcome_scope": "task" if has_outcome else None,
+        "outcome_scope": outcome_scope if has_outcome else None,
         "has_transcript": has_transcript,
         "has_response": has_response,
         "has_tool_events": has_tool_events,
@@ -1801,8 +1851,8 @@ def build_training_dataset(
         for linked_session in linked_sessions:
             decision_ids_by_session.setdefault(linked_session, []).append(str(decision["decision_id"]))
     spawn_task_ids = {s["task_id"] for s in spawn_executions if s.get("task_id")}
-    work_outcomes, work_details = _work_task_details(
-        conn, tenant_id=tenant_id, task_ids=spawn_task_ids
+    work_outcomes, work_details, work_attempt_outcomes, work_attempt_details = (
+        _work_task_details(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     )
     work_task_inputs = _work_task_inputs(
         conn, tenant_id=tenant_id, task_ids=spawn_task_ids
@@ -1813,13 +1863,29 @@ def build_training_dataset(
     tide_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
-        if task_id and task_id in work_outcomes:
+        execution_id = str(spawn.get("spawn_execution_id") or "")
+        attempt_outcome = (
+            work_attempt_outcomes.get(task_id, {}).get(execution_id)
+            if task_id and execution_id
+            else None
+        )
+        attempt_detail = (
+            work_attempt_details.get(task_id, {}).get(execution_id)
+            if task_id and execution_id
+            else None
+        )
+        if attempt_outcome is not None:
+            spawn["outcome"] = attempt_outcome
+        elif task_id and task_id in work_outcomes:
             spawn["outcome"] = work_outcomes[task_id]
         elif task_id and task_id in tide_outcomes:
             spawn["outcome"] = tide_outcomes[task_id]
-        spawn["execution_evidence"] = (
-            work_details.get(task_id) if task_id else None
-        ) or _work_empty_evidence(task_id)
+        if attempt_detail is not None:
+            spawn["execution_evidence"] = attempt_detail
+        else:
+            spawn["execution_evidence"] = (
+                work_details.get(task_id) if task_id else None
+            ) or _work_empty_evidence(task_id)
         spawn["task_input"] = (
             work_task_inputs.get(task_id) if task_id else None
         ) or _work_empty_task_input(task_id)
@@ -1924,6 +1990,7 @@ def build_training_dataset(
         "transcript_response": 0,
     }
     sample_flag_counts = {flag: 0 for flag in TRAINING_SAMPLE_FLAGS}
+    sample_outcome_scope_counts = {"attempt": 0, "task": 0, "unavailable": 0}
     signal_feature_counts = {"with_latency": 0, "with_tokens": 0, "with_cost": 0}
     signal_source_counts: dict[str, dict[str, int]] = {
         "latency": {},
@@ -2105,6 +2172,11 @@ def build_training_dataset(
         sample_tier_counts[tier] += 1
         if sample.get("single_ability") is True:
             sample_single_tier_counts[tier] += 1
+        if sample.get("has_outcome") is True:
+            scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
+            sample_outcome_scope_counts[scope] += 1
+        else:
+            sample_outcome_scope_counts["unavailable"] += 1
         for item in sample.get("missing") if isinstance(sample.get("missing"), list) else []:
             if item in sample_missing_counts:
                 sample_missing_counts[item] += 1
@@ -2152,6 +2224,7 @@ def build_training_dataset(
         ),
         "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
         "outcome_source_counts": dict(sorted(outcome_source_counts.items())),
+        "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
         "execution_evidence_status_counts": dict(sorted(evidence_status_counts.items())),
         "execution_evidence": dict(evidence_feature_counts),
         "task_input_status_counts": dict(sorted(task_input_status_counts.items())),
@@ -2293,6 +2366,7 @@ def build_training_dataset(
             "training_samples": {
                 "tier_counts": dict(sorted(sample_tier_counts.items())),
                 "single_ability_tier_counts": dict(sorted(sample_single_tier_counts.items())),
+                "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
                 "missing_counts": dict(sorted(sample_missing_counts.items())),
                 "flag_counts": dict(sorted(sample_flag_counts.items())),
             },
@@ -2341,8 +2415,10 @@ def build_training_dataset(
             "task_join_key": "task_id",
             "session_join_key": "session_id",
             "decision_links": "spawn_executions[].related_decision_ids links decisions by task_id (subject.id/context.task_id) or session_id (subject.type=session/context.session_id); decisions.jsonl carries task_id/session_id context for direct join",
-            "outcome_source": "facet.work_record facts first (latest work run verdict pass/fail, settlement state fallback, joined by task_id); fallback tide.task_event facts joined by resolved task_id (execution task_id or explicit tide.session_opened lookup for missing task_id); unavailable is explicit when unobserved",
+            "outcome_source": "facet.work_record attempt-scoped first when work evidence/ledger/run rows carry executionId matching the spawn execution (latest run verdict pass/fail, settlement state fallback); then task-scoped facet.work_record latest run for legacy rows; then tide.task_event facts joined by resolved task_id (execution task_id or explicit tide.session_opened lookup for missing task_id); unavailable is explicit when unobserved",
             "outcome_sources": ["facet.work_record", "tide.task_event"],
+            "outcome_scope_field": "spawn_executions[].outcome.scope = attempt | task; attempt means executionId-matched work rows, task means task-level latest verdict (not attempt-scoped)",
+            "execution_evidence_scope_field": "spawn_executions[].execution_evidence.scope = attempt | task; attempt rows only include work records carrying the matching executionId",
             "execution_evidence_field": "execution_evidence (per-task work evidence/ledger records joined by task_id; unavailable is explicit; newest 20 records per kind kept with truncated flag)",
             "execution_evidence_sources": ["facet.work_record"],
             "execution_evidence_kinds": ["evidence", "ledger"],
@@ -2355,7 +2431,7 @@ def build_training_dataset(
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
-            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from task_input prompt + observed work/tide task outcome + transcript response/error; outcome_scope=task makes clear outcome is task-scoped latest verdict, not attempt-scoped; flags expose single_ability/tool_events/provenance; no synthetic labels)",
+            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; flags expose single_ability/tool_events/provenance; no synthetic labels)",
             "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null, observed zero preserved)",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
