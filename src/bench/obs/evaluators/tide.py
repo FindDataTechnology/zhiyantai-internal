@@ -298,7 +298,6 @@ def compute_tide_snapshots(
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     now_iso = iso_utc(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))
     until_iso = iso_utc(datetime.fromtimestamp((now_ms + 1) / 1000, tz=timezone.utc))
-    today_minute = minute_of_day(now_ms)
     catalog_digest = catalog_release["digest"]
 
     day_start_iso = iso_utc(datetime.fromtimestamp(day_start_ms(days[0]) / 1000, tz=timezone.utc))
@@ -447,11 +446,10 @@ def compute_tide_snapshots(
         done_in_bucket = [ev for ev in done_events if start_ms <= ev["at_ms"] < end_ms]
         done_cards = sum(1 for ev in done_in_bucket if not ev["merge"])
         done_merges = sum(1 for ev in done_in_bucket if ev["merge"])
-        # tide-eval/v2 same-clock alignment: count events before "now"'s
-        # minute-of-day in every historical day, not only in today's partial bucket.
-        done_cards_aligned = sum(
-            1 for ev in done_in_bucket if not ev["merge"] and minute_of_day(ev["at_ms"]) < today_minute
-        )
+        # bench_obs evaluates complete natural-day buckets only (collect_tide
+        # defaults end_date to yesterday); per the catalog contract, a complete
+        # day's aligned window is the full day, so done_cards_aligned == done_cards.
+        done_cards_aligned = done_cards
 
         sessions_in_bucket = [s for s in valid_sessions if start_ms <= s["opened_ms"] < end_ms]
         sessions_count = len(sessions_in_bucket)

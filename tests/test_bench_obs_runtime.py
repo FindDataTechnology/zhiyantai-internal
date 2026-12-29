@@ -412,6 +412,59 @@ def test_collect_tide_is_accurate_idempotent_and_handles_zero_denominator(temp_d
     assert result2["snapshots"]["unchanged"] == 123
 
 
+def test_done_cards_aligned_equals_done_cards_for_complete_days(temp_db):
+    day = date(2026, 12, 20)
+    start = day_start_ms(day)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO task_events (task_id, attempt, kind, detail, at) VALUES (%s,%s,%s,%s,%s)",
+                ("task-late", 1, "task.transition", Jsonb({"from": "running", "to": "done"}), start + 20 * 3_600_000),
+            )
+        conn.commit()
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
+            obs_catalog.publish_seed_catalog(obs_conn)
+            first = collect_tide(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=1,
+                end_date=day.isoformat(),
+                now_ms=start + DAY_MS + 9 * 3_600_000,
+            )
+            assert first["snapshots"]["inserted"] > 0
+            for definition_id in ("tide.done_cards", "tide.done_cards_aligned"):
+                row = obs_query.list_snapshots(
+                    obs_conn,
+                    definition_id=definition_id,
+                    from_date=day.isoformat(),
+                    to_date=day.isoformat(),
+                    tenant_id="finddata",
+                )[0]
+                assert row["value"] == 1.0
+            # Re-evaluating the same complete day later must not revise the
+            # aligned count just because the wall clock advanced.
+            second = collect_tide(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=1,
+                end_date=day.isoformat(),
+                now_ms=start + DAY_MS + 23 * 3_600_000,
+            )
+            assert second["snapshots"]["inserted"] == 0
+            for definition_id in ("tide.done_cards", "tide.done_cards_aligned"):
+                rows = obs_query.list_snapshots(
+                    obs_conn,
+                    definition_id=definition_id,
+                    from_date=day.isoformat(),
+                    to_date=day.isoformat(),
+                    tenant_id="finddata",
+                )
+                assert len(rows) == 1 and rows[0]["value"] == 1.0
+
+
 def test_collect_facet_metrics_reuses_platform_catalog_and_merges_catalogs(temp_db, tmp_path):
     platform_catalog = (
         Path(__file__).resolve().parents[1]
