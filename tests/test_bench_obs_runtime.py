@@ -6040,6 +6040,8 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     # v26: package admission -> deterministic job -> external trainer run -> reproducible evidence chain.
     loop_config = {
         "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-29",
+        "adapter_format": "peft-lora",
         "seed": 42,
         "hyperparameters": {"epochs": 1, "lr": 0.0001},
     }
@@ -6076,7 +6078,19 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         "payload = {k: job.get(k) for k in ('job_id', 'package', 'config_hash', 'seed')}\n"
         "canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'))\n"
         "out.joinpath('adapter.json').write_text(canonical + '\\n')\n"
-        "out.joinpath('weights.bin').write_bytes(hashlib.sha256(canonical.encode()).digest() * 2)\n",
+        "out.joinpath('weights.bin').write_bytes(hashlib.sha256(canonical.encode()).digest() * 2)\n"
+        "cfg = job['config']\n"
+        "manifest = {\n"
+        "    'schema': 'bench-observation-adapter-manifest.v1',\n"
+        "    'base_model': cfg.get('base_model'),\n"
+        "    'base_model_revision': cfg.get('base_model_revision'),\n"
+        "    'adapter_format': cfg.get('adapter_format'),\n"
+        "    'tokenizer': cfg.get('tokenizer'),\n"
+        "    'tokenizer_revision': cfg.get('tokenizer_revision'),\n"
+        "    'peft_config': {'peft_type': 'LORA', 'r': 16},\n"
+        "}\n"
+        "out.joinpath('adapter_manifest.json').write_text("
+        "json.dumps(manifest, ensure_ascii=False, sort_keys=True) + '\\n', encoding='utf-8')\n",
         encoding="utf-8",
     )
     run1 = obs_loop.run_training_job(
@@ -6487,6 +6501,641 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert cli_status.returncode == 0, cli_status.stderr
     assert json.loads(cli_status.stdout)["valid"] is True
 
+    # v29: adapter provenance — config/manifest/run/registry/validate chain.
+    provenance_config = {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-29",
+        "adapter_format": "peft-lora",
+        "tokenizer": "Qwen/Qwen3-8B-tokenizer",
+        "tokenizer_revision": "tok-v1",
+        "seed": 7,
+        "hyperparameters": {"epochs": 1},
+    }
+    minimal_config = {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-29",
+        "adapter_format": "peft-lora",
+        "seed": 7,
+    }
+    for label, bad_config in (
+        ("missing_revision", {k: v for k, v in provenance_config.items() if k != "base_model_revision"}),
+        ("missing_format", {k: v for k, v in provenance_config.items() if k != "adapter_format"}),
+        ("empty_revision", {**provenance_config, "base_model_revision": ""}),
+        ("empty_format", {**provenance_config, "adapter_format": "  "}),
+        ("non_string_revision", {**provenance_config, "base_model_revision": 20261229}),
+        ("non_string_format", {**provenance_config, "adapter_format": ["peft-lora"]}),
+        ("empty_tokenizer", {**provenance_config, "tokenizer": ""}),
+        ("non_string_tokenizer_revision", {**provenance_config, "tokenizer_revision": 1}),
+    ):
+        bad_out_dir = tmp_path / f"prov-bad-config-{label}"
+        with pytest.raises(obs_loop.TrainingLoopError) as cfg_exc:
+            obs_loop.build_training_job(ready_package_dir, bad_config, bad_out_dir)
+        assert cfg_exc.value.code == "CONFIG_INVALID"
+        assert not bad_out_dir.exists()
+
+    bad_cfg_path = tmp_path / "prov-bad-config.json"
+    bad_cfg_path.write_text(
+        json.dumps({k: v for k, v in provenance_config.items() if k != "base_model_revision"}),
+        encoding="utf-8",
+    )
+    bad_cfg_out = tmp_path / "prov-bad-config-out"
+    cli_bad_cfg = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "prepare-training-job",
+            "--package",
+            str(ready_package_dir),
+            "--config",
+            str(bad_cfg_path),
+            "--out",
+            str(bad_cfg_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_bad_cfg.returncode == 2
+    assert "CONFIG_INVALID" in cli_bad_cfg.stderr
+    assert not bad_cfg_out.exists()
+
+    prov_job_dir = tmp_path / "prov-job"
+    prov_job = obs_loop.build_training_job(ready_package_dir, provenance_config, prov_job_dir)
+    assert prov_job["config"]["base_model"] == "Qwen/Qwen3-8B"
+    assert prov_job["config"]["base_model_revision"] == "rev-2026-12-29"
+    assert prov_job["config"]["adapter_format"] == "peft-lora"
+    assert prov_job["config"]["tokenizer"] == "Qwen/Qwen3-8B-tokenizer"
+    assert prov_job["config"]["tokenizer_revision"] == "tok-v1"
+    prov_job_minimal_dir = tmp_path / "prov-job-minimal"
+    prov_job_minimal = obs_loop.build_training_job(
+        ready_package_dir, minimal_config, prov_job_minimal_dir
+    )
+    assert prov_job_minimal["config"]["base_model_revision"] == "rev-2026-12-29"
+    assert "tokenizer" not in prov_job_minimal["config"]
+    prov_job_null = obs_loop.build_training_job(
+        ready_package_dir,
+        {**minimal_config, "tokenizer": None, "tokenizer_revision": None},
+        tmp_path / "prov-job-null",
+    )
+    assert prov_job_null["config"]["tokenizer"] is None
+    prov_job_other_rev = obs_loop.build_training_job(
+        ready_package_dir,
+        {**minimal_config, "base_model_revision": "rev-other"},
+        tmp_path / "prov-job-other-rev",
+    )
+    assert prov_job_other_rev["config_hash"] != prov_job_minimal["config_hash"]
+    assert prov_job_other_rev["job_id"] != prov_job_minimal["job_id"]
+
+    def _prov_trainer(name: str, mutate_src: str = "") -> list[str]:
+        path = tmp_path / f"prov-trainer-{name}.py"
+        path.write_text(
+            "import json, os, pathlib\n"
+            "job = json.loads(pathlib.Path(os.environ['BENCH_OBS_JOB_FILE']).read_text())\n"
+            "out = pathlib.Path(os.environ['BENCH_OBS_ADAPTER_DIR'])\n"
+            "cfg = job['config']\n"
+            "out.joinpath('weights.bin').write_bytes(b'weights:' + str(job['seed']).encode())\n"
+            "manifest = {\n"
+            "    'schema': 'bench-observation-adapter-manifest.v1',\n"
+            "    'base_model': cfg.get('base_model'),\n"
+            "    'base_model_revision': cfg.get('base_model_revision'),\n"
+            "    'adapter_format': cfg.get('adapter_format'),\n"
+            "    'tokenizer': cfg.get('tokenizer'),\n"
+            "    'tokenizer_revision': cfg.get('tokenizer_revision'),\n"
+            "    'peft_config': {'peft_type': 'LORA', 'r': 8, 'lora_alpha': 16},\n"
+            "}\n"
+            + mutate_src
+            + "out.joinpath('adapter_manifest.json').write_text("
+            "json.dumps(manifest, ensure_ascii=False, sort_keys=True) + '\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        return [sys.executable, str(path)]
+
+    prov_adapter_dir = tmp_path / "prov-adapter"
+    prov_run_dir = tmp_path / "prov-run"
+    prov_run = obs_loop.run_training_job(
+        prov_job_dir,
+        adapter_dir=prov_adapter_dir,
+        trainer_command=_prov_trainer("compliant"),
+        out_dir=prov_run_dir,
+        trainer_label="fixture-provenance-trainer",
+    )
+    manifest_bytes = (prov_adapter_dir / "adapter_manifest.json").read_bytes()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    assert prov_run["adapter_manifest_digest"] == manifest_digest
+    assert prov_run["evidence"]["adapter_manifest_digest"] == manifest_digest
+    assert prov_run["adapter"]["files"]["adapter_manifest.json"]["sha256"] == manifest_digest
+    assert prov_run["adapter"]["files"]["adapter_manifest.json"]["bytes"] == len(manifest_bytes)
+    assert prov_run["adapter_provenance"] == {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-29",
+        "tokenizer": "Qwen/Qwen3-8B-tokenizer",
+        "tokenizer_revision": "tok-v1",
+        "adapter_format": "peft-lora",
+        "peft_config": {"peft_type": "LORA", "r": 8, "lora_alpha": 16},
+    }
+    recomputed_adapter_digest = hashlib.sha256(
+        json.dumps(
+            {name: entry["sha256"] for name, entry in prov_run["adapter"]["files"].items()},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    assert recomputed_adapter_digest == prov_run["adapter"]["adapter_digest"]
+    assert prov_run["adapter"]["adapter_id"] == "obs-adapter-" + recomputed_adapter_digest[:16]
+    assert (prov_run_dir / "training_run.json").exists()
+
+    prov_run_replay = obs_loop.run_training_job(
+        prov_job_dir,
+        adapter_dir=tmp_path / "prov-adapter-replay",
+        trainer_command=_prov_trainer("compliant"),
+        out_dir=tmp_path / "prov-run-replay",
+        trainer_label="fixture-provenance-trainer",
+    )
+    for key in ("adapter_manifest_digest", "adapter_provenance", "run_id"):
+        assert prov_run_replay[key] == prov_run[key]
+    assert prov_run_replay["adapter"]["adapter_id"] == prov_run["adapter"]["adapter_id"]
+    assert prov_run_replay["adapter"]["adapter_digest"] == prov_run["adapter"]["adapter_digest"]
+
+    peft_variant_run = obs_loop.run_training_job(
+        prov_job_dir,
+        adapter_dir=tmp_path / "prov-adapter-peft-variant",
+        trainer_command=_prov_trainer(
+            "peft-variant",
+            "manifest['peft_config'] = {'peft_type': 'LORA', 'r': 16}\n",
+        ),
+        out_dir=tmp_path / "prov-run-peft-variant",
+    )
+    assert peft_variant_run["adapter"]["adapter_digest"] != prov_run["adapter"]["adapter_digest"]
+    assert peft_variant_run["adapter"]["adapter_id"] != prov_run["adapter"]["adapter_id"]
+    assert peft_variant_run["run_id"] != prov_run["run_id"]
+    assert peft_variant_run["adapter_manifest_digest"] != prov_run["adapter_manifest_digest"]
+    assert peft_variant_run["adapter_provenance"]["peft_config"] == {"peft_type": "LORA", "r": 16}
+
+    minimal_run = obs_loop.run_training_job(
+        prov_job_minimal_dir,
+        adapter_dir=tmp_path / "prov-adapter-minimal",
+        trainer_command=_prov_trainer("compliant"),
+        out_dir=tmp_path / "prov-run-minimal",
+    )
+    assert minimal_run["adapter_provenance"] == {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-29",
+        "tokenizer": None,
+        "tokenizer_revision": None,
+        "adapter_format": "peft-lora",
+        "peft_config": {"peft_type": "LORA", "r": 8, "lora_alpha": 16},
+    }
+
+    missing_manifest_trainer = tmp_path / "prov-trainer-missing.py"
+    missing_manifest_trainer.write_text(
+        "import json, os, pathlib\n"
+        "out = pathlib.Path(os.environ['BENCH_OBS_ADAPTER_DIR'])\n"
+        "out.joinpath('weights.bin').write_bytes(b'weights-only')\n",
+        encoding="utf-8",
+    )
+    invalid_json_trainer = tmp_path / "prov-trainer-invalid-json.py"
+    invalid_json_trainer.write_text(
+        "import os, pathlib\n"
+        "out = pathlib.Path(os.environ['BENCH_OBS_ADAPTER_DIR'])\n"
+        "out.joinpath('weights.bin').write_bytes(b'weights-only')\n"
+        "out.joinpath('adapter_manifest.json').write_text('{not-json', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    manifest_dir_trainer = tmp_path / "prov-trainer-manifest-dir.py"
+    manifest_dir_trainer.write_text(
+        "import os, pathlib\n"
+        "out = pathlib.Path(os.environ['BENCH_OBS_ADAPTER_DIR'])\n"
+        "out.joinpath('weights.bin').write_bytes(b'weights-only')\n"
+        "out.joinpath('adapter_manifest.json').mkdir()\n",
+        encoding="utf-8",
+    )
+    manifest_negative_cases = [
+        ("missing_manifest", [sys.executable, str(missing_manifest_trainer)]),
+        ("invalid_json", [sys.executable, str(invalid_json_trainer)]),
+        ("manifest_is_directory", [sys.executable, str(manifest_dir_trainer)]),
+        ("schema_mismatch", _prov_trainer("schema", "manifest['schema'] = 'other.v1'\n")),
+        ("missing_base_model", _prov_trainer("no-base", "manifest.pop('base_model')\n")),
+        ("missing_revision", _prov_trainer("no-rev", "manifest.pop('base_model_revision')\n")),
+        ("missing_format", _prov_trainer("no-format", "manifest.pop('adapter_format')\n")),
+        ("base_model_mismatch", _prov_trainer("base-mismatch", "manifest['base_model'] = 'Other/Model'\n")),
+        ("revision_mismatch", _prov_trainer("rev-mismatch", "manifest['base_model_revision'] = 'rev-other'\n")),
+        ("format_mismatch", _prov_trainer("format-mismatch", "manifest['adapter_format'] = 'peft-dora'\n")),
+        ("tokenizer_mismatch", _prov_trainer("tok-mismatch", "manifest['tokenizer'] = 'other-tokenizer'\n")),
+        (
+            "tokenizer_revision_mismatch",
+            _prov_trainer("tokrev-mismatch", "manifest['tokenizer_revision'] = 'tok-v2'\n"),
+        ),
+        ("bad_peft_config", _prov_trainer("bad-peft", "manifest['peft_config'] = 'qlora'\n")),
+        ("empty_optional_tokenizer", _prov_trainer("empty-tok", "manifest['tokenizer'] = ''\n")),
+    ]
+    for label, trainer_cmd in manifest_negative_cases:
+        neg_out = tmp_path / f"prov-run-neg-{label}"
+        with pytest.raises(obs_loop.TrainingLoopError) as manifest_exc:
+            obs_loop.run_training_job(
+                prov_job_dir,
+                adapter_dir=tmp_path / f"prov-adapter-neg-{label}",
+                trainer_command=trainer_cmd,
+                out_dir=neg_out,
+            )
+        assert manifest_exc.value.code == "ADAPTER_MANIFEST_INVALID", label
+        assert not (neg_out / "training_run.json").exists(), label
+
+    cli_manifest_neg_out = tmp_path / "prov-run-cli-neg"
+    cli_manifest_neg = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "run-training-job",
+            "--job",
+            str(prov_job_dir),
+            "--adapter-dir",
+            str(tmp_path / "prov-adapter-cli-neg"),
+            "--trainer-command",
+            f"{sys.executable} {missing_manifest_trainer}",
+            "--out",
+            str(cli_manifest_neg_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_manifest_neg.returncode == 1
+    assert "ADAPTER_MANIFEST_INVALID" in cli_manifest_neg.stderr
+    assert not (cli_manifest_neg_out / "training_run.json").exists()
+
+    prebuilt_dir = tmp_path / "prov-prebuilt-adapter"
+    prebuilt_dir.mkdir()
+    (prebuilt_dir / "weights.bin").write_bytes(b"prebuilt-weights")
+    (prebuilt_dir / "adapter_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": "bench-observation-adapter-manifest.v1",
+                "base_model": "Qwen/Qwen3-8B",
+                "base_model_revision": "rev-2026-12-29",
+                "adapter_format": "peft-lora",
+                "tokenizer": "Qwen/Qwen3-8B-tokenizer",
+                "tokenizer_revision": "tok-v1",
+                "peft_config": None,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    prebuilt_run = obs_loop.run_training_job(
+        prov_job_dir, adapter_dir=prebuilt_dir, out_dir=tmp_path / "prov-run-prebuilt"
+    )
+    assert prebuilt_run["trainer"]["mode"] == "prebuilt"
+    assert prebuilt_run["adapter_provenance"]["peft_config"] is None
+    assert prebuilt_run["adapter_manifest_digest"] == hashlib.sha256(
+        (prebuilt_dir / "adapter_manifest.json").read_bytes()
+    ).hexdigest()
+    prebuilt_no_manifest = tmp_path / "prov-prebuilt-no-manifest"
+    prebuilt_no_manifest.mkdir()
+    (prebuilt_no_manifest / "weights.bin").write_bytes(b"prebuilt-weights")
+    with pytest.raises(obs_loop.TrainingLoopError) as prebuilt_exc:
+        obs_loop.run_training_job(
+            prov_job_dir,
+            adapter_dir=prebuilt_no_manifest,
+            out_dir=tmp_path / "prov-run-prebuilt-no-manifest",
+        )
+    assert prebuilt_exc.value.code == "ADAPTER_MANIFEST_INVALID"
+    assert not (tmp_path / "prov-run-prebuilt-no-manifest" / "training_run.json").exists()
+    with pytest.raises(obs_loop.TrainingLoopError) as missing_dir_exc:
+        obs_loop.run_training_job(
+            prov_job_dir,
+            adapter_dir=tmp_path / "prov-adapter-does-not-exist",
+            out_dir=tmp_path / "prov-run-missing-dir",
+        )
+    assert missing_dir_exc.value.code == "ADAPTER_MISSING"
+
+    # Registry provenance: apply-eval-gate exposes provenance; validate-adapter-registry checks named tampering.
+    obs_loop.build_eval_report(
+        prov_run_dir, eval_set_path, results_good, tmp_path / "prov-report-good.json"
+    )
+    prov_registry = tmp_path / "prov-registry"
+    prov_gate_fail_path = tmp_path / "prov-gate-fail.json"
+    prov_gate_fail_path.write_text(json.dumps(gate_fail), encoding="utf-8")
+    prov_gate_pass_path = tmp_path / "prov-gate-pass.json"
+    prov_gate_pass_path.write_text(json.dumps(gate_pass), encoding="utf-8")
+    prov_gate_drop_path = tmp_path / "prov-gate-drop.json"
+    prov_gate_drop_path.write_text(json.dumps(gate_drop), encoding="utf-8")
+
+    prov_fresh_blocked = obs_loop.apply_adapter_gate(
+        prov_registry, prov_run_dir, tmp_path / "prov-report-good.json", prov_gate_fail_path
+    )
+    assert prov_fresh_blocked["passed"] is False and prov_fresh_blocked["applied"] is False
+    assert prov_fresh_blocked["active"] is None
+    assert prov_fresh_blocked["audit_event"]["event"] == "promotion_blocked"
+    assert prov_fresh_blocked["audit_event"]["seq"] == 1
+    assert not (prov_registry / "adapters").exists()
+    assert not (prov_registry / "active.json").exists()
+
+    prov_promoted = obs_loop.apply_adapter_gate(
+        prov_registry, prov_run_dir, tmp_path / "prov-report-good.json", prov_gate_pass_path
+    )
+    prov_adapter_id = prov_run["adapter"]["adapter_id"]
+    prov_record_file = prov_registry / "adapters" / f"{prov_adapter_id}.json"
+    prov_record = json.loads(prov_record_file.read_text(encoding="utf-8"))
+    four_a = {
+        "base_model": prov_run["adapter_provenance"]["base_model"],
+        "base_model_revision": prov_run["adapter_provenance"]["base_model_revision"],
+        "adapter_format": prov_run["adapter_provenance"]["adapter_format"],
+        "adapter_manifest_digest": prov_run["adapter_manifest_digest"],
+    }
+    for key, value in four_a.items():
+        assert prov_record[key] == value
+        assert prov_promoted["active"][key] == value
+        assert json.loads((prov_registry / "active.json").read_text(encoding="utf-8"))[key] == value
+    assert prov_record["tokenizer"] == prov_run["adapter_provenance"]["tokenizer"]
+    assert prov_record["tokenizer_revision"] == prov_run["adapter_provenance"]["tokenizer_revision"]
+    assert prov_record["peft_config"] == prov_run["adapter_provenance"]["peft_config"]
+    assert prov_promoted["audit_event"]["event"] == "adapter_registered"
+    assert prov_promoted["audit_event"]["seq"] == 2
+
+    prov_job_b_dir = tmp_path / "prov-job-b"
+    obs_loop.build_training_job(ready_package_dir, {**provenance_config, "seed": 8}, prov_job_b_dir)
+    prov_run_b_dir = tmp_path / "prov-run-b"
+    prov_run_b = obs_loop.run_training_job(
+        prov_job_b_dir,
+        adapter_dir=tmp_path / "prov-adapter-b",
+        trainer_command=_prov_trainer("compliant"),
+        out_dir=prov_run_b_dir,
+    )
+    four_b = {
+        "base_model": prov_run_b["adapter_provenance"]["base_model"],
+        "base_model_revision": prov_run_b["adapter_provenance"]["base_model_revision"],
+        "adapter_format": prov_run_b["adapter_provenance"]["adapter_format"],
+        "adapter_manifest_digest": prov_run_b["adapter_manifest_digest"],
+    }
+    prov_report_b_low = obs_loop.build_eval_report(
+        prov_run_b_dir, eval_set_path, results_low, tmp_path / "prov-report-b-low.json"
+    )
+    obs_loop.build_eval_report(
+        prov_run_b_dir, eval_set_path, results_good, tmp_path / "prov-report-b-good.json"
+    )
+    prov_blocked = obs_loop.apply_adapter_gate(
+        prov_registry, prov_run_b_dir, tmp_path / "prov-report-b-low.json", prov_gate_drop_path
+    )
+    assert prov_blocked["passed"] is False and prov_blocked["applied"] is False
+    assert prov_blocked["active"]["adapter_id"] == prov_adapter_id
+    assert prov_blocked["audit_event"]["event"] == "promotion_blocked"
+    assert prov_blocked["audit_event"]["seq"] == 3
+    for key, value in four_a.items():
+        assert prov_blocked["audit_event"]["rollback_basis"][key] == value
+        assert prov_blocked["audit_event"]["preserved_active"][key] == value
+        assert json.loads((prov_registry / "active.json").read_text(encoding="utf-8"))[key] == value
+
+    prov_promoted_b = obs_loop.apply_adapter_gate(
+        prov_registry, prov_run_b_dir, tmp_path / "prov-report-b-good.json", prov_gate_drop_path
+    )
+    prov_adapter_b_id = prov_run_b["adapter"]["adapter_id"]
+    assert prov_promoted_b["applied"] is True
+    assert prov_promoted_b["active"]["adapter_id"] == prov_adapter_b_id
+    assert prov_promoted_b["active"]["previous_adapter_id"] == prov_adapter_id
+    assert prov_promoted_b["audit_event"]["event"] == "adapter_promoted"
+    assert prov_promoted_b["audit_event"]["seq"] == 4
+    for key, value in four_b.items():
+        assert prov_promoted_b["active"][key] == value
+        assert json.loads((prov_registry / "active.json").read_text(encoding="utf-8"))[key] == value
+    for key, value in four_a.items():
+        assert prov_promoted_b["audit_event"]["rollback_basis"][key] == value
+
+    prov_rollback = obs_loop.rollback_adapter(prov_registry, reason="provenance-rollback")
+    assert prov_rollback["active"]["adapter_id"] == prov_adapter_id
+    for key, value in four_a.items():
+        assert prov_rollback["active"][key] == value
+        assert json.loads((prov_registry / "active.json").read_text(encoding="utf-8"))[key] == value
+
+    prov_status = obs_loop.registry_status(prov_registry)
+    assert prov_status["valid"] is True
+    assert prov_status["active"]["adapter_id"] == prov_adapter_id
+    for key, value in four_a.items():
+        assert prov_status["active"][key] == value
+    assert len(prov_status["adapters"]) == 2
+    status_adapters = {item["adapter_id"]: item for item in prov_status["adapters"]}
+    for key, value in four_a.items():
+        assert status_adapters[prov_adapter_id][key] == value
+    for key, value in four_b.items():
+        assert status_adapters[prov_adapter_b_id][key] == value
+    audit = prov_status["audit"]
+    assert [event["event"] for event in audit] == [
+        "promotion_blocked",
+        "adapter_registered",
+        "promotion_blocked",
+        "adapter_promoted",
+        "adapter_rolled_back",
+    ]
+    assert [event["seq"] for event in audit] == [1, 2, 3, 4, 5]
+
+    prov_validation = obs_loop.validate_adapter_registry(prov_registry)
+    assert prov_validation["valid"] is True
+    assert prov_validation["failed_checks"] == []
+    check_by_name = {check["name"]: check["ok"] for check in prov_validation["checks"]}
+    for adapter_id in (prov_adapter_id, prov_adapter_b_id):
+        assert check_by_name[f"adapter_provenance_present:{adapter_id}"] is True
+        assert check_by_name[f"adapter_manifest_digest_matches:{adapter_id}"] is True
+        assert check_by_name[f"adapter_files_digest_matches:{adapter_id}"] is True
+    assert check_by_name["active_provenance_matches"] is True
+
+    cli_validate_registry = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "validate-adapter-registry",
+            "--registry",
+            str(prov_registry),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_validate_registry.returncode == 0, cli_validate_registry.stderr
+    cli_validate_payload = json.loads(cli_validate_registry.stdout)
+    for key in (
+        "valid",
+        "failed_checks",
+        "checks",
+        "active",
+        "adapter_count",
+        "audit_count",
+        "warnings",
+    ):
+        assert key in cli_validate_payload
+    assert cli_validate_payload["valid"] is True
+    assert cli_validate_payload["adapter_count"] == 2
+    assert cli_validate_payload["audit_count"] == 5
+
+    def _tampered_registry(name: str) -> Path:
+        dst = tmp_path / f"prov-registry-tampered-{name}"
+        shutil.copytree(prov_registry, dst)
+        return dst
+
+    def _assert_invalid_registry(reg_dir: Path, expected_check: str) -> dict:
+        result = obs_loop.validate_adapter_registry(reg_dir)
+        assert result["valid"] is False
+        assert expected_check in result["failed_checks"]
+        cli = subprocess.run(
+            [
+                sys.executable,
+                "scripts/bench_obs.py",
+                "validate-adapter-registry",
+                "--registry",
+                str(reg_dir),
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert cli.returncode == 1, cli.stderr
+        cli_payload = json.loads(cli.stdout)
+        assert cli_payload["valid"] is False
+        assert cli_payload["failed_checks"] == result["failed_checks"]
+        status_cli = subprocess.run(
+            [
+                sys.executable,
+                "scripts/bench_obs.py",
+                "adapter-status",
+                "--registry",
+                str(reg_dir),
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert status_cli.returncode == 1, status_cli.stderr
+        status_payload = json.loads(status_cli.stdout)
+        assert status_payload["valid"] is False
+        assert status_payload["failed_checks"] == result["failed_checks"]
+        return result
+
+    def _write_record(reg_dir: Path, adapter_id: str, record: dict) -> None:
+        (reg_dir / "adapters" / f"{adapter_id}.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    for field in ("base_model", "base_model_revision", "adapter_format", "adapter_manifest_digest"):
+        reg = _tampered_registry(f"missing-{field}")
+        record_path = reg / "adapters" / f"{prov_adapter_id}.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record.pop(field)
+        _write_record(reg, prov_adapter_id, record)
+        _assert_invalid_registry(reg, f"adapter_provenance_present:{prov_adapter_id}")
+
+    reg = _tampered_registry("tampered-manifest-digest")
+    record_path = reg / "adapters" / f"{prov_adapter_id}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["adapter_manifest_digest"] = "f" * 64
+    assert record["adapter_manifest_digest"] != prov_run["adapter_manifest_digest"]
+    _write_record(reg, prov_adapter_id, record)
+    _assert_invalid_registry(reg, f"adapter_manifest_digest_matches:{prov_adapter_id}")
+
+    reg = _tampered_registry("tampered-manifest-file-digest")
+    record_path = reg / "adapters" / f"{prov_adapter_id}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["adapter_files"]["adapter_manifest.json"]["sha256"] = "0" * 64
+    _write_record(reg, prov_adapter_id, record)
+    tampered_manifest_result = _assert_invalid_registry(
+        reg, f"adapter_manifest_digest_matches:{prov_adapter_id}"
+    )
+    assert f"adapter_files_digest_matches:{prov_adapter_id}" in tampered_manifest_result["failed_checks"]
+
+    reg = _tampered_registry("tampered-other-file-digest")
+    record_path = reg / "adapters" / f"{prov_adapter_id}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["adapter_files"]["weights.bin"]["sha256"] = "1" * 64
+    _write_record(reg, prov_adapter_id, record)
+    tampered_other_result = _assert_invalid_registry(
+        reg, f"adapter_files_digest_matches:{prov_adapter_id}"
+    )
+    assert f"adapter_manifest_digest_matches:{prov_adapter_id}" not in tampered_other_result["failed_checks"]
+
+    for field in ("base_model", "base_model_revision", "adapter_format", "adapter_manifest_digest"):
+        reg = _tampered_registry(f"active-{field}")
+        active_path = reg / "active.json"
+        active_doc = json.loads(active_path.read_text(encoding="utf-8"))
+        active_doc[field] = "a" * 64 if field == "adapter_manifest_digest" else "tampered-model"
+        active_path.write_text(
+            json.dumps(active_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        _assert_invalid_registry(reg, "active_provenance_matches")
+
+    gate_neg_registry = tmp_path / "prov-registry-gate-neg"
+    shutil.copytree(prov_registry, gate_neg_registry)
+    adapters_before = sorted(p.name for p in (gate_neg_registry / "adapters").glob("*.json"))
+    active_before = (gate_neg_registry / "active.json").read_bytes()
+    audit_before = (gate_neg_registry / "audit.jsonl").read_text(encoding="utf-8")
+
+    def _run_copy(name: str, mutate) -> Path:
+        run_copy_dir = tmp_path / f"prov-run-copy-{name}"
+        run_copy_dir.mkdir()
+        run_doc = json.loads((prov_run_dir / "training_run.json").read_text(encoding="utf-8"))
+        mutate(run_doc)
+        (run_copy_dir / "training_run.json").write_text(
+            json.dumps(run_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return run_copy_dir
+
+    gate_neg_cases = [
+        ("missing-digest", lambda doc: doc.pop("adapter_manifest_digest")),
+        ("missing-provenance", lambda doc: doc.pop("adapter_provenance")),
+        (
+            "incomplete-provenance",
+            lambda doc: doc["adapter_provenance"].pop("adapter_format"),
+        ),
+        ("digest-mismatch", lambda doc: doc.__setitem__("adapter_manifest_digest", "e" * 64)),
+    ]
+    for label, mutate in gate_neg_cases:
+        run_copy_dir = _run_copy(label, mutate)
+        with pytest.raises(obs_loop.TrainingLoopError) as gate_exc:
+            obs_loop.apply_adapter_gate(
+                gate_neg_registry,
+                run_copy_dir,
+                tmp_path / "prov-report-good.json",
+                prov_gate_pass_path,
+            )
+        assert gate_exc.value.code == "ADAPTER_MANIFEST_INVALID", label
+        assert sorted(p.name for p in (gate_neg_registry / "adapters").glob("*.json")) == adapters_before
+        assert (gate_neg_registry / "active.json").read_bytes() == active_before
+        assert (gate_neg_registry / "audit.jsonl").read_text(encoding="utf-8") == audit_before
+
+    gate_neg_run_dir = _run_copy(
+        "cli-digest-mismatch", lambda doc: doc.__setitem__("adapter_manifest_digest", "e" * 64)
+    )
+    cli_gate_neg = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "apply-eval-gate",
+            "--registry",
+            str(gate_neg_registry),
+            "--run",
+            str(gate_neg_run_dir),
+            "--report",
+            str(tmp_path / "prov-report-good.json"),
+            "--gate",
+            str(prov_gate_pass_path),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_gate_neg.returncode == 1
+    assert "ADAPTER_MANIFEST_INVALID" in cli_gate_neg.stderr
+    assert sorted(p.name for p in (gate_neg_registry / "adapters").glob("*.json")) == adapters_before
+    assert (gate_neg_registry / "active.json").read_bytes() == active_before
+
     # Training readiness gate: blockers vs informational checks, policy overrides, legacy/no-message exports and CLI exit codes.
     readiness_blocked = obs_export.assess_training_readiness(base_dir)
     assert readiness_blocked["schema"] == obs_export.TRAINING_READINESS_SCHEMA
@@ -6844,3 +7493,939 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert inc_manifest["counts"]["spawn_executions"] == 1
     assert [s["spawn_execution_id"] for s in incremental["spawn_executions"]] == ["exec-4"]
     assert inc_manifest["filters"]["parent_dataset_id"] == "obs-train-parent-v15"
+
+
+# ---------------------------------------------------------------------------
+# held-out eval set (pkt-003): deterministic export, validation, report binding
+# ---------------------------------------------------------------------------
+
+_HELDOUT_EVAL_CHECK_NAMES = [
+    "package_valid",
+    "eval_set_manifest_exists",
+    "eval_set_manifest_json_parse",
+    "eval_set_manifest_schema",
+    "eval_set_file_exists",
+    "eval_set_file_sha256",
+    "eval_set_file_bytes",
+    "eval_set_jsonl_parse",
+    "eval_rows_schema",
+    "eval_rows_unique_sample_keys",
+    "eval_set_digest_matches_manifest",
+    "manifest_row_count_matches",
+    "manifest_ability_keys_match",
+    "manifest_samples_by_ability_match",
+    "manifest_binds_package",
+    "manifest_split_is_test",
+    "no_train_validation_leakage",
+    "eval_rows_known_in_package_test_split",
+    "eval_rows_cover_test_split",
+]
+
+
+def _heldout_eval_row(sample_key, split, ability_id, version):
+    return {
+        "sample_key": sample_key,
+        "split": split,
+        "ability": {"ability_id": ability_id, "version": version, "digest": "sha256:" + "0" * 64},
+        "group_key": f"group-{sample_key}",
+        "prompt": f"prompt-{sample_key}",
+        "response": f"response-{sample_key}",
+        "messages": [
+            {"role": "user", "content": f"prompt-{sample_key}"},
+            {"role": "assistant", "content": f"response-{sample_key}"},
+        ],
+        "fidelity": {
+            "turns_observed": 1,
+            "turns_returned": 1,
+            "turns_omitted": 0,
+            "evidence_items_observed": 0,
+            "evidence_items_returned": 0,
+            "evidence_items_omitted": 0,
+            "transcript_truncated": False,
+            "evidence_truncated": False,
+        },
+    }
+
+
+def _heldout_eval_default_splits():
+    return {
+        "train": [
+            _heldout_eval_row("train-1", "train", "ability-alpha", "1.0.0"),
+            _heldout_eval_row("train-2", "train", "ability-beta", "1.0.0"),
+        ],
+        "validation": [
+            _heldout_eval_row("val-1", "validation", "ability-alpha", "1.0.0"),
+        ],
+        "test": [
+            # Intentionally unsorted with two ability versions to assert deterministic ordering.
+            _heldout_eval_row("test-c", "test", "local-ops-smoke", "1.0.1"),
+            _heldout_eval_row("test-a", "test", "ability-alpha", "1.0.0"),
+            _heldout_eval_row("test-b", "test", "local-ops-smoke", "1.0.0"),
+        ],
+    }
+
+
+def _heldout_eval_write_package(package_dir, splits, *, readiness="ready"):
+    """Write a minimal legacy-format package fixture that passes validate_training_package."""
+    package_dir = Path(package_dir)
+    package_dir.mkdir(parents=True, exist_ok=True)
+    split_names = ("train", "validation", "test")
+    all_rows = []
+    files = {}
+    split_shas = {}
+    for split in split_names:
+        rows = list(splits.get(split, []))
+        all_rows.extend(rows)
+        text = "".join(
+            json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+            for row in rows
+        )
+        raw = text.encode("utf-8")
+        rel = f"splits/{split}.jsonl"
+        path = package_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        sha = hashlib.sha256(raw).hexdigest()
+        split_shas[split] = sha
+        files[rel] = {
+            "bytes": len(raw),
+            "format": "jsonl",
+            "rows": len(rows),
+            "sha256": sha,
+            "split": split,
+        }
+    sft_shas = {}
+    for split in split_names:
+        rows = [{"messages": row.get("messages")} for row in splits.get(split, [])]
+        text = "".join(
+            json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+            for row in rows
+        )
+        raw = text.encode("utf-8")
+        rel = f"sft/{split}.jsonl"
+        path = package_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        sha = hashlib.sha256(raw).hexdigest()
+        sft_shas[split] = sha
+        files[rel] = {
+            "bytes": len(raw),
+            "format": "jsonl",
+            "rows": len(rows),
+            "sha256": sha,
+            "split": split,
+        }
+    dataset_id = "obs-train-heldout-eval-fixture"
+    manifest_digest = {"training_rows_jsonl": "sha256:" + "1" * 64}
+    seed = {
+        "schema": obs_export.TRAINING_PACKAGE_SCHEMA,
+        "source_dataset_id": dataset_id,
+        "source_manifest_digest": manifest_digest,
+        "split_files_sha256": split_shas,
+        "sft_files_sha256": sft_shas,
+    }
+    package_id = "obs-pkg-" + hashlib.sha256(
+        json.dumps(seed, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    card_raw = f"# heldout eval fixture package\n\npackage_id: {package_id}\n".encode("utf-8")
+    (package_dir / "dataset_card.md").write_bytes(card_raw)
+    files["dataset_card.md"] = {
+        "bytes": len(card_raw),
+        "format": "markdown",
+        "sha256": hashlib.sha256(card_raw).hexdigest(),
+    }
+    manifest = {
+        "schema": obs_export.TRAINING_PACKAGE_SCHEMA,
+        "package_id": package_id,
+        "source": {
+            "dataset_id": dataset_id,
+            "manifest_digest": manifest_digest,
+            "validation": {"valid": True},
+        },
+        "files": files,
+        "counts": {
+            "total_rows": len(all_rows),
+            "by_split": {split: len(splits.get(split, [])) for split in split_names},
+        },
+        "split_coverage": obs_export._split_coverage_summary(all_rows, 0),
+        "training_leakage": obs_export._training_leakage_summary(all_rows),
+        "fidelity": obs_export._training_row_fidelity_summary(all_rows),
+    }
+    if readiness == "ready":
+        manifest["readiness"] = {
+            "schema": obs_export.TRAINING_READINESS_SCHEMA,
+            "status": "ready",
+            "ready": True,
+            "failed_blockers": [],
+            "warnings": [],
+        }
+    elif isinstance(readiness, dict):
+        manifest["readiness"] = readiness
+    (package_dir / "package_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return package_dir
+
+
+def _heldout_eval_write_rows(eval_dir, rows):
+    text = "".join(
+        json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+        for row in rows
+    )
+    (Path(eval_dir) / "eval_set.jsonl").write_text(text, encoding="utf-8")
+
+
+def _heldout_eval_patch_manifest(eval_dir, mutator):
+    path = Path(eval_dir) / "eval_set_manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    mutator(manifest)
+    path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _heldout_eval_make_run(tmp_path, name, manifest):
+    run_dir = tmp_path / name
+    adapter_dir = tmp_path / f"{name}-adapter"
+    adapter_dir.mkdir(parents=True, exist_ok=True)
+    (adapter_dir / "adapter_model.bin").write_bytes(b"heldout-eval-adapter")
+    files, adapter_digest = obs_loop._adapter_files(adapter_dir)
+    adapter_id = "obs-adapter-" + adapter_digest[:16]
+    run = {
+        "schema": obs_loop.TRAINING_RUN_SCHEMA,
+        "run_id": "obs-run-heldouteval001",
+        "job_id": "obs-job-heldouteval001",
+        "status": "completed",
+        "package": {
+            "package_id": manifest["package_id"],
+            "dataset_id": manifest["dataset_id"],
+            "package_manifest_sha256": manifest["package_manifest_sha256"],
+        },
+        "config_hash": "cfg-heldout-eval",
+        "seed": 42,
+        "adapter": {"adapter_id": adapter_id, "adapter_digest": adapter_digest, "files": files},
+        "adapter_dir": str(adapter_dir),
+    }
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "training_run.json").write_text(
+        json.dumps(run, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return run_dir, run
+
+
+def test_heldout_eval_export_manifest_repeatability_and_validation(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    validation = obs_export.validate_training_package(package_dir)
+    assert validation["valid"] is True, validation["failed_checks"]
+
+    package_manifest_raw = (package_dir / "package_manifest.json").read_bytes()
+    package_manifest = json.loads(package_manifest_raw.decode("utf-8"))
+    package_manifest_sha = hashlib.sha256(package_manifest_raw).hexdigest()
+
+    out1 = tmp_path / "eval-out-1"
+    out2 = tmp_path / "eval-out-2"
+    result1 = obs_loop.export_eval_set(package_dir, out1)
+    result2 = obs_loop.export_eval_set(package_dir, out2)
+
+    assert result1["schema"] == obs_loop.EVAL_SET_EXPORT_SCHEMA == "bench-observation-eval-set-export.v1"
+    assert result1["package_id"] == package_manifest["package_id"]
+    assert result1["dataset_id"] == package_manifest["source"]["dataset_id"]
+    assert result1["package_manifest_sha256"] == package_manifest_sha
+    assert result1["split"] == "test"
+    assert result1["row_count"] == 3
+    assert result1["ability_keys"] == [
+        "ability-alpha@1.0.0",
+        "local-ops-smoke@1.0.0",
+        "local-ops-smoke@1.0.1",
+    ]
+    assert result1["out_dir"] == str(out1.resolve())
+    assert result1["eval_set_path"] == str(out1.resolve() / "eval_set.jsonl")
+    assert result1["manifest_path"] == str(out1.resolve() / "eval_set_manifest.json")
+    assert result2["out_dir"] == str(out2.resolve())
+
+    eval1 = (out1 / "eval_set.jsonl").read_bytes()
+    eval2 = (out2 / "eval_set.jsonl").read_bytes()
+    man1 = (out1 / "eval_set_manifest.json").read_bytes()
+    man2 = (out2 / "eval_set_manifest.json").read_bytes()
+    assert eval1 == eval2
+    assert man1 == man2
+    assert hashlib.sha256(eval1).hexdigest() == result1["eval_set_sha256"]
+    assert hashlib.sha256(man1).hexdigest() == result1["eval_set_manifest_sha256"]
+    assert result2["eval_set_sha256"] == result1["eval_set_sha256"]
+    assert result2["eval_set_digest"] == result1["eval_set_digest"]
+    assert result2["eval_set_manifest_sha256"] == result1["eval_set_manifest_sha256"]
+
+    lines = eval1.decode("utf-8").splitlines()
+    assert eval1.endswith(b"\n")
+    assert len(lines) == 3
+    rows = [json.loads(line) for line in lines]
+    assert [row["sample_key"] for row in rows] == ["test-a", "test-b", "test-c"]
+    for line, row in zip(lines, rows):
+        assert set(row) == {"sample_key", "ability_id", "ability_version"}
+        assert line == json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        assert all(isinstance(row[key], str) and row[key].strip() for key in row)
+    assert rows[0] == {"sample_key": "test-a", "ability_id": "ability-alpha", "ability_version": "1.0.0"}
+    assert rows[1] == {"sample_key": "test-b", "ability_id": "local-ops-smoke", "ability_version": "1.0.0"}
+    assert rows[2] == {"sample_key": "test-c", "ability_id": "local-ops-smoke", "ability_version": "1.0.1"}
+    assert b"messages" not in eval1 and b"response" not in eval1 and b"prompt" not in eval1
+
+    _norm_rows, _by_key, file_meta = obs_loop.load_eval_set(out1 / "eval_set.jsonl")
+    manifest = json.loads(man1.decode("utf-8"))
+    assert manifest["schema"] == "bench-observation-eval-set-manifest.v1"
+    assert manifest["package_id"] == package_manifest["package_id"]
+    assert manifest["dataset_id"] == package_manifest["source"]["dataset_id"]
+    assert manifest["package_manifest_sha256"] == package_manifest_sha
+    assert manifest["split"] == "test"
+    assert manifest["row_count"] == 3
+    assert manifest["ability_keys"] == [
+        "ability-alpha@1.0.0",
+        "local-ops-smoke@1.0.0",
+        "local-ops-smoke@1.0.1",
+    ]
+    assert manifest["samples_by_ability"] == {
+        "ability-alpha@1.0.0": 1,
+        "local-ops-smoke@1.0.0": 1,
+        "local-ops-smoke@1.0.1": 1,
+    }
+    assert manifest["eval_set"] == {
+        "file": "eval_set.jsonl",
+        "rows": 3,
+        "bytes": len(eval1),
+        "sha256": hashlib.sha256(eval1).hexdigest(),
+        "digest": file_meta["digest"],
+    }
+    assert result1["eval_set_digest"] == file_meta["digest"]
+    assert isinstance(manifest["policy"], dict) and manifest["policy"]
+    manifest_text = man1.decode("utf-8")
+    assert "generated_at" not in manifest_text and "created_at" not in manifest_text
+    assert str(tmp_path) not in manifest_text
+    assert manifest_text == json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+    report = obs_loop.validate_eval_set(package_dir, out1)
+    assert report["schema"] == "bench-observation-eval-set-validation.v1"
+    assert report["valid"] is True
+    assert report["failed_checks"] == []
+    assert report["errors"] == []
+    assert [c["name"] for c in report["checks"]] == _HELDOUT_EVAL_CHECK_NAMES
+    assert all(c["ok"] is True for c in report["checks"])
+    assert report["package_id"] == package_manifest["package_id"]
+    assert report["dataset_id"] == package_manifest["source"]["dataset_id"]
+    assert report["package_manifest_sha256"] == package_manifest_sha
+    assert report["eval_set_manifest_sha256"] == hashlib.sha256(man1).hexdigest()
+    assert report["split"] == "test"
+    assert report["row_count"] == 3
+    assert report["ability_keys"] == manifest["ability_keys"]
+
+    # CLI surface: export-eval-set and validate-eval-set stream/exit contracts.
+    repo_root = Path(__file__).resolve().parents[1]
+    cli_out = tmp_path / "eval-out-cli"
+    cli_export = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "export-eval-set",
+            "--package",
+            str(package_dir),
+            "--out",
+            str(cli_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_export.returncode == 0, cli_export.stderr
+    cli_summary = json.loads(cli_export.stdout)
+    assert cli_summary["schema"] == "bench-observation-eval-set-export.v1"
+    assert cli_summary["eval_set_sha256"] == result1["eval_set_sha256"]
+    assert cli_summary["eval_set_digest"] == result1["eval_set_digest"]
+    assert cli_summary["eval_set_manifest_sha256"] == result1["eval_set_manifest_sha256"]
+    assert (cli_out / "eval_set.jsonl").read_bytes() == eval1
+    assert (cli_out / "eval_set_manifest.json").read_bytes() == man1
+
+    cli_validate = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "validate-eval-set",
+            "--package",
+            str(package_dir),
+            "--eval-set",
+            str(cli_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_validate.returncode == 0, cli_validate.stderr
+    cli_validation = json.loads(cli_validate.stdout)
+    assert cli_validation["valid"] is True
+    assert cli_validation["failed_checks"] == []
+
+    # Non-ready packages (legacy without readiness block, blocked readiness) are rejected before writing.
+    legacy_pkg = _heldout_eval_write_package(
+        tmp_path / "pkg-legacy", _heldout_eval_default_splits(), readiness=None
+    )
+    assert obs_export.validate_training_package(legacy_pkg)["valid"] is True
+    legacy_out = tmp_path / "legacy-out"
+    with pytest.raises(obs_loop.TrainingLoopError) as legacy_exc:
+        obs_loop.export_eval_set(legacy_pkg, legacy_out)
+    assert legacy_exc.value.code == "PACKAGE_NOT_READY"
+    assert not legacy_out.exists()
+    cli_not_ready = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "export-eval-set",
+            "--package",
+            str(legacy_pkg),
+            "--out",
+            str(legacy_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_not_ready.returncode == 1
+    assert "PACKAGE_NOT_READY" in cli_not_ready.stderr
+    assert not legacy_out.exists()
+
+    blocked_pkg = _heldout_eval_write_package(
+        tmp_path / "pkg-blocked",
+        _heldout_eval_default_splits(),
+        readiness={
+            "schema": obs_export.TRAINING_READINESS_SCHEMA,
+            "status": "blocked",
+            "ready": False,
+            "failed_blockers": ["cross_split_leakage"],
+            "warnings": [],
+        },
+    )
+    blocked_out = tmp_path / "blocked-out"
+    with pytest.raises(obs_loop.TrainingLoopError) as blocked_exc:
+        obs_loop.export_eval_set(blocked_pkg, blocked_out)
+    assert blocked_exc.value.code == "PACKAGE_NOT_READY"
+    assert not blocked_out.exists()
+
+    # Package missing / invalid.
+    missing_out = tmp_path / "missing-out"
+    with pytest.raises(obs_loop.TrainingLoopError) as missing_exc:
+        obs_loop.export_eval_set(tmp_path / "pkg-does-not-exist", missing_out)
+    assert missing_exc.value.code == "PACKAGE_MISSING"
+    assert not missing_out.exists()
+
+    bad_pkg = tmp_path / "pkg-invalid"
+    shutil.copytree(package_dir, bad_pkg)
+    with (bad_pkg / "splits" / "train.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(" ")
+    bad_out = tmp_path / "invalid-out"
+    with pytest.raises(obs_loop.TrainingLoopError) as invalid_exc:
+        obs_loop.export_eval_set(bad_pkg, bad_out)
+    assert invalid_exc.value.code == "PACKAGE_INVALID"
+    assert not bad_out.exists()
+    cli_invalid = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "export-eval-set",
+            "--package",
+            str(bad_pkg),
+            "--out",
+            str(bad_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_invalid.returncode == 1
+    assert "PACKAGE_INVALID" in cli_invalid.stderr
+    assert not bad_out.exists()
+
+    # Zero-row test split and missing ability fields are EVAL_SET_INVALID and never write artifacts.
+    empty_splits = _heldout_eval_default_splits()
+    empty_splits["test"] = []
+    empty_pkg = _heldout_eval_write_package(tmp_path / "pkg-empty-test", empty_splits)
+    assert obs_export.validate_training_package(empty_pkg)["valid"] is True
+    empty_out = tmp_path / "empty-test-out"
+    with pytest.raises(obs_loop.TrainingLoopError) as empty_exc:
+        obs_loop.export_eval_set(empty_pkg, empty_out)
+    assert empty_exc.value.code == "EVAL_SET_INVALID"
+    assert not empty_out.exists()
+
+    no_ability_splits = _heldout_eval_default_splits()
+    no_ability_splits["test"][0]["ability"] = {"ability_id": "local-ops-smoke"}
+    no_ability_pkg = _heldout_eval_write_package(tmp_path / "pkg-no-ability-version", no_ability_splits)
+    assert obs_export.validate_training_package(no_ability_pkg)["valid"] is True
+    no_ability_out = tmp_path / "no-ability-out"
+    with pytest.raises(obs_loop.TrainingLoopError) as no_ability_exc:
+        obs_loop.export_eval_set(no_ability_pkg, no_ability_out)
+    assert no_ability_exc.value.code == "EVAL_SET_INVALID"
+    assert not no_ability_out.exists()
+
+
+def test_heldout_eval_validation_rejects_leakage_unknown_and_tamper(tmp_path):
+    import shutil
+
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    good_dir = tmp_path / "eval-good"
+    obs_loop.export_eval_set(package_dir, good_dir)
+    manifest = json.loads((good_dir / "eval_set_manifest.json").read_text(encoding="utf-8"))
+
+    def codes(report):
+        return [entry["code"] for entry in report["errors"]]
+
+    def error_entry(report, code):
+        return next(entry for entry in report["errors"] if entry["code"] == code)
+
+    def failed(report):
+        return set(report["failed_checks"])
+
+    base_rows = [
+        json.loads(line)
+        for line in (good_dir / "eval_set.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+
+    # Leakage: replacing a test row with a validation/train sample_key must surface
+    # EVAL_SET_LEAKAGE even though the raw file digest also mismatches (EVAL_SET_INVALID kept too).
+    for leak_key in ("val-1", "train-1"):
+        leak_dir = tmp_path / f"eval-leak-{leak_key}"
+        shutil.copytree(good_dir, leak_dir)
+        leak_rows = [row for row in base_rows if row["sample_key"] != "test-a"]
+        leak_rows.append(
+            {"sample_key": leak_key, "ability_id": "ability-alpha", "ability_version": "1.0.0"}
+        )
+        _heldout_eval_write_rows(leak_dir, leak_rows)
+        report = obs_loop.validate_eval_set(package_dir, leak_dir)
+        assert report["valid"] is False
+        assert "no_train_validation_leakage" in failed(report)
+        assert "EVAL_SET_LEAKAGE" in codes(report)
+        assert "EVAL_SET_INVALID" in codes(report)
+        assert error_entry(report, "EVAL_SET_LEAKAGE")["sample_keys"] == [leak_key]
+
+    # Unknown sample_key: EVAL_SET_INVALID, never EVAL_SET_LEAKAGE.
+    unknown_dir = tmp_path / "eval-unknown"
+    shutil.copytree(good_dir, unknown_dir)
+    unknown_rows = [row for row in base_rows if row["sample_key"] != "test-a"]
+    unknown_rows.append(
+        {"sample_key": "unknown-sample", "ability_id": "ability-alpha", "ability_version": "1.0.0"}
+    )
+    _heldout_eval_write_rows(unknown_dir, unknown_rows)
+    report = obs_loop.validate_eval_set(package_dir, unknown_dir)
+    assert report["valid"] is False
+    assert "EVAL_SET_LEAKAGE" not in codes(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+    assert "eval_rows_known_in_package_test_split" in failed(report)
+    assert "eval_rows_cover_test_split" in failed(report)
+    assert error_entry(report, "EVAL_SET_INVALID")["sample_keys"] == ["test-a", "unknown-sample"]
+
+    # Ability mismatch for a known test sample_key.
+    mismatch_dir = tmp_path / "eval-ability-mismatch"
+    shutil.copytree(good_dir, mismatch_dir)
+    mismatch_rows = [dict(row) for row in base_rows]
+    for row in mismatch_rows:
+        if row["sample_key"] == "test-a":
+            row["ability_version"] = "9.9.9"
+    _heldout_eval_write_rows(mismatch_dir, mismatch_rows)
+    report = obs_loop.validate_eval_set(package_dir, mismatch_dir)
+    assert report["valid"] is False
+    assert "eval_rows_known_in_package_test_split" in failed(report)
+    assert error_entry(report, "EVAL_SET_INVALID")["sample_keys"] == ["test-a"]
+
+    # Extra field on an otherwise matching row (manifest patched to isolate the schema check).
+    extra_dir = tmp_path / "eval-extra-field"
+    shutil.copytree(good_dir, extra_dir)
+    extra_rows = [dict(row) for row in base_rows]
+    extra_rows[0] = {**extra_rows[0], "messages": [{"role": "user", "content": "leak"}]}
+    extra_text = "".join(
+        json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+        for row in extra_rows
+    ).encode("utf-8")
+    (extra_dir / "eval_set.jsonl").write_bytes(extra_text)
+    normalized_extra = [
+        {**row, "ability_key": f"{row['ability_id']}@{row['ability_version']}"} for row in extra_rows
+    ]
+    extra_digest = obs_loop._jsonl_canonical_digest(normalized_extra)
+    _heldout_eval_patch_manifest(
+        extra_dir,
+        lambda m: m["eval_set"].update(
+            {
+                "bytes": len(extra_text),
+                "sha256": hashlib.sha256(extra_text).hexdigest(),
+                "digest": extra_digest,
+            }
+        ),
+    )
+    report = obs_loop.validate_eval_set(package_dir, extra_dir)
+    assert report["valid"] is False
+    assert "eval_rows_schema" in failed(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+
+    # Duplicate sample_key rows.
+    dup_dir = tmp_path / "eval-duplicate"
+    shutil.copytree(good_dir, dup_dir)
+    _heldout_eval_write_rows(dup_dir, base_rows + [base_rows[0]])
+    report = obs_loop.validate_eval_set(package_dir, dup_dir)
+    assert report["valid"] is False
+    assert "eval_rows_unique_sample_keys" in failed(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+
+    # Manifest field tampering: each case must fail its named check with EVAL_SET_INVALID.
+    tamper_cases = [
+        ("sha256", lambda m: m["eval_set"].__setitem__("sha256", "0" * 64), "eval_set_file_sha256"),
+        ("bytes", lambda m: m["eval_set"].__setitem__("bytes", 1), "eval_set_file_bytes"),
+        ("digest", lambda m: m["eval_set"].__setitem__("digest", "0" * 64), "eval_set_digest_matches_manifest"),
+        ("row_count", lambda m: m.__setitem__("row_count", 5), "manifest_row_count_matches"),
+        (
+            "ability_keys",
+            lambda m: m.__setitem__("ability_keys", ["ability-alpha@1.0.0"]),
+            "manifest_ability_keys_match",
+        ),
+        (
+            "samples_by_ability",
+            lambda m: m.__setitem__("samples_by_ability", {"ability-alpha@1.0.0": 3}),
+            "manifest_samples_by_ability_match",
+        ),
+        (
+            "package_manifest_sha256",
+            lambda m: m.__setitem__("package_manifest_sha256", "0" * 64),
+            "manifest_binds_package",
+        ),
+        (
+            "package_id",
+            lambda m: m.__setitem__("package_id", "obs-pkg-0000000000000000"),
+            "manifest_binds_package",
+        ),
+        (
+            "dataset_id",
+            lambda m: m.__setitem__("dataset_id", "obs-train-other"),
+            "manifest_binds_package",
+        ),
+        ("split", lambda m: m.__setitem__("split", "train"), "manifest_split_is_test"),
+    ]
+    for name, mutator, expected_check in tamper_cases:
+        tamper_dir = tmp_path / f"eval-tamper-{name}"
+        shutil.copytree(good_dir, tamper_dir)
+        _heldout_eval_patch_manifest(tamper_dir, mutator)
+        report = obs_loop.validate_eval_set(package_dir, tamper_dir)
+        assert report["valid"] is False, name
+        assert expected_check in failed(report), name
+        assert "EVAL_SET_INVALID" in codes(report), name
+        assert "EVAL_SET_LEAKAGE" not in codes(report), name
+
+    # Raw eval_set.jsonl byte tamper.
+    tampered_eval_dir = tmp_path / "eval-tampered-bytes"
+    shutil.copytree(good_dir, tampered_eval_dir)
+    (tampered_eval_dir / "eval_set.jsonl").write_bytes(
+        (tampered_eval_dir / "eval_set.jsonl").read_bytes() + b" "
+    )
+    report = obs_loop.validate_eval_set(package_dir, tampered_eval_dir)
+    assert report["valid"] is False
+    assert "eval_set_file_sha256" in failed(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+
+    # Missing manifest / missing eval file / unparsable manifest.
+    missing_manifest_dir = tmp_path / "eval-missing-manifest"
+    shutil.copytree(good_dir, missing_manifest_dir)
+    (missing_manifest_dir / "eval_set_manifest.json").unlink()
+    report = obs_loop.validate_eval_set(package_dir, missing_manifest_dir)
+    assert report["valid"] is False
+    assert "eval_set_manifest_exists" in failed(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+
+    missing_file_dir = tmp_path / "eval-missing-file"
+    shutil.copytree(good_dir, missing_file_dir)
+    (missing_file_dir / "eval_set.jsonl").unlink()
+    report = obs_loop.validate_eval_set(package_dir, missing_file_dir)
+    assert report["valid"] is False
+    assert "eval_set_file_exists" in failed(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+    assert "EVAL_SET_LEAKAGE" not in codes(report)
+
+    bad_json_dir = tmp_path / "eval-bad-manifest-json"
+    shutil.copytree(good_dir, bad_json_dir)
+    (bad_json_dir / "eval_set_manifest.json").write_text("{not json", encoding="utf-8")
+    report = obs_loop.validate_eval_set(package_dir, bad_json_dir)
+    assert report["valid"] is False
+    assert "eval_set_manifest_json_parse" in failed(report)
+    assert "EVAL_SET_INVALID" in codes(report)
+
+    # validate-eval-set only requires validate-package valid=true, not readiness=ready:
+    # a valid non-ready package still validates an eval set bound to its manifest digest.
+    nonready_pkg = _heldout_eval_write_package(
+        tmp_path / "pkg-nonready", _heldout_eval_default_splits(), readiness=None
+    )
+    assert obs_export.validate_training_package(nonready_pkg)["valid"] is True
+    nonready_manifest_raw = (nonready_pkg / "package_manifest.json").read_bytes()
+    nonready_manifest = json.loads(nonready_manifest_raw.decode("utf-8"))
+    assert nonready_manifest["package_id"] == manifest["package_id"]
+    nonready_dir = tmp_path / "eval-nonready-binding"
+    shutil.copytree(good_dir, nonready_dir)
+    _heldout_eval_patch_manifest(
+        nonready_dir,
+        lambda m: m.__setitem__(
+            "package_manifest_sha256", hashlib.sha256(nonready_manifest_raw).hexdigest()
+        ),
+    )
+    report = obs_loop.validate_eval_set(nonready_pkg, nonready_dir)
+    assert report["valid"] is True, report["failed_checks"]
+    assert report["failed_checks"] == []
+    assert report["package_manifest_sha256"] == hashlib.sha256(nonready_manifest_raw).hexdigest()
+
+    # Invalid package: PACKAGE_INVALID only; package-dependent checks are false with package_invalid.
+    bad_pkg = tmp_path / "pkg-invalid"
+    shutil.copytree(package_dir, bad_pkg)
+    (bad_pkg / "splits" / "train.jsonl").write_bytes(
+        (bad_pkg / "splits" / "train.jsonl").read_bytes() + b" "
+    )
+    report = obs_loop.validate_eval_set(bad_pkg, good_dir)
+    assert report["valid"] is False
+    assert "package_valid" in failed(report)
+    assert codes(report) == ["PACKAGE_INVALID"]
+    for name in (
+        "manifest_binds_package",
+        "no_train_validation_leakage",
+        "eval_rows_known_in_package_test_split",
+        "eval_rows_cover_test_split",
+    ):
+        entry = next(c for c in report["checks"] if c["name"] == name)
+        assert entry["ok"] is False and entry.get("detail") == "package_invalid", name
+
+
+def test_heldout_eval_report_directory_binding_and_legacy_jsonl_compat(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    eval_dir = tmp_path / "eval-frozen"
+    obs_loop.export_eval_set(package_dir, eval_dir)
+    manifest_raw = (eval_dir / "eval_set_manifest.json").read_bytes()
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
+
+    run_dir, run = _heldout_eval_make_run(tmp_path, "run", manifest)
+    results_rows = [
+        {"sample_key": "test-a", "metrics": {"accuracy": 1.0, "latency_ms": 10}},
+        {"sample_key": "test-b", "metrics": {"accuracy": 0.0, "latency_ms": 20}},
+        {"sample_key": "test-c", "metrics": {"accuracy": 0.5, "latency_ms": None}},
+    ]
+    results_path = tmp_path / "results.jsonl"
+    results_path.write_text(
+        "".join(
+            json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+            for row in results_rows
+        ),
+        encoding="utf-8",
+    )
+
+    report_path = tmp_path / "report-dir.json"
+    report = obs_loop.build_eval_report(run_dir, eval_dir, results_path, report_path)
+    assert report["schema"] == "bench-observation-eval-report.v1"
+    assert report["eval_set_manifest_sha256"] == manifest_sha
+    assert report["eval_set_digest"] == manifest["eval_set"]["digest"]
+    assert report["eval_set"] == {
+        "digest": manifest["eval_set"]["digest"],
+        "rows": 3,
+        "abilities": manifest["ability_keys"],
+        "manifest_sha256": manifest_sha,
+        "package_id": manifest["package_id"],
+        "dataset_id": manifest["dataset_id"],
+        "package_manifest_sha256": manifest["package_manifest_sha256"],
+        "split": "test",
+    }
+    assert report["sample_count"] == 3
+    assert report["result_count"] == 3
+    assert report["missing_sample_count"] == 0
+    assert report["metrics"]["accuracy"] == {"value": 0.5, "n": 3, "null": 0, "absent": 0}
+    assert report["metrics"]["latency_ms"] == {"value": 15.0, "n": 2, "null": 1, "absent": 0}
+    assert report["by_ability"]["local-ops-smoke@1.0.0"]["samples"] == 1
+    assert report["by_ability"]["ability-alpha@1.0.0"]["metrics"]["accuracy"]["value"] == 1.0
+
+    core_dir = {
+        "run_id": report["run_id"],
+        "job_id": report["job_id"],
+        "package_id": report["package_id"],
+        "dataset_id": report["dataset_id"],
+        "package_manifest_sha256": report["package_manifest_sha256"],
+        "config_hash": report["config_hash"],
+        "seed": report["seed"],
+        "adapter_id": report["adapter_id"],
+        "adapter_digest": report["adapter_digest"],
+        "eval_set_digest": report["eval_set_digest"],
+        "eval_set_manifest_sha256": manifest_sha,
+        "metrics": report["metrics"],
+        "by_ability": report["by_ability"],
+    }
+    expected_report_id = "obs-eval-" + hashlib.sha256(
+        obs_loop._canonical_json({"schema": "bench-observation-eval-report.v1", **core_dir}).encode("utf-8")
+    ).hexdigest()[:16]
+    assert report["report_id"] == expected_report_id
+
+    # Re-running on the same run/dir/results reproduces identical bytes and report_id.
+    first_bytes = report_path.read_bytes()
+    report_again = obs_loop.build_eval_report(run_dir, eval_dir, results_path, report_path)
+    assert report_again["report_id"] == report["report_id"]
+    assert report_path.read_bytes() == first_bytes
+
+    # Legacy bare JSONL file mode: no new fields, unchanged report_id formula, identical aggregation.
+    bare_jsonl = tmp_path / "eval_set_file.jsonl"
+    bare_jsonl.write_bytes((eval_dir / "eval_set.jsonl").read_bytes())
+    file_report_path = tmp_path / "report-file.json"
+    file_report = obs_loop.build_eval_report(run_dir, bare_jsonl, results_path, file_report_path)
+    assert "eval_set_manifest_sha256" not in file_report
+    assert set(file_report["eval_set"]) == {"digest", "rows", "abilities"}
+    assert file_report["eval_set_digest"] == manifest["eval_set"]["digest"] == report["eval_set_digest"]
+    for field in (
+        "metrics",
+        "by_ability",
+        "sample_count",
+        "result_count",
+        "missing_sample_count",
+        "missing_sample_keys",
+    ):
+        assert file_report[field] == report[field], field
+    assert file_report["report_id"] != report["report_id"]
+    core_file = {
+        "run_id": file_report["run_id"],
+        "job_id": file_report["job_id"],
+        "package_id": file_report["package_id"],
+        "dataset_id": file_report["dataset_id"],
+        "package_manifest_sha256": file_report["package_manifest_sha256"],
+        "config_hash": file_report["config_hash"],
+        "seed": file_report["seed"],
+        "adapter_id": file_report["adapter_id"],
+        "adapter_digest": file_report["adapter_digest"],
+        "eval_set_digest": file_report["eval_set_digest"],
+        "metrics": file_report["metrics"],
+        "by_ability": file_report["by_ability"],
+    }
+    expected_file_id = "obs-eval-" + hashlib.sha256(
+        obs_loop._canonical_json({"schema": "bench-observation-eval-report.v1", **core_file}).encode("utf-8")
+    ).hexdigest()[:16]
+    assert file_report["report_id"] == expected_file_id
+
+    # Invalid frozen directories must raise EVAL_SET_INVALID and never create --out.
+    def expect_invalid(eval_path, out_name, label):
+        out_path = tmp_path / out_name
+        with pytest.raises(obs_loop.TrainingLoopError) as exc:
+            obs_loop.build_eval_report(run_dir, eval_path, results_path, out_path)
+        assert exc.value.code == "EVAL_SET_INVALID", label
+        assert not out_path.exists(), label
+
+    missing_manifest_dir = tmp_path / "dir-missing-manifest"
+    missing_manifest_dir.mkdir()
+    (missing_manifest_dir / "eval_set.jsonl").write_bytes((eval_dir / "eval_set.jsonl").read_bytes())
+    expect_invalid(missing_manifest_dir, "out-missing-manifest.json", "missing manifest")
+
+    digest_dir = tmp_path / "dir-bad-digest"
+    shutil.copytree(eval_dir, digest_dir)
+    _heldout_eval_patch_manifest(digest_dir, lambda m: m["eval_set"].__setitem__("digest", "0" * 64))
+    expect_invalid(digest_dir, "out-bad-digest.json", "bad digest")
+
+    extra_dir = tmp_path / "dir-extra-field"
+    shutil.copytree(eval_dir, extra_dir)
+    rows = [json.loads(line) for line in (eval_dir / "eval_set.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows[0] = {**rows[0], "messages": []}
+    _heldout_eval_write_rows(extra_dir, rows)
+    expect_invalid(extra_dir, "out-extra-field.json", "extra field")
+
+    dup_dir = tmp_path / "dir-duplicate"
+    shutil.copytree(eval_dir, dup_dir)
+    _heldout_eval_write_rows(dup_dir, rows + [rows[0]])
+    expect_invalid(dup_dir, "out-duplicate.json", "duplicate")
+
+    other_splits = _heldout_eval_default_splits()
+    other_splits["train"] = [
+        _heldout_eval_row("train-other", "train", "ability-alpha", "1.0.0"),
+    ]
+    other_pkg = _heldout_eval_write_package(tmp_path / "pkg-other", other_splits)
+    other_eval_dir = tmp_path / "eval-other-pkg"
+    obs_loop.export_eval_set(other_pkg, other_eval_dir)
+    expect_invalid(other_eval_dir, "out-binding-mismatch.json", "run package binding mismatch")
+
+    # CLI: invalid directory exits non-zero with EVAL_SET_INVALID and no report file; valid dir/file succeed.
+    repo_root = Path(__file__).resolve().parents[1]
+    cli_out = tmp_path / "cli-invalid-report.json"
+    cli_bad = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "build-eval-report",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(missing_manifest_dir),
+            "--results",
+            str(results_path),
+            "--out",
+            str(cli_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_bad.returncode != 0
+    assert "EVAL_SET_INVALID" in cli_bad.stderr
+    assert not cli_out.exists()
+
+    cli_good_out = tmp_path / "cli-good-report.json"
+    cli_good = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "build-eval-report",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(eval_dir),
+            "--results",
+            str(results_path),
+            "--out",
+            str(cli_good_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_good.returncode == 0, cli_good.stderr
+    cli_report = json.loads(cli_good.stdout)
+    assert cli_report["eval_set_manifest_sha256"] == manifest_sha
+    assert cli_report["report_id"] == report["report_id"]
+
+    cli_file_out = tmp_path / "cli-file-report.json"
+    cli_file = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "build-eval-report",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(bare_jsonl),
+            "--results",
+            str(results_path),
+            "--out",
+            str(cli_file_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_file.returncode == 0, cli_file.stderr
+    cli_file_report = json.loads(cli_file.stdout)
+    assert "eval_set_manifest_sha256" not in cli_file_report
+    assert cli_file_report["report_id"] == file_report["report_id"]

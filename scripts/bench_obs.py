@@ -555,6 +555,22 @@ def cmd_build_eval_report(args) -> int:
     return 0
 
 
+def cmd_export_eval_set(args) -> int:
+    try:
+        result = obs_loop.export_eval_set(args.package, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"export-eval-set: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_validate_eval_set(args) -> int:
+    result = obs_loop.validate_eval_set(args.package, args.eval_set)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
 def cmd_apply_eval_gate(args) -> int:
     try:
         result = obs_loop.apply_adapter_gate(
@@ -590,6 +606,12 @@ def cmd_adapter_status(args) -> int:
     except obs_loop.TrainingLoopError as exc:
         print(f"adapter-status: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
         return _loop_exit_code(exc)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
+def cmd_validate_adapter_registry(args) -> int:
+    result = obs_loop.validate_adapter_registry(args.registry)
     _print(result)
     return 0 if result.get("valid") else 1
 
@@ -949,7 +971,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="admit a validated + readiness-ready package and write a deterministic training job manifest",
     )
     p.add_argument("--package", required=True, help="training package directory containing package_manifest.json")
-    p.add_argument("--config", required=True, help="training config JSON file (base_model, seed, optional hyperparameters)")
+    p.add_argument(
+        "--config",
+        required=True,
+        help="training config JSON file (base_model, base_model_revision, adapter_format, seed, optional tokenizer/tokenizer_revision/hyperparameters)",
+    )
     p.add_argument("--out", required=True, help="output directory for training_job.json")
     p.set_defaults(func=cmd_prepare_training_job)
 
@@ -971,10 +997,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="aggregate per-sample evaluator results over a fixed eval set into overall/per-ability metrics",
     )
     p.add_argument("--run", required=True, help="training run directory containing training_run.json")
-    p.add_argument("--eval-set", required=True, help="fixed eval set JSONL (sample_key, ability_id, ability_version?)")
+    p.add_argument(
+        "--eval-set",
+        required=True,
+        help="JSONL file or frozen eval-set directory (eval_set_manifest.json + eval_set.jsonl)",
+    )
     p.add_argument("--results", required=True, help="per-sample results JSONL (sample_key, metrics object)")
     p.add_argument("--out", default=None, help="output path for eval_report.json (default: run dir)")
     p.set_defaults(func=cmd_build_eval_report)
+
+    p = sub.add_parser(
+        "export-eval-set",
+        help="deterministically export a frozen held-out eval set from a validate-package-valid ready training package test split",
+    )
+    p.add_argument("--package", required=True, help="ready training package directory")
+    p.add_argument("--out", required=True, help="output directory for eval_set.jsonl and eval_set_manifest.json")
+    p.set_defaults(func=cmd_export_eval_set)
+
+    p = sub.add_parser(
+        "validate-eval-set",
+        help="validate a frozen held-out eval set against a training package and reject train/validation leakage",
+    )
+    p.add_argument("--package", required=True, help="training package directory")
+    p.add_argument("--eval-set", required=True, help="frozen eval set directory (eval_set_manifest.json + eval_set.jsonl)")
+    p.set_defaults(func=cmd_validate_eval_set)
 
     p = sub.add_parser(
         "apply-eval-gate",
@@ -1003,6 +1049,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--registry", required=True, help="adapter registry directory")
     p.set_defaults(func=cmd_adapter_status)
+
+    p = sub.add_parser(
+        "validate-adapter-registry",
+        help="validate adapter registry records, provenance fields, file digests, active pointer and audit sequence",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.set_defaults(func=cmd_validate_adapter_registry)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)
