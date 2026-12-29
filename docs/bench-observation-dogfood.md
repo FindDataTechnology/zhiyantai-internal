@@ -1292,3 +1292,40 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - prompt 变体导出（`obs-train-3a33c2ea01a16fda`）→ `obs-training-exports/2026-12-29-ability-v19-prompt-package`：
   - `package_id=obs-pkg-e41f95f2e0253d12`，`validate-package` valid=true、failed_checks=[]；`by_split={train:7, test:2, validation:0}`；`splits/train.jsonl` 172087 bytes `f62e21435718da00c38cfe6750ae828b86bd420aba44e7f83a02a85045353ccf`，`splits/test.jsonl` 58684 bytes `e07b228f8940853f3a1548151b614217f98702696a7326c5eebdd537b394a352`，`sft/train.jsonl` 71828 bytes `2d778f57691bf7c38367970a1f590c5ae12938c2b0d14cc4f7be7f2c8098ce5a`，`sft/test.jsonl` 24852 bytes `c3baa4bc1a608304bfcf607b1f32112ec0ce459a5b6d09d70fd0f95044e91f89`；`fidelity` 同 9 行/9 turns/10 evidence、无省略；leakage task_input=0、prompt=0；warnings 仅 validation 空 split（minimum 2）。
 - 合并导出的临时包（`/tmp/obs-v19-live-merged` → 临时目录）也通过 `package-export` + `validate-package`，9 行 / train6 / test3 / validation0，证明包构建对 merged 导出可用。
+
+
+## 46. Ability 训练数据 v22：merge-export 全量 manifest 聚合块重算与 package_id 重算校验（2026-12-29）
+
+### 46.1 为什么补这一层
+
+- v19 的增量合并把 counts/digest/split/leakage 等校验用块重算，但 `ability_summary`、`ability_training_quality` 全矩阵、`ability_version_comparability`、`truncation_preservation`、`decision_audit`、`ability_audit`、`decision_join`、`catalogs` 只能缺省并记入 `omitted_manifest_blocks`，消费方若只看 merged manifest 会缺失能力/质量/审计信息。
+- v22 把 `build_training_dataset` 中的能力质量聚合逻辑抽成 `_ability_quality_rollup(...)`，`merge_training_exports` 直接基于合并后的行重算完整 manifest，不再需要回查源库；同时补上 `validate_training_package` 对 `package_id` 的重算校验，防止 manifest 的 package_id 被篡改后仍通过校验。
+
+### 46.2 契约变化
+
+- `merge-export` 现在重算并写入：
+  - `ability_summary`；
+  - `ability_training_quality` 完整矩阵（`execution_transcript`、`training_groups`、`training_sample_policy`、`training_samples`、`training_signals` 及 `by_harness` / `by_ability_domain` / `by_ability_version` / `by_ability_lineage_family` / `by_space` / `by_surface` / `by_ability` 分布）；
+  - `ability_version_comparability`（由合并后的 ability_snapshots + ability_lineage 重算）；
+  - `truncation_preservation`（使用 base/delta 一致的 `transcript_limit` / `evidence_limit` 重算，不再省略覆盖与完整摘要统计）；
+  - `decision_audit` 与 `ability_audit`：顶层 `basis="merged_exported_rows"`，统计合并导出的 decisions/spawns 行数及缺失 snapshot 引用；原始 base/delta 上游审计分别保留在 `upstream.base` / `upstream.delta`，避免把源导出已过滤的 invalid 行误报为 0 缺陷；
+  - `decision_join`（由合并后的 decision_summaries 重算）；
+  - `catalogs`：base/delta 的 catalog summary 按 `(catalog_id, version, digest)` 去重取并集，`merge_provenance.catalog_merge` 记录 base/delta/merged 数量与同 catalog_id 多版本冲突；
+  - `merge_provenance.truncation_limits`、`merge_provenance.catalog_merge`，`omitted_manifest_blocks=[]` 与 `omitted_blocks_note` 说明无数据派生块省略；
+  - `ability_attribution.scope_counts` 仍按合并后 spawn 重算；`ability_join` 为字段语义说明，沿用 base manifest。
+- 合并保护：base/delta 任一侧的 `split_manifest` 配置（seed/ratios/basis）不一致仍直接拒绝；新增 `transcript_limit` / `evidence_limit` 不一致直接抛 `truncation_limit_mismatch`，不把混合截断策略伪装为单一 limits；缺失 limits 时使用 50/20 默认值。
+- `validate-package` 新增 `package_id_recomputes`：按包 manifest 中的 source `dataset_id`、`manifest_digest` 与所有 `splits/*.jsonl`/`sft/*.jsonl` 的 sha256 重建 seed 并重算 `obs-pkg-` id，须与 manifest `package_id` 完全一致；篡改 package_id（即使其它文件与 manifest 同步修改）会被检出。
+
+### 46.3 测试、提交与部署
+
+- 测试：扩展现有 `test_training_rows_split_dedupe_comparability_and_validation`：合并测试断言 `omitted_manifest_blocks=[]`、上述 6 个数据派生块与 base manifest 完全相等（`ability_summary`、`ability_training_quality`、`ability_version_comparability`、`truncation_preservation`、`decision_join`、`catalogs`）、`decision_audit`/`ability_audit` 的 merged basis/upstream 与计数、`transcript_limit` 不一致抛 `truncation_limit_mismatch`；打包测试新增篡改 package_id 后 `package_id_recomputes` 失败断言。全量 `pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **34 passed**。
+- 提交 `5c34520` 已推 github main 并 ff 部署到本机 8110；重启后 `/healthz` 返回 200。
+
+### 46.4 本机 live 重算实测
+
+- 复用 v19 live base（`obs-training-exports/2026-12-29-ability-v19`，`obs-train-ebe901cfbe2068df`，26 spawns / 9 rows）与 delta（`obs-train-bd5c20ca988c7017`，6 spawns / 4 rows / `incremental_since=2026-12-29T05:45:00Z`）执行 `merge-export`：
+  - 输出 `dataset_id=obs-train-8af3093105c16a38`，26 spawns / 9 rows，`validate_training_export` valid=true、failed_checks=[]，warnings 与 base 相同（prompt 泄漏 1 簇 3 行 + validation 0 行）；
+  - 与 base manifest 逐块对比：`ability_summary`、`ability_training_quality`（含 `by_harness`/`by_ability_domain`/`by_ability_version`/`by_ability_lineage_family` 全矩阵）、`ability_version_comparability`、`truncation_preservation`、`decision_join`、`catalogs`、`training_leakage`、`split_coverage`、`content_dedupe` 全部相等；`omitted_manifest_blocks=[]`；
+  - `decision_audit`/`ability_audit` 顶层 basis 均为 `merged_exported_rows`，upstream 保留 base/delta 原始审计；`truncation_limits={transcript_limit:50,evidence_limit:20}`；`catalog_merge` 记录 base/delta/merged 数量与冲突列表（无冲突）；
+  - 将合并导出打包为临时包 `obs-pkg-e87f5c0ac9cc430d` 后 `validate-package` valid=true，新检查 `package_id_recomputes=true`；对已交付的 v19 默认包 `obs-pkg-c822820947a8b6d5` 重跑新版 `validate-package` 同样 valid=true 且 `package_id_recomputes=true`（向后兼容）。
+- 保留边界：merge 仍不重新查询源库补回导出后被上游删除的记录，`decision_audit`/`ability_audit` 只校验 merged 导出行的完整性与引用缺失，不重放上游原始 invalid 行；catalog 合并按条目去重并集，同 `catalog_id` 多版本以 `catalog_merge.version_conflicts` 显式列出而不擅自择一；merged manifest 的 `generated_at` 与 `dataset_id` 随合并生成时间/父链变化，其余数据派生块与对应全量导出一致。
