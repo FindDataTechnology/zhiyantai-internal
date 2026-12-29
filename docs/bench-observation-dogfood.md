@@ -1215,3 +1215,42 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 增量合并 live 实测：以 v19 默认导出为 base（`obs-train-ebe901cfbe2068df`）、`incremental_since=2026-12-29T05:45:00Z` 导出 delta（`dataset_id=obs-train-bd5c20ca988c7017`，6 spawns / 4 training_rows / 1 snapshot，父链指向 base）；`merge-export` 成功 → `dataset_id=obs-train-8af3093105c16a38`、`parent_chain_verified=true`、`merged_from=[base, delta]`、合并后 26 spawns / 9 training_rows 与 base 一致（spawns deduped 6、rows deduped 4），delta 的 5 条 spawn 与 3 条 training row 通过合并上下文补回 `ability_domains`/谱系家族（reconciled），`merge_provenance.omitted_manifest_blocks` 显式列出 9 类不可重算块；合并输出 `validate-export` valid=true。
 - 本机 8110 API 实测：默认与 `split_basis=prompt&min_rows_per_split=2` 两个请求均 200，`dataset_id` 分别为 `obs-train-ebe901cfbe2068df` / `obs-train-3a33c2ea01a16fda`，返回 9 条 training_rows，manifest 与对应磁盘文件除 `generated_at` 外完全一致。
 - 保留边界：`split_basis=prompt/task_input` 只按 exact 指纹合并，仍不做语义等价判断；`min_rows_per_split` 只产生显式 warning；`messages` 不转换 tool_events 为 provider tool_call；合并输出的不可重算聚合块保持缺省并记录在 `merge_provenance`，需要完整矩阵时应全量重导；本轮扩样覆盖新增两个 ability（company/store），新增任务仍使用 doubao harness，其他 harness 的 eligible 覆盖仍是后续扩样方向。
+
+
+## 44. Ability 训练数据 v20：训练导出内容级对比与回归检测（2026-12-29）
+
+### 44.1 为什么补这一层
+
+- v16–v19 已经产出版本化训练导出（不同 split basis、不同增量 delta、不同样本扩样），但缺少一个**不重新查源库、直接比较两个已验证导出目录**的工具：版本迭代时无法快速看到新增/删除/变更行、split 漂移、跨 split 泄漏变化、空 split 变化，以及是否出现训练数据回归。
+- v20 新增只读 `diff-export` CLI 与库函数 `diff_training_exports(left_dir, right_dir)`，把两个导出目录的内容和 manifest 诊断差异落成稳定 JSON，供迭代验收和后续自动化使用。
+
+### 44.2 契约变化
+
+- 新增 `TRAINING_DIFF_SCHEMA = "bench-observation-training-diff.v1"` 与 `TRAINING_DIFF_POLICY`：
+  - 对比范围：`records`、`decisions`、`decision_summaries`、`ability_snapshots`、`ability_lineage`、`spawn_executions`、`training_rows` 七类文件，行键沿用 v16 `row_keys`（`decision_summaries` 用 `(tenant_id, domain, bucket)`）。
+  - 每个文件给出 `left_rows` / `right_rows`、`added_count` / `removed_count` / `changed_count` / `unchanged_count`、最多 50 条新增/删除 key 与变更样例（`changed_samples` 含 key 和 `changed_fields` 顶层字段名，超出用 `*_truncated` 标记）；`records` 定期重算导致同一观测的 `computed_at/window` 变化时，如实表现为 remove+add 而非篡改判断。
+- manifest 摘要与差异：输出左右两侧 `dataset_id`、`export_mode`、七类 counts、`training_ready`（eligible/excluded、`rows_by_split`、`rows_by_ability_version`、排除理由）、split 配置（seed/basis/ratios/sample_counts/group_counts/component_count/multi_group_cluster_count）、`split_coverage`（空/低于最小样本 split 与各 split 状态）、`training_leakage`（task_input/prompt 跨 split 簇数/行数）、`content_dedupe` 摘要，并计算：
+  - `changes.counts_delta`、`eligible_rows_delta`、`rows_by_split_delta`、`rows_by_ability_version`（left/right/delta）；
+  - `changes.leakage_cross_split_clusters`（task_input/prompt 左右值）；
+  - `changes.split_config`（basis/seed/min_rows_per_split 左右对比）与 `split_coverage` 左右空 split 列表；
+  - `changes.training_row_split_changes`：相同 `sample_key` 的 `split` / `group_key` / `split_group_key` 变化计数与样例（`split_changed`、`left_split`、`right_split`、`component_changed` 等），最多 50 条。
+- 回归检测 `regressions`：`eligible_rows_decreased`、`leakage_cross_split_increased:{task_input|prompt}`、`new_empty_splits`、`new_below_minimum_splits`、`right_export_invalid`。只在左右都具备 `split_coverage` 时比较新增空/低样板 split；左侧为没有该块的 legacy 导出时不误报覆盖回归。
+- `validation` 同时对左右导出运行 `validate_training_export` 并输出 `valid` / `failed_checks` / `warnings`（不因右侧变差而中止计算）；差异 JSON 不包含源库查询，不修改任何导出文件。
+- CLI `scripts/bench_obs.py diff-export --left DIR --right DIR [--out FILE] [--fail-on-regression]`：输出/落盘 JSON；退出码 `0` 左右均 valid 且未触发回归、`1` 任一侧 invalid、`2` 文件/参数异常、`3` 指定 `--fail-on-regression` 且检测到回归。
+
+### 44.3 测试、提交与部署
+
+- 测试：扩展现有 `test_training_rows_split_dedupe_comparability_and_validation`，新增断言：默认 `group_key` 导出对比 `prompt` basis 导出的 basis/min_rows/leakage 归零、文件 rows 变更计数（spawn 4、training row 2）、split 变化与组件变化、新空 split 回归；base 对比 merged 全部文件 added/removed/changed=0、无回归；复制导出篡改一条 `training_rows.response` 后 `changed_fields=["response"]`、右侧 invalid 与 `right_export_invalid` 回归；移除左侧 `split_coverage` 的 legacy 导出仍 valid 且无虚假覆盖回归；CLI `--out`/`--fail-on-regression` 退出码 3/0/1 三路径。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **34 passed**。
+- 提交 `9630c84` 已推 github main 并 ff 部署到本机 8110；重启后 `/healthz` 返回 200。
+
+### 44.4 本机 live 对比实测
+
+- `diff-export --left obs-training-exports/2026-12-29-ability-v18 --right obs-training-exports/2026-12-29-ability-v19 --fail-on-regression` → 退出码 0、`regressions=[]`：
+  - `dataset_id` `obs-train-d81881c3c420f299` → `obs-train-ebe901cfbe2068df`；`eligible_rows_delta=+2`，`rows_by_split_delta={test:+1, train:+1, validation:0}`；`leakage_cross_split_clusters` prompt 保持 1、task_input 保持 0；
+  - 文件差异：`ability_snapshots`/`ability_lineage`/`decisions`/`decision_summaries` 全 0 变化；`records` added 115 / removed 115 / changed 0（为周期性指标快照窗口 `computed_at/window_start/window_end` 更新导致的 record_id 变化，属于真实新增观测快照而非丢行）；`spawn_executions` added 2（company/store 新任务）/ changed 24（新增 v19 `split_group_key/basis/system_prompt` 等字段）/ removed 0；`training_rows` added 2 / changed 7 / removed 0；
+  - split：`group_key` 相同、`split_changed_count=0`、`component_changed_count=7`（v18 行无 `split_group_key` 而 v19 新增同组 key，属于字段扩展而非 split 漂移）；左右均 valid，左侧带 legacy `split_coverage` 缺失 warning，无回归。
+- `diff-export --left obs-training-exports/2026-12-29-ability-v19 --right obs-training-exports/2026-12-29-ability-v19-prompt --fail-on-regression` → 退出码 0、`regressions=[]`：
+  - `dataset_id` `obs-train-ebe901cfbe2068df` → `obs-train-3a33c2ea01a16fda`；`eligible_rows_delta=0`；`rows_by_split_delta={test:-1, train:+1, validation:0}`；`split_config={basis:[group_key,prompt], min_rows_per_split:[1,2], seed 相同}`；
+  - `leakage_cross_split_clusters`：prompt 1 → 0，task_input 0 → 0；`spawn_executions` changed 26（split 组件字段变化），`training_rows` changed 5 / added 0 / removed 0；`training_row_split_changes`：`split_changed_count=1`、`component_changed_count=5`、`group_key_changed_count=0`；
+  - 左右均 valid，左侧 warning 为 prompt 泄漏 1 簇 + validation 空 split，右侧 warning 仅 validation 空 split（minimum 2）。
+- 保留边界：diff 基于文档化 row key 和 JSON 顶层字段相等比较，不做语义等价或行内容相似度匹配；无 `split_coverage` 的 legacy 左侧不做空 split 回归比较；`records` 等带时间窗口的派生快照会按 key 变化体现为 added/removed，需要结合业务语义阅读；diff 不修改导出文件，也不重新校验数据来源，仅复用两边 manifest/文件内容与 `validate-export` 结果。
