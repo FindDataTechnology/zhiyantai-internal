@@ -1388,6 +1388,14 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         {"ability_id": "legal-research", "version": "1.0.0", "digest": "a" * 64}
     ]
     assert spawns["exec-1"]["ability_domains"] == ["legal"]
+    assert spawns["exec-1"]["training_group"] == {
+        "schema": "bench-observation-training-group.v1",
+        "sample_key": "exec-1",
+        "group_key": "task:task-abil-1",
+        "group_key_basis": "task_id",
+        "task_group": "task-abil-1",
+        "task_group_source": "execution",
+    }
     assert spawns["exec-1"]["outcome"]["status"] == "passed"
     assert spawns["exec-1"]["outcome"]["gate_verdict"] == "pass"
     assert spawns["exec-1"]["task_id_source"] == "execution"
@@ -1399,6 +1407,28 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     assert spawns["exec-2"]["ability_domains"] == ["legal", "unrecorded"]
     assert spawns["exec-3"]["task_id"] == "task-abil-1"
     assert spawns["exec-3"]["task_id_source"] == "tide.session_opened"
+    assert spawns["exec-3"]["training_group"] == {
+        "schema": "bench-observation-training-group.v1",
+        "sample_key": "exec-3",
+        "group_key": "task:task-abil-1",
+        "group_key_basis": "task_id",
+        "task_group": "task-abil-1",
+        "task_group_source": "tide.session_opened",
+    }
+    assert spawns["exec-2"]["training_group"]["group_key"] == "task:task-abil-2"
+    assert manifest["ability_training_quality"]["training_groups"] == {
+        "sample_key": "spawn_execution_id",
+        "group_key_field": "spawn_executions[].training_group.group_key",
+        "distinct_groups": 2,
+        "sample_basis_counts": {"task_id": 3},
+        "group_basis_counts": {"task_id": 2},
+        "multi_execution_groups": 1,
+        "executions_in_multi_execution_groups": 2,
+        "max_group_size": 2,
+        "group_size_counts": {"1": 1, "2": 1},
+    }
+    assert "split_grouping" in manifest["ability_training_quality"]["training_sample_policy"]
+    assert "training_group_field" in manifest["ability_join"]
     assert spawns["exec-3"]["ability_domains"] == ["unrecorded"]
     assert spawns["exec-3"]["outcome"]["status"] == "passed"
     assert spawns["exec-3"]["runtime"]["abilityPromptRenderer"] == "ability-context/2"
@@ -1439,12 +1469,31 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
             "tier_counts": {"complete": 0, "partial": 1, "unusable": 1},
             "outcome_scope_counts": {"attempt": 0, "task": 1, "unavailable": 1},
             "outcome_status_counts": {"passed": 1, "unavailable": 1},
+            # exec-1 single-ability; exec-2 is multi-ability and must NOT enter
+            # the single-ability breakdown even though it references this version.
+            "single_ability_total": 1,
+            "single_ability_tier_counts": {"complete": 0, "partial": 1, "unusable": 0},
+            "single_ability_outcome_scope_counts": {
+                "attempt": 0,
+                "task": 1,
+                "unavailable": 0,
+            },
+            "single_ability_outcome_status_counts": {"passed": 1},
         },
         "legal-search@1.0.0": {
             "total": 2,
             "tier_counts": {"complete": 0, "partial": 1, "unusable": 1},
             "outcome_scope_counts": {"attempt": 0, "task": 1, "unavailable": 1},
             "outcome_status_counts": {"passed": 1, "unavailable": 1},
+            # exec-3 single-ability; exec-2 is multi-ability.
+            "single_ability_total": 1,
+            "single_ability_tier_counts": {"complete": 0, "partial": 1, "unusable": 0},
+            "single_ability_outcome_scope_counts": {
+                "attempt": 0,
+                "task": 1,
+                "unavailable": 0,
+            },
+            "single_ability_outcome_status_counts": {"passed": 1},
         },
     }
     assert quality["training_signals"]["by_ability_version"] == {
@@ -1470,6 +1519,125 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     assert quality["by_ability_version"] == {
         "legal-research@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
         "legal-search@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
+    }
+
+
+def test_training_group_fallback_and_manifest_summary(temp_db):
+    conn = temp_db["conn"]
+    decided_ms = int(datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def fact(fact_id: str, schema_name: str, payload: dict):
+        return {
+            "fact_id": fact_id,
+            "event_id": fact_id,
+            "tenant_id": "finddata",
+            "schema_name": schema_name,
+            "schema_version": 1,
+            "occurred_at": datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc),
+            "recorded_at": datetime(2026, 12, 20, 4, 0, 1, tzinfo=timezone.utc),
+            "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+            "source": {
+                "system": "test",
+                "table_or_endpoint": "test",
+                "collector_id": "test",
+                "collector_version": "0.1.0",
+                "record_key": fact_id,
+                "schema_source": "test",
+            },
+            "subject": {"kind": "spawn_execution", "key": fact_id},
+            "dimensions": {"bucket": "2026-12-20"},
+            "payload": payload,
+            "evidence_refs": [],
+        }
+
+    digest = "a" * 64
+    facts = [
+        fact(
+            "ability:version:group-research@1.0.0",
+            "ability.snapshot",
+            {
+                "ability_id": "group-research",
+                "version": "1.0.0",
+                "digest": digest,
+                "published_at_ms": decided_ms,
+                "bucket": "2026-12-20",
+                "manifest": {
+                    "id": "group-research",
+                    "version": "1.0.0",
+                    "domain": "legal-research",
+                },
+            },
+        )
+    ]
+    spawn_specs = [
+        ("exec-group-a", "task-shared", "sess-a", True),
+        ("exec-group-b", "task-shared", "sess-b", True),
+        # Unknown task_id and no tide.session_opened mapping: each execution
+        # must receive its own unique fallback group (never a shared unknown).
+        ("exec-fallback-c", None, "sess-c", False),
+        ("exec-fallback-d", None, "sess-d", False),
+    ]
+    for execution_id, task_id, session_id, with_task in spawn_specs:
+        payload = {
+            "execution_id": execution_id,
+            "mount_id": f"mount-{execution_id}",
+            "ability_count": 1,
+            "ability_set_digest": "b" * 64,
+            "abilities": [{"ability_id": "group-research", "version": "1.0.0", "digest": digest}],
+            "created_at_ms": decided_ms,
+            "bucket": "2026-12-20",
+            "session_id": session_id,
+            "harness": "acp",
+            "mode": "spawn",
+            "runtime": {},
+        }
+        if with_task:
+            payload["task_id"] = task_id
+        facts.append(fact(f"ability:spawn_execution:{execution_id}", "ability.spawn_execution", payload))
+    store.insert_facts(conn, facts)
+    conn.commit()
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    spawns = {s["spawn_execution_id"]: s for s in dataset["spawn_executions"]}
+    assert spawns["exec-group-a"]["training_group"] == {
+        "schema": "bench-observation-training-group.v1",
+        "sample_key": "exec-group-a",
+        "group_key": "task:task-shared",
+        "group_key_basis": "task_id",
+        "task_group": "task-shared",
+        "task_group_source": "execution",
+    }
+    assert spawns["exec-group-b"]["training_group"]["group_key"] == "task:task-shared"
+    assert spawns["exec-fallback-c"]["training_group"] == {
+        "schema": "bench-observation-training-group.v1",
+        "sample_key": "exec-fallback-c",
+        "group_key": "execution:exec-fallback-c",
+        "group_key_basis": "execution_fallback",
+        "task_group": None,
+        "task_group_source": None,
+    }
+    assert spawns["exec-fallback-d"]["training_group"]["group_key"] == "execution:exec-fallback-d"
+    fallback_keys = {
+        spawns["exec-fallback-c"]["training_group"]["group_key"],
+        spawns["exec-fallback-d"]["training_group"]["group_key"],
+    }
+    assert len(fallback_keys) == 2
+    assert dataset["manifest"]["ability_training_quality"]["training_groups"] == {
+        "sample_key": "spawn_execution_id",
+        "group_key_field": "spawn_executions[].training_group.group_key",
+        "distinct_groups": 3,
+        "sample_basis_counts": {"execution_fallback": 2, "task_id": 2},
+        "group_basis_counts": {"execution_fallback": 2, "task_id": 1},
+        "multi_execution_groups": 1,
+        "executions_in_multi_execution_groups": 2,
+        "max_group_size": 2,
+        "group_size_counts": {"1": 2, "2": 1},
     }
 
 
@@ -3611,12 +3779,28 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "tier_counts": {"complete": 1, "partial": 0, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 1, "unavailable": 0},
                 "outcome_status_counts": {"failed": 1},
+                "single_ability_total": 1,
+                "single_ability_tier_counts": {"complete": 1, "partial": 0, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 1,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {"failed": 1},
             },
             "unrecorded": {
                 "total": 2,
                 "tier_counts": {"complete": 0, "partial": 2, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 2, "unavailable": 0},
                 "outcome_status_counts": {"passed": 2},
+                "single_ability_total": 2,
+                "single_ability_tier_counts": {"complete": 0, "partial": 2, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 2,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {"passed": 2},
             },
         },
         "by_ability_domain": {
@@ -3625,6 +3809,14 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
                 "outcome_status_counts": {"failed": 1, "passed": 2},
+                "single_ability_total": 3,
+                "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 3,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {"failed": 1, "passed": 2},
             },
         },
         "by_ability_version": {
@@ -3633,12 +3825,28 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
                 "outcome_status_counts": {"failed": 1, "passed": 2},
+                "single_ability_total": 3,
+                "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 3,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {"failed": 1, "passed": 2},
             },
             "legal-research@2.0.0": {
                 "total": 0,
                 "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
                 "outcome_status_counts": {},
+                "single_ability_total": 0,
+                "single_ability_tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 0,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {},
             },
         },
     }
@@ -3728,6 +3936,12 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert "full trajectory fidelity" in policy["fidelity_flag_policy"]
     assert "every derived domain bucket" in policy["ability_domain_attribution"]
     assert "zero-count buckets" in policy["ability_version_attribution"]
+    assert "multi-ability spawns" in policy["single_ability_attribution"]
+    assert "never enter the single-ability breakdown" in policy["single_ability_attribution"]
+    assert policy["split_grouping"]["sample_key"] == "spawn_execution_id"
+    assert policy["split_grouping"]["group_key_field"] == "spawn_executions[].training_group.group_key"
+    assert "same train/validation/test split" in policy["split_grouping"]["rule"]
+    assert "unlinked work records" in policy["split_grouping"]["basis_labels"]["execution_fallback"]
     zero_signals = obs_export._training_signals(
         {
             "execution_transcript": {

@@ -34,6 +34,7 @@ SPAWN_EXECUTION_RECORD_SCHEMA = "bench-observation-spawn-execution.v1"
 TRAINING_MANIFEST_SCHEMA = "bench-observation-training-manifest.v1"
 TRAINING_SAMPLE_SCHEMA = "bench-observation-training-sample.v1"
 TRAINING_SIGNALS_SCHEMA = "bench-observation-training-signals.v1"
+TRAINING_GROUP_SCHEMA = "bench-observation-training-group.v1"
 TRAINING_SAMPLE_FLAGS = (
     "single_ability",
     "multi_ability",
@@ -79,6 +80,17 @@ TRAINING_SAMPLE_POLICY = {
     "outcome_scope_policy": "attempt when executionId-matched work records exist; explicit task fallback for legacy task-level records; unavailable when unobserved",
     "ability_domain_attribution": "ability_domains are derived by joining spawn abilities to immutable snapshots; a spawn is counted in every derived domain bucket it belongs to (multi-domain spawns may exceed total executions); missing snapshot -> missing_snapshot, missing snapshot domain -> unrecorded; ability domains are independent from the observation domains export filter",
     "ability_version_attribution": "by_ability_version keys are <ability_id>@<version> from immutable spawn ability references; every published snapshot version is seeded so zero-count buckets explicitly show versions with no spawn samples; a spawn is counted once per referenced ability version (multi-ability spawns count in each version bucket; bucket totals may exceed total executions); digest remains on spawn.abilities and ability_snapshots",
+    "single_ability_attribution": "every per-harness / per-ability-domain / per-ability-version matrix bucket also carries single_ability_total, single_ability_tier_counts, single_ability_outcome_scope_counts and single_ability_outcome_status_counts for spawns with ability_count == 1; multi-ability spawns stay in bucket total by membership but never enter the single-ability breakdown, because a multi-ability spawn outcome cannot be attributed to one ability",
+    "split_grouping": {
+        "sample_key": "spawn_execution_id",
+        "group_key_field": "spawn_executions[].training_group.group_key",
+        "group_key_rule": "task:<task_id> when task_id is observed (execution task_id or explicit tide.session_opened inference), else execution:<spawn_execution_id>",
+        "rule": "keep all samples sharing a group_key in the same train/validation/test split so repeated attempts of one task cannot leak across splits; never collapse missing-task samples into a shared unknown group; grouping is guidance only and this export never assigns splits",
+        "basis_labels": {
+            "task_id": "task_id observed on the spawn or inferred via explicit tide.session_opened lookup; multiple attempts of the same task share task:<task_id>",
+            "execution_fallback": "task_id unobserved; group_key is execution:<spawn_execution_id>, unique per sample; this prevents collapsing unrelated unknown tasks but does not prove independence from unlinked work records",
+        },
+    },
 }
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
@@ -106,7 +118,7 @@ EXPORT_LIMITATIONS = [
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
     "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。tokens/cost 是依赖 harness 能力的可选观测信号（例如按积分计费、不暴露 token usage 的 harness）；缺失保持 null，既不进入 training_sample.missing，也不降低 training_sample.tier，manifest.ability_training_quality.training_sample_policy 与 per-harness 矩阵显式区分样本完整性与可选信号可用性。",
-    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。by_ability_version 以 <ability_id>@<version> 为键并按成员关系计数，所有已发布 snapshot 版本（包括零 spawn 样本的版本）预置为零计数桶；digest 保留在 spawn.abilities 与 ability_snapshots 中用于精确版本溯源。",
+    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。by_ability_version 以 <ability_id>@<version> 为键并按成员关系计数，所有已发布 snapshot 版本（包括零 spawn 样本的版本）预置为零计数桶；digest 保留在 spawn.abilities 与 ability_snapshots 中用于精确版本溯源。每个矩阵桶同时给出 single_ability_total / single_ability_tier_counts / single_ability_outcome_scope_counts / single_ability_outcome_status_counts（仅 ability_count == 1 的样本），多能力 spawn 不进入单能力细分。spawn_executions[].training_group 给出按任务分组的 split 键：有 task_id 时为 task:<task_id>，缺失时为 execution:<spawn_execution_id> 唯一回退组；导出不分配 train/validation/test，下游应按 group_key 整组划分，不能把无任务样本折叠到同一未知组，也不能把 fallback 组视为已证明独立。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -1309,6 +1321,37 @@ def _training_signals(spawn: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _training_group(spawn: dict[str, Any]) -> dict[str, Any]:
+    """Split-safe sample grouping key for downstream train/val/test splits.
+
+    Multiple attempts of the same task must stay in one split, so a spawn
+    inherits ``task:<task_id>`` whenever task_id is observed (directly or via
+    explicit tide.session_opened inference).  Missing task_id never collapses
+    into one shared unknown bucket: each execution gets its own unique
+    ``execution:<spawn_execution_id>`` fallback group.
+    """
+    execution_id = spawn.get("spawn_execution_id")
+    sample_key = str(execution_id) if execution_id not in (None, "") else None
+    task_id = spawn.get("task_id")
+    if task_id not in (None, ""):
+        return {
+            "schema": TRAINING_GROUP_SCHEMA,
+            "sample_key": sample_key,
+            "group_key": f"task:{task_id}",
+            "group_key_basis": "task_id",
+            "task_group": str(task_id),
+            "task_group_source": spawn.get("task_id_source") or "execution",
+        }
+    return {
+        "schema": TRAINING_GROUP_SCHEMA,
+        "sample_key": sample_key,
+        "group_key": f"execution:{sample_key}" if sample_key else None,
+        "group_key_basis": "execution_fallback",
+        "task_group": None,
+        "task_group_source": None,
+    }
+
+
 def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
     """Deterministic training-sample completeness classification.
 
@@ -1989,6 +2032,7 @@ def build_training_dataset(
             related.update(decision_ids_by_session.get(session_id, []))
         spawn["related_decision_ids"] = sorted(related)
         spawn["ability_domains"] = _ability_domains(spawn, snapshot_index)
+        spawn["training_group"] = _training_group(spawn)
         spawn["training_signals"] = _training_signals(spawn)
         spawn["training_sample"] = _training_sample(spawn)
     spawn_executions.sort(
@@ -2094,6 +2138,8 @@ def build_training_dataset(
     signal_domain_stats: dict[str, dict[str, int]] = {}
     sample_ability_version_stats: dict[str, dict[str, Any]] = {}
     signal_ability_version_stats: dict[str, dict[str, int]] = {}
+    training_group_sizes: dict[str, int] = {}
+    training_group_bases: dict[str, str] = {}
 
     def _cov_inc(dim: str, key: Any, status: str) -> None:
         name = str(key) if key not in (None, "") else "unknown"
@@ -2106,21 +2152,29 @@ def build_training_dataset(
             bucket["unavailable"] += 1
         bucket["total"] += 1
 
+    def _new_sample_stats_bucket() -> dict[str, Any]:
+        return {
+            "total": 0,
+            "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+            "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+            "outcome_status_counts": {},
+            "single_ability_total": 0,
+            "single_ability_tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+            "single_ability_outcome_scope_counts": {
+                "attempt": 0,
+                "task": 0,
+                "unavailable": 0,
+            },
+            "single_ability_outcome_status_counts": {},
+        }
+
     def _record_sample_stats(
         stats: dict[str, dict[str, Any]],
         key: str,
         sample: dict[str, Any],
         tier: str,
     ) -> None:
-        bucket = stats.setdefault(
-            key,
-            {
-                "total": 0,
-                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
-                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
-                "outcome_status_counts": {},
-            },
-        )
+        bucket = stats.setdefault(key, _new_sample_stats_bucket())
         bucket["total"] += 1
         bucket["tier_counts"][tier] += 1
         if sample.get("has_outcome") is True:
@@ -2133,6 +2187,31 @@ def build_training_dataset(
         bucket["outcome_status_counts"][status] = (
             bucket["outcome_status_counts"].get(status, 0) + 1
         )
+        if sample.get("single_ability") is True:
+            bucket["single_ability_total"] += 1
+            bucket["single_ability_tier_counts"][tier] += 1
+            bucket["single_ability_outcome_scope_counts"][scope] += 1
+            bucket["single_ability_outcome_status_counts"][status] = (
+                bucket["single_ability_outcome_status_counts"].get(status, 0) + 1
+            )
+
+    def _sample_stats_manifest(bucket: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "total": bucket["total"],
+            "tier_counts": dict(sorted(bucket["tier_counts"].items())),
+            "outcome_scope_counts": dict(sorted(bucket["outcome_scope_counts"].items())),
+            "outcome_status_counts": dict(sorted(bucket["outcome_status_counts"].items())),
+            "single_ability_total": bucket["single_ability_total"],
+            "single_ability_tier_counts": dict(
+                sorted(bucket["single_ability_tier_counts"].items())
+            ),
+            "single_ability_outcome_scope_counts": dict(
+                sorted(bucket["single_ability_outcome_scope_counts"].items())
+            ),
+            "single_ability_outcome_status_counts": dict(
+                sorted(bucket["single_ability_outcome_status_counts"].items())
+            ),
+        }
 
     def _record_signal_stats(
         stats: dict[str, dict[str, int]],
@@ -2167,13 +2246,7 @@ def build_training_dataset(
 
     def _seed_ability_version(version_key: str) -> None:
         sample_ability_version_stats.setdefault(
-            version_key,
-            {
-                "total": 0,
-                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
-                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
-                "outcome_status_counts": {},
-            },
+            version_key, _new_sample_stats_bucket()
         )
         signal_ability_version_stats.setdefault(
             version_key,
@@ -2371,6 +2444,18 @@ def build_training_dataset(
         for version_key in ability_version_keys:
             _seed_ability_version(version_key)
             _cov_inc("by_ability_version", version_key, transcript_status)
+        group = (
+            spawn.get("training_group")
+            if isinstance(spawn.get("training_group"), dict)
+            else {}
+        )
+        group_key = group.get("group_key")
+        if group_key:
+            group_key = str(group_key)
+            training_group_sizes[group_key] = training_group_sizes.get(group_key, 0) + 1
+            training_group_bases[group_key] = str(
+                group.get("group_key_basis") or "unknown"
+            )
         sample = (
             spawn.get("training_sample")
             if isinstance(spawn.get("training_sample"), dict)
@@ -2438,6 +2523,35 @@ def build_training_dataset(
             runtime_prompt_counts["digest_only"] += 1
         else:
             runtime_prompt_counts["none"] += 1
+    training_group_basis_counts: dict[str, int] = {}
+    for basis in training_group_bases.values():
+        training_group_basis_counts[basis] = training_group_basis_counts.get(basis, 0) + 1
+    training_group_sample_basis_counts: dict[str, int] = {}
+    for spawn in spawn_executions:
+        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+        basis = str(group.get("group_key_basis") or "unknown")
+        training_group_sample_basis_counts[basis] = (
+            training_group_sample_basis_counts.get(basis, 0) + 1
+        )
+    group_size_counts: dict[str, int] = {}
+    for size in training_group_sizes.values():
+        group_size_counts[str(size)] = group_size_counts.get(str(size), 0) + 1
+    training_groups = {
+        "sample_key": "spawn_execution_id",
+        "group_key_field": "spawn_executions[].training_group.group_key",
+        "distinct_groups": len(training_group_sizes),
+        "sample_basis_counts": dict(sorted(training_group_sample_basis_counts.items())),
+        "group_basis_counts": dict(sorted(training_group_basis_counts.items())),
+        "multi_execution_groups": sum(1 for size in training_group_sizes.values() if size > 1),
+        "executions_in_multi_execution_groups": sum(
+            size for size in training_group_sizes.values() if size > 1
+        ),
+        "max_group_size": max(training_group_sizes.values(), default=0),
+        "group_size_counts": {
+            key: group_size_counts[key]
+            for key in sorted(group_size_counts, key=lambda value: int(value))
+        },
+    }
     ability_summary = {
         "executions": len(spawn_executions),
         "single_ability_executions": sum(1 for s in spawn_executions if s.get("ability_count") == 1),
@@ -2592,6 +2706,7 @@ def build_training_dataset(
         "ability_training_quality": {
             "execution_transcript": transcript_quality,
             "training_sample_policy": TRAINING_SAMPLE_POLICY,
+            "training_groups": training_groups,
             "training_samples": {
                 "tier_counts": dict(sorted(sample_tier_counts.items())),
                 "single_ability_tier_counts": dict(sorted(sample_single_tier_counts.items())),
@@ -2599,42 +2714,15 @@ def build_training_dataset(
                 "missing_counts": dict(sorted(sample_missing_counts.items())),
                 "flag_counts": dict(sorted(sample_flag_counts.items())),
                 "by_harness": {
-                    k: {
-                        "total": v["total"],
-                        "tier_counts": dict(sorted(v["tier_counts"].items())),
-                        "outcome_scope_counts": dict(
-                            sorted(v["outcome_scope_counts"].items())
-                        ),
-                        "outcome_status_counts": dict(
-                            sorted(v["outcome_status_counts"].items())
-                        ),
-                    }
+                    k: _sample_stats_manifest(v)
                     for k, v in sorted(sample_harness_stats.items())
                 },
                 "by_ability_domain": {
-                    k: {
-                        "total": v["total"],
-                        "tier_counts": dict(sorted(v["tier_counts"].items())),
-                        "outcome_scope_counts": dict(
-                            sorted(v["outcome_scope_counts"].items())
-                        ),
-                        "outcome_status_counts": dict(
-                            sorted(v["outcome_status_counts"].items())
-                        ),
-                    }
+                    k: _sample_stats_manifest(v)
                     for k, v in sorted(sample_domain_stats.items())
                 },
                 "by_ability_version": {
-                    k: {
-                        "total": v["total"],
-                        "tier_counts": dict(sorted(v["tier_counts"].items())),
-                        "outcome_scope_counts": dict(
-                            sorted(v["outcome_scope_counts"].items())
-                        ),
-                        "outcome_status_counts": dict(
-                            sorted(v["outcome_status_counts"].items())
-                        ),
-                    }
+                    k: _sample_stats_manifest(v)
                     for k, v in sorted(sample_ability_version_stats.items())
                 },
             },
@@ -2723,7 +2811,8 @@ def build_training_dataset(
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
-            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; has_acceptance and transcript_truncated/evidence_truncated are explicit fidelity fields; flags expose single_ability/acceptance/truncation/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness / by_ability_domain / by_ability_version record tier/outcome distribution",
+            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; has_acceptance and transcript_truncated/evidence_truncated are explicit fidelity fields; flags expose single_ability/acceptance/truncation/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness / by_ability_domain / by_ability_version record tier/outcome distribution plus single-ability-only breakdowns in every bucket",
+            "training_group_field": "spawn_executions[].training_group (schema bench-observation-training-group.v1) = {sample_key, group_key, group_key_basis, task_group, task_group_source}; group_key=task:<task_id> when task_id is observed (execution or tide.session_opened inference) else execution:<spawn_execution_id> unique fallback; downstream train/validation/test splits must group by group_key so repeated attempts of the same task stay in one split; manifest.ability_training_quality.training_groups summarizes distinct groups, basis counts and group-size distribution",
             "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null and is not a defect for harnesses that do not expose token usage, observed zero preserved). manifest.ability_training_quality.training_signals.by_harness, by_ability_domain and by_ability_version record observed vs without_observed counts per harness, derived ability domain and ability version",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
