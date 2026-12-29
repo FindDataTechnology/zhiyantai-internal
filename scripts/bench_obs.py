@@ -29,6 +29,7 @@ from src.bench.obs import catalog as obs_catalog  # noqa: E402
 from src.bench.obs import export as obs_export  # noqa: E402
 from src.bench.obs import query as obs_query  # noqa: E402
 from src.bench.obs import store  # noqa: E402
+from src.bench.obs import training_loop as obs_loop  # noqa: E402
 from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
     DEFAULT_SNAPSHOT_PATH,
     collect_facet_metrics,
@@ -497,6 +498,102 @@ def cmd_coverage(args) -> int:
     return 0
 
 
+def _loop_exit_code(exc: obs_loop.TrainingLoopError) -> int:
+    usage_codes = {
+        "USAGE",
+        "CONFIG_INVALID",
+        "GATE_CONFIG_INVALID",
+        "EVAL_SET_INVALID",
+        "EVAL_RESULTS_INVALID",
+        "EVAL_REPORT_INVALID",
+    }
+    return 2 if exc.code in usage_codes else 1
+
+
+def cmd_prepare_training_job(args) -> int:
+    try:
+        config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        result = obs_loop.build_training_job(args.package, config, args.out)
+    except FileNotFoundError as exc:
+        print(f"prepare-training-job: {exc}", file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as exc:
+        print(f"prepare-training-job: invalid config JSON: {exc}", file=sys.stderr)
+        return 2
+    except obs_loop.TrainingLoopError as exc:
+        print(f"prepare-training-job: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_run_training_job(args) -> int:
+    try:
+        result = obs_loop.run_training_job(
+            args.job,
+            package_dir=args.package,
+            adapter_dir=args.adapter_dir,
+            trainer_command=args.trainer_command,
+            out_dir=args.out,
+            timeout=args.timeout,
+            trainer_label=args.trainer_label,
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"run-training-job: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_build_eval_report(args) -> int:
+    try:
+        result = obs_loop.build_eval_report(args.run, args.eval_set, args.results, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"build-eval-report: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_apply_eval_gate(args) -> int:
+    try:
+        result = obs_loop.apply_adapter_gate(
+            args.registry,
+            args.run,
+            args.report,
+            args.gate,
+            baseline_report_path=args.baseline_report,
+            out_path=args.out,
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"apply-eval-gate: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0 if result.get("passed") else 1
+
+
+def cmd_rollback_adapter(args) -> int:
+    try:
+        result = obs_loop.rollback_adapter(
+            args.registry, to_adapter_id=args.to, reason=args.reason
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"rollback-adapter: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_adapter_status(args) -> int:
+    try:
+        result = obs_loop.registry_status(args.registry)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"adapter-status: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
 def cmd_validate_catalog(args) -> int:
     payload = obs_catalog.load_seed_catalog(args.file)
     _print({"valid": True, "catalog_id": payload["catalog_id"], "definitions": len(payload["definitions"])})
@@ -846,6 +943,66 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit 3 when regressions are detected (eligible decrease, leakage increase, new empty/below-minimum splits, invalid right export)",
     )
     p.set_defaults(func=cmd_diff_export)
+
+    p = sub.add_parser(
+        "prepare-training-job",
+        help="admit a validated + readiness-ready package and write a deterministic training job manifest",
+    )
+    p.add_argument("--package", required=True, help="training package directory containing package_manifest.json")
+    p.add_argument("--config", required=True, help="training config JSON file (base_model, seed, optional hyperparameters)")
+    p.add_argument("--out", required=True, help="output directory for training_job.json")
+    p.set_defaults(func=cmd_prepare_training_job)
+
+    p = sub.add_parser(
+        "run-training-job",
+        help="run an admitted training job with an external trainer command (or record a prebuilt adapter directory)",
+    )
+    p.add_argument("--job", required=True, help="training job directory containing training_job.json")
+    p.add_argument("--package", default=None, help="optional package directory override (default: job package_dir)")
+    p.add_argument("--adapter-dir", default=None, help="adapter output directory (created for trainer command)")
+    p.add_argument("--trainer-command", default=None, help="external trainer command; receives BENCH_OBS_* env vars")
+    p.add_argument("--trainer-label", default=None, help="human-readable trainer label for the run record")
+    p.add_argument("--timeout", type=float, default=None, help="trainer timeout seconds")
+    p.add_argument("--out", default=None, help="output directory for training_run.json (default: job dir)")
+    p.set_defaults(func=cmd_run_training_job)
+
+    p = sub.add_parser(
+        "build-eval-report",
+        help="aggregate per-sample evaluator results over a fixed eval set into overall/per-ability metrics",
+    )
+    p.add_argument("--run", required=True, help="training run directory containing training_run.json")
+    p.add_argument("--eval-set", required=True, help="fixed eval set JSONL (sample_key, ability_id, ability_version?)")
+    p.add_argument("--results", required=True, help="per-sample results JSONL (sample_key, metrics object)")
+    p.add_argument("--out", default=None, help="output path for eval_report.json (default: run dir)")
+    p.set_defaults(func=cmd_build_eval_report)
+
+    p = sub.add_parser(
+        "apply-eval-gate",
+        help="evaluate a bound eval report against gate thresholds and promote the adapter only when all pass",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--run", required=True, help="training run directory containing training_run.json")
+    p.add_argument("--report", required=True, help="eval report JSON bound to the run")
+    p.add_argument("--gate", required=True, help="gate config JSON (metrics -> {min,max,max_drop}, optional min_samples_per_ability)")
+    p.add_argument("--baseline-report", default=None, help="optional baseline eval report (default: active adapter's stored report)")
+    p.add_argument("--out", default=None, help="optional path to write the gate result JSON")
+    p.set_defaults(func=cmd_apply_eval_gate)
+
+    p = sub.add_parser(
+        "rollback-adapter",
+        help="move the active adapter pointer back to a previously registered adapter",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--to", default=None, help="target adapter id (default: previous active adapter)")
+    p.add_argument("--reason", default=None, help="rollback reason for the audit trail")
+    p.set_defaults(func=cmd_rollback_adapter)
+
+    p = sub.add_parser(
+        "adapter-status",
+        help="show and validate the adapter registry active pointer/records/audit trail",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.set_defaults(func=cmd_adapter_status)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)

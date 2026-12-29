@@ -1403,3 +1403,47 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 长度画像只做字符统计，不是 tokenizer token 数；tokens/cost/latency 仅报告真实观测到的非 null 行数，本机 live 26 个 spawn 的 harness 未开放 token usage 时 `rows_with_observed_tokens=0` 属正常可选信号缺失，不做估算或积分换算。
 - Agentic 投影是 provider-agnostic 的 SFT 结构投影，不绑定任何特定厂商 chat template；无观测值的 args/result_text/is_error/name 保持 null，不伪造 assistant 文本或工具结果；分离/平铺两种事件形态都保留观测事件类型统计。
 - 门禁 preset 与 `--require-ready` 只按显式策略裁决，不会自动改 split、清洗泄漏或增补样本；`strict` 对当前 9 行 smoke 样本 blocked 是预期行为，不代表导出 invalid。产物索引只读扫描目录并基于现有 manifest 计算，不重写历史导出/包；归一化泄漏只覆盖确定性 Unicode/大小写/空白归一化，不等价于语义改写检测。
+
+## 49. Ability 训练数据 v25–v28：训练/评估/Adapter 注册闭环契约（2026-12-29）
+
+### 49.1 为什么补这一层
+
+- v24 已把「导出 → 门禁 → 三 split 训练包 → agentic 投影」打通，但 blueprint 的 O5「训练/评估闭环」仍是规划项：没有作业准入 manifest、没有评估报告/门禁/逐 ability 指标与 null 语义、没有不可变 adapter 注册表与回滚审计；同时 `validate-package` 对新格式包（含 agentic 文件）缺少 `normalized_leakage`/`length_profile`/`readiness` 块时仍只按 legacy warning 放行，存在把残缺新包误当 valid 的契约缺口。
+- 本次以 **spec-driven 大版本 v25–v28** 一次补齐四块契约：v25 孤儿校验缺口收紧、v26 训练作业准入与可复现证据链、v27 固定评估集报告与阈值门禁、v28 不可变 adapter 注册/晋升/回滚。核心实现不伪造真实模型训练：`run-training-job` 只提供外部 trainer 命令契约（本机 live 证据用确定性 fixture trainer 验证闭环契约），真实 QLoRA/GPU 训练仍由外部训练器执行。
+
+### 49.2 契约变化
+
+- **v25 `validate-package` 新格式必填块收紧**（`src/bench/obs/export.py`）：
+  - 当 package manifest 含 `agentic/` 文件（v24+ 新格式）时，缺少 `normalized_leakage` → 失败检查 `normalized_leakage_present`；缺少 `length_profile` → `length_profile_present`；缺少 `readiness` → `readiness_block_present`；不再降级为 legacy warning。
+  - 不含 agentic 文件的旧格式包保持 legacy 兼容：仍按原 seed 重算 `package_id`，缺块只记 legacy warnings，`valid=true`。
+- **v26 训练作业准入 + 可复现 run 记录**（新增 `src/bench/obs/training_loop.py`、`scripts/bench_obs.py` 子命令）：
+  - `admit_training_package` / `prepare-training-job --package DIR --config FILE --out DIR`：先跑 `validate-package`，再要求 manifest 的 `readiness.ready is True` 且 `status in {ready, ready_with_warnings}` 且 `failed_blockers=[]`，否则 `PACKAGE_INVALID` / `PACKAGE_NOT_READY` 拒绝且不产生 job；config 要求 `base_model`、整数 `seed`、可选 `hyperparameters`。
+  - `training_job.json`（`bench-observation-training-job.v1`）：绑定 `package_id`、`dataset_id`、`source_manifest_digest`、`package_manifest_sha256`、manifest 全文件 `sha256` map、`config_hash`（完整 canonical config）与 `seed`；`job_id = obs-job-<sha256(canonical(evidence))[:16]>`，不写 wall-clock 时间戳，同一 package+config 重跑得到字节一致的 job manifest。
+  - `run-training-job --job DIR --adapter-dir DIR [--trainer-command CMD]`：运行前重新准入并核对 package 证据，package manifest/文件变更报 `PACKAGE_CHANGED`/`PACKAGE_INVALID`；外部 trainer 通过 `BENCH_OBS_JOB_FILE` / `BENCH_OBS_PACKAGE_DIR` / `BENCH_OBS_ADAPTER_DIR` / `BENCH_OBS_JOB_ID` / `BENCH_OBS_CONFIG_HASH` / `BENCH_OBS_SEED` 环境变量接收契约；也支持 `--adapter-dir` 已有 adapter 的 contract smoke 记录。`training_run.json`（`bench-observation-training-run.v1`）记录每个 adapter 文件 `sha256/bytes`、`adapter_digest`（文件 sha map canonical hash）、`adapter_id=obs-adapter-<digest[:16]>`、`run_id=obs-run-<sha256(job_id+adapter_digest)[:16]>`、package/config/seed 绑定；trainer 非零退出报 `TRAINER_FAILED`。
+- **v27 固定评估集报告 + 阈值门禁**：
+  - `build-eval-report --run DIR --eval-set FILE --results FILE --out FILE`：评测集 JSONL 每行要求 `sample_key`、`ability_id`、可选 `ability_version`（`ability_key=ability_id@version` 或裸 `ability_id`）；results JSONL 每行要求 `sample_key` + `metrics`（值为有限数字或显式 `null`，未知/重复 sample_key 拒绝）。报告（`bench-observation-eval-report.v1`）同时给出 overall 与 `by_ability` 的 `value`（数值均值，无观测为 null）、`n`、`null`、`absent`，以及 `samples`/`results`/`missing_sample_count`/`missing_sample_keys`；报告绑定 `run_id`/`adapter_id`/`adapter_digest`/`package_id`/`dataset_id`/`eval_set.digest`（canonical JSONL digest），`report_id=obs-eval-<hash[:16]>` 确定性复算；读取报告前重算 adapter 目录 digest，adapter 被改报 `ADAPTER_MUTATED`。
+  - `evaluate_adapter_gate` / `apply-eval-gate`：gate config 要求非空 `metrics`，每个指标支持 `min`/`max`/`max_drop`；可选 `min_samples_per_ability`。被测指标为 null/缺失时给具名理由 `metric_missing`/`ability_metric_missing`；`max_drop` 仅在提供基线（显式 `--baseline-report` 或 registry 中 active adapter 的报告）时生效，基线缺指标/缺能力分别报 `baseline_metric_missing`/`baseline_ability_missing`，门槛不满足报 `below_min`/`above_max`/`drop_exceeds`/`ability_min_samples`；基线 eval-set digest 不一致报 `BASELINE_EVAL_SET_MISMATCH`。gate 结果（`bench-observation-adapter-gate.v1`）带 `gate_id`、具名 reasons 与逐项 checks。
+- **v28 不可变 adapter 注册表 + 晋升/回滚审计**（门禁通过才移动 active）：
+  - Registry 目录结构：`adapters/<adapter_id>.json`（`bench-observation-adapter.v1`）、`eval-reports/<report_id>.json`、`gates/<gate_id>.json`、`active.json`（`bench-observation-adapter-registry.v1`）、`audit.jsonl`（append-only，seq 从 1 递增）。
+  - `apply-eval-gate --registry DIR --run DIR --report FILE --gate FILE [--baseline-report FILE] [--out FILE]`：先校验 run/report 的 run_id/adapter_digest/package_id/dataset_id 绑定与 adapter 目录完整性；门禁不通过时 **不移动 active**，不写 adapter record，只写 gate/report 文件并 append `promotion_blocked` 审计（含具名 reasons、`preserved_active`、`rollback_basis`）；通过后写不可变 adapter record（绑定 package_id/dataset_id/package_manifest_sha256/input_files_sha256/config_hash/seed/eval_report_digest/adapter_files）并移动 `active.json`，首次为 `adapter_registered`，替换为 `adapter_promoted`（记录 `previous_adapter_id`）。同一 adapter+报告重复 apply 幂等不重复审计；同 adapter 不同 record 冲突报 `ADAPTER_RECORD_CONFLICT`。
+  - `rollback-adapter --registry DIR [--to ID] [--reason TEXT]`：默认回退到 `previous_adapter_id`，也可指定历史 adapter；只移动 active 并 append `adapter_rolled_back`，不删除旧 record。
+  - `adapter-status --registry DIR` / `validate_adapter_registry`：校验 active 指向存在的 adapter、digest/package/eval report 一致、record 的 gate 必须 passed=true、audit seq 单调连续；返回 `valid`/`failed_checks`。
+
+### 49.3 测试与提交
+
+- `tests/test_bench_obs_runtime.py` 在 `test_training_rows_split_dedupe_comparability_and_validation` 中新增覆盖：v25 三种缺块新包分别 invalid + 旧格式包 legacy valid；job 准入/重复 job 字节一致/blocked 包与 invalid 包拒绝/非法 config；外部 fixture trainer 两次运行得到同 `run_id`/adapter digest、不同 seed 得到不同 adapter、trainer 失败、admission 后 package manifest 变化拒绝；eval set 报告 overall/逐 ability 的 `value/n/null/absent` 与 null 指标、missing sample 计数；gate 通过/低于 min/`ability_metric_missing`/`max_drop`/baseline eval-set mismatch；registry 阻止晋升保留 active 与 rollback_basis、首次晋升、幂等、第二 adapter max_drop 阻止、通过后晋升、rollback、status valid、CLI 全链路。
+- 定向测试 `pytest -q tests/test_bench_obs_runtime.py -k training_rows_split_dedupe_comparability_and_validation` → **1 passed**；全量 `tests/test_bench_obs_runtime.py` → **25 passed, 2 failed**，两个失败为既有环境/顺序敏感项（`test_coverage_contract_audit_and_definition_day_gap` 断言 0>=2、`test_bench_obs_rls_retention_and_deletion_audit` 报本地 DB role `permission denied to alter role`），单独运行均通过，非本次改动路径。
+
+### 49.4 本机 live 实测与产物
+
+- live 证据目录：`obs-training-exports/2026-12-29-ability-v28-loop/`（不写入 `manifest.json`/`package_manifest.json`，不改变 `index-exports` 24 exports / 4 packages 统计）。输入包为 v24 ready 包 `obs-pkg-2da2df50bb509089`（`obs-train-e2b7a74f7a2c24f2`，9 rows）。
+- v25 live：从 v24 包拷贝并删除 `normalized_leakage` 块 → `validate-package` exit 1、`valid=false`、`failed_checks=["normalized_leakage_present"]`；legacy v19 包 `validate-package` exit 0、`valid=true`、0 failed、warnings 保留 legacy 文案；v24 包仍 exit 0、`valid=true`、0 warnings（87 项检查）。
+- v26 live：config `{"base_model":"Qwen/Qwen3-8B","seed":42,"hyperparameters":{"epochs":1,"lr":0.0001}}` → `job_id=obs-job-5475bcfe1150d802`、`config_hash=7dd92343879afee9060b284707edddab929deca5b2824bbe1cded435c2a6e7f7`、`package_manifest_sha256=11684a1848359255b93382fdb2d43ccb065d7fbd0f22531c77be53c01cf0908a`；外部 `trainer_fixture.py`（确定性契约 fixture，非真实 QLoRA 权重）运行得到 `run_id=obs-run-d28403c043621c8a`、`adapter_id=obs-adapter-3b41892fa4d5d70a`、`adapter_digest=3b41892fa4d5d70ac320b112feb20c2969e6edbbab26e78efda75bd4e66e415c`；seed 43 得到 `run_id=obs-run-65ccb1dc2b0aa4ba`、`adapter_id=obs-adapter-2998dd1a4ed135fc`、`adapter_digest=2998dd1a4ed135fc6c28f283464d033de8a0c3764f05ee9abd6765083df9679e`。
+- v27 live：固定 eval set 9 行/5 个 ability key（`commercial-analysis-company@1.0.0`、`commercial-analysis-research@1.0.0`、`commercial-analysis-store@1.0.0`、`local-ops-smoke@1.0.0`、`local-ops-smoke@1.0.1`），`eval_set.digest=00c6e096fa96dbdbc8b342a68289fd8f302361fb4de6ce3f51744c805d19125d`；good results 报告 `report_id=obs-eval-f56343a6f9b94da0`，overall `accuracy={value:0.833333,n:9,null:0,absent:0}`、`faithfulness={value:0.8,n:8,null:1,absent:0}`；逐 ability `commercial-analysis-company@1.0.0` accuracy 0.5、research 0.8、store 1.0、local-ops-smoke@1.0.0 1.0、local-ops-smoke@1.0.1 accuracy 1.0 / faithfulness `{value:null,n:0,null:1,absent:0}`。门槛测试：`min accuracy=0.95` 被拒且逐项 `below_min`；`min faithfulness=0.5` 被拒并给 `ability_metric_missing` at `ability:local-ops-smoke@1.0.1:faithfulness`；`min accuracy=0.45` + `min_samples_per_ability=1` 通过。
+- v28 live：registry 流程 6 条审计事件：seq1/2 `promotion_blocked`（fresh 无 active，rollback_basis=null）、seq3 `adapter_registered`（active=adapter-3b41892fa4d5d70a）、seq4 `promotion_blocked`（seed43 low 报告触发 `drop_exceeds`，preserved active=adapter-3b41892fa4d5d70a）、seq5 `adapter_promoted`（active=adapter-2998dd1a4ed135fc，previous=adapter-3b41892fa4d5d70a）、seq6 `adapter_rolled_back`（回退 active=adapter-3b41892fa4d5d70a）；`adapter-status` valid=true。报告 `report-42-good=obs-eval-f56343a6f9b94da0`、`report-43-good=obs-eval-71d4db1afbb3e244`。
+
+### 49.5 保留边界
+
+- 本次闭环是 **训练/eval/adapter 控制面与证据链契约**；`run-training-job` 的外部 trainer 契约与确定性 fixture 已验证，真实 QLoRA/SFT 训练（如 `scripts/finetune/train_sft.py train`）尚未在本机 GPU 上执行，也不把 fixture adapter 当作可用模型权重。
+- eval metrics 来自外部 evaluator 的逐样本结果文件；本模块只做确定性聚合、null/missing 保留与门槛裁决，不内置模型推理、不生成评测标签、不把缺失指标补零。
+- `max_drop` 只在提供基线报告时生效；无基线时只按 `min`/`max` 绝对阈值裁决，这是显式策略而非静默跳过。注册表只记录 contract smoke adapter；真实训练接入后需用真实 adapter 目录替换 fixture 重新走准入/评估/晋升。

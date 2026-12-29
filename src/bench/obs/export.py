@@ -7335,7 +7335,14 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
                     f"{block.get('cross_split_row_count', 0)} eligible training row(s)"
                 )
     else:
-        warnings.append("package manifest has no normalized_leakage block (legacy package)")
+        if has_agentic_files:
+            add(
+                "normalized_leakage_present",
+                False,
+                "new-format package (agentic files present) is missing normalized_leakage block",
+            )
+        else:
+            warnings.append("package manifest has no normalized_leakage block (legacy package)")
     length_profile = manifest.get("length_profile")
     if isinstance(length_profile, dict):
         add(
@@ -7343,7 +7350,14 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
             length_profile == _training_length_profile(all_full_rows),
         )
     else:
-        warnings.append("package manifest has no length_profile block (legacy package)")
+        if has_agentic_files:
+            add(
+                "length_profile_present",
+                False,
+                "new-format package (agentic files present) is missing length_profile block",
+            )
+        else:
+            warnings.append("package manifest has no length_profile block (legacy package)")
     agentic_projection = manifest.get("agentic_projection")
     if isinstance(agentic_projection, dict):
         add(
@@ -7364,7 +7378,14 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
             and isinstance(readiness.get("failed_blockers"), list),
         )
     else:
-        warnings.append("package manifest has no readiness block (legacy package)")
+        if has_agentic_files:
+            add(
+                "readiness_block_present",
+                False,
+                "new-format package (agentic files present) is missing readiness block",
+            )
+        else:
+            warnings.append("package manifest has no readiness block (legacy package)")
     counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
     expected_by_split = {split: len(full_rows[split]) for split in expected_splits}
     add(
