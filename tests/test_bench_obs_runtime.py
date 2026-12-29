@@ -1353,6 +1353,15 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
             "legal-research@1.0.0": 2,
             "legal-search@1.0.0": 2,
         },
+        "ability_lineage_family_counts": {
+            "lineage:legal-research@1.0.0": 3,
+        },
+        "ability_lineage_families": {
+            "lineage:legal-research@1.0.0": {
+                "roots": ["legal-research@1.0.0"],
+                "members": ["legal-research@1.0.0", "legal-search@1.0.0"],
+            },
+        },
         "lineage_edges": 1,
         "lineage_by_relation": {"split": 1},
     }
@@ -1388,6 +1397,15 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         {"ability_id": "legal-research", "version": "1.0.0", "digest": "a" * 64}
     ]
     assert spawns["exec-1"]["ability_domains"] == ["legal"]
+    assert spawns["exec-1"]["ability_lineage_families"] == [
+        "lineage:legal-research@1.0.0"
+    ]
+    assert spawns["exec-2"]["ability_lineage_families"] == [
+        "lineage:legal-research@1.0.0"
+    ]
+    assert spawns["exec-3"]["ability_lineage_families"] == [
+        "lineage:legal-research@1.0.0"
+    ]
     assert spawns["exec-1"]["training_sample"]["quality_issue_codes"] == [
         "missing_task_input_prompt",
         "missing_transcript",
@@ -1535,6 +1553,92 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "legal-research@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
         "legal-search@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
     }
+    # A multi-ability spawn spanning two versions in the same lineage family
+    # counts once per family (unlike per-version membership).
+    assert quality["training_samples"]["by_ability_lineage_family"] == {
+        "lineage:legal-research@1.0.0": {
+            "total": 3,
+            "tier_counts": {"complete": 0, "partial": 2, "unusable": 1},
+            "outcome_scope_counts": {"attempt": 0, "task": 2, "unavailable": 1},
+            "outcome_status_counts": {"passed": 2, "unavailable": 1},
+            "single_ability_total": 2,
+            "single_ability_tier_counts": {"complete": 0, "partial": 2, "unusable": 0},
+            "single_ability_outcome_scope_counts": {
+                "attempt": 0,
+                "task": 2,
+                "unavailable": 0,
+            },
+            "single_ability_outcome_status_counts": {"passed": 2},
+            "failure_class_counts": {"unobserved": 3},
+            "quality_issue_combination_counts": {
+                "missing_outcome+missing_task_input_prompt+missing_transcript": 1,
+                "missing_task_input_prompt+missing_transcript": 2,
+            },
+        },
+    }
+    assert quality["training_signals"]["by_ability_lineage_family"] == {
+        "lineage:legal-research@1.0.0": {
+            "total": 3,
+            "with_latency": 0,
+            "without_observed_latency": 3,
+            "with_tokens": 0,
+            "without_observed_tokens": 3,
+            "with_cost": 0,
+            "without_observed_cost": 3,
+        },
+    }
+    assert quality["by_ability_lineage_family"] == {
+        "lineage:legal-research@1.0.0": {"available": 0, "unavailable": 3, "total": 3},
+    }
+
+
+def test_ability_lineage_family_index_merges_cycles_and_spawn_membership():
+    version_keys = [
+        "a@1.0.0",
+        "b@1.0.0",
+        "c@1.0.0",
+        "d@1.0.0",
+        "e@1.0.0",
+        "f@1.0.0",
+    ]
+    lineage = [
+        {"from": {"ability_id": "a", "version": "1.0.0"}, "to": {"ability_id": "c", "version": "1.0.0"}},
+        {"from": {"ability_id": "b", "version": "1.0.0"}, "to": {"ability_id": "c", "version": "1.0.0"}},
+        {"from": {"ability_id": "e", "version": "1.0.0"}, "to": {"ability_id": "f", "version": "1.0.0"}},
+        {"from": {"ability_id": "f", "version": "1.0.0"}, "to": {"ability_id": "e", "version": "1.0.0"}},
+    ]
+    index, families = obs_export._ability_lineage_family_index(version_keys, lineage)
+    assert families == {
+        "lineage:a@1.0.0|b@1.0.0": {
+            "roots": ["a@1.0.0", "b@1.0.0"],
+            "members": ["a@1.0.0", "b@1.0.0", "c@1.0.0"],
+        },
+        "lineage:d@1.0.0": {
+            "roots": ["d@1.0.0"],
+            "members": ["d@1.0.0"],
+        },
+        "lineage:cycle:e@1.0.0": {
+            "roots": [],
+            "members": ["e@1.0.0", "f@1.0.0"],
+        },
+    }
+    assert index["c@1.0.0"] == "lineage:a@1.0.0|b@1.0.0"
+    spawn = {
+        "abilities": [
+            {"ability_id": "a", "version": "1.0.0"},
+            {"ability_id": "c", "version": "1.0.0"},
+        ]
+    }
+    assert obs_export._ability_lineage_families(spawn, index) == [
+        "lineage:a@1.0.0|b@1.0.0"
+    ]
+    missing = {"abilities": [{"ability_id": "missing-ability", "version": "9.9.9"}]}
+    assert obs_export._ability_lineage_families(missing, index) == [
+        "lineage:missing-ability@9.9.9"
+    ]
+    assert obs_export._ability_lineage_families({"abilities": []}, index) == [
+        "unrecorded"
+    ]
 
 
 def test_training_sample_diagnostics_failure_class_and_issue_codes():
@@ -3860,6 +3964,20 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "legal-research@1.0.0": 3,
         "legal-research@2.0.0": 0,
     }
+    assert manifest["ability_summary"]["ability_lineage_family_counts"] == {
+        "lineage:legal-research@1.0.0": 3,
+        "lineage:legal-research@2.0.0": 0,
+    }
+    assert manifest["ability_summary"]["ability_lineage_families"] == {
+        "lineage:legal-research@1.0.0": {
+            "roots": ["legal-research@1.0.0"],
+            "members": ["legal-research@1.0.0"],
+        },
+        "lineage:legal-research@2.0.0": {
+            "roots": ["legal-research@2.0.0"],
+            "members": ["legal-research@2.0.0"],
+        },
+    }
     assert manifest["ability_training_quality"]["training_samples"] == {
         "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
         "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
@@ -3989,6 +4107,44 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "quality_issue_combination_counts": {},
             },
         },
+        "by_ability_lineage_family": {
+            "lineage:legal-research@1.0.0": {
+                "total": 3,
+                "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
+                "outcome_status_counts": {"failed": 1, "passed": 2},
+                "single_ability_total": 3,
+                "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 3,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {"failed": 1, "passed": 2},
+                "failure_class_counts": {"infra_failed": 1, "unobserved": 2},
+                "quality_issue_combination_counts": {
+                    "missing_task_input_prompt+missing_transcript": 1,
+                    "missing_transcript": 1,
+                    "none": 1,
+                },
+            },
+            "lineage:legal-research@2.0.0": {
+                "total": 0,
+                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+                "outcome_status_counts": {},
+                "single_ability_total": 0,
+                "single_ability_tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "single_ability_outcome_scope_counts": {
+                    "attempt": 0,
+                    "task": 0,
+                    "unavailable": 0,
+                },
+                "single_ability_outcome_status_counts": {},
+                "failure_class_counts": {"unobserved": 0},
+                "quality_issue_combination_counts": {},
+            },
+        },
     }
     assert manifest["ability_training_quality"]["training_signals"] == {
         "with_latency": 2,
@@ -4048,6 +4204,26 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "without_observed_cost": 1,
             },
             "legal-research@2.0.0": {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        },
+        "by_ability_lineage_family": {
+            "lineage:legal-research@1.0.0": {
+                "total": 3,
+                "with_latency": 2,
+                "without_observed_latency": 1,
+                "with_tokens": 2,
+                "without_observed_tokens": 1,
+                "with_cost": 2,
+                "without_observed_cost": 1,
+            },
+            "lineage:legal-research@2.0.0": {
                 "total": 0,
                 "with_latency": 0,
                 "without_observed_latency": 0,
@@ -4214,6 +4390,10 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert coverage["by_ability_version"] == {
         "legal-research@1.0.0": {"available": 1, "unavailable": 2, "total": 3},
         "legal-research@2.0.0": {"available": 0, "unavailable": 0, "total": 0},
+    }
+    assert coverage["by_ability_lineage_family"] == {
+        "lineage:legal-research@1.0.0": {"available": 1, "unavailable": 2, "total": 3},
+        "lineage:legal-research@2.0.0": {"available": 0, "unavailable": 0, "total": 0},
     }
     other_attempt = spawns["exec-work-only"]["execution_transcript"]
     assert other_attempt["status"] == "unavailable"

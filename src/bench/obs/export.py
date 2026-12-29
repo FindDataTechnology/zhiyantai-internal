@@ -80,6 +80,7 @@ TRAINING_SAMPLE_POLICY = {
     "outcome_scope_policy": "attempt when executionId-matched work records exist; explicit task fallback for legacy task-level records; unavailable when unobserved",
     "ability_domain_attribution": "ability_domains are derived by joining spawn abilities to immutable snapshots; a spawn is counted in every derived domain bucket it belongs to (multi-domain spawns may exceed total executions); missing snapshot -> missing_snapshot, missing snapshot domain -> unrecorded; ability domains are independent from the observation domains export filter",
     "ability_version_attribution": "by_ability_version keys are <ability_id>@<version> from immutable spawn ability references; every published snapshot version is seeded so zero-count buckets explicitly show versions with no spawn samples; a spawn is counted once per referenced ability version (multi-ability spawns count in each version bucket; bucket totals may exceed total executions); digest remains on spawn.abilities and ability_snapshots",
+    "ability_lineage_family_attribution": "ability_lineage_families group immutable versions into weakly connected components of append-only ability_lineage edges (split/merge/rename); family_key is lineage:<roots joined by |> derived from versions without incoming edges (merges list all roots; unrooted cycles fall back to lineage:cycle:<smallest member>); versions without lineage edges are singleton families rooted at themselves; a spawn is counted once per family even when it references multiple versions in the same family; missing version references get singleton lineage:<ability_id>@<version> families; family aggregates contextualize data across version history and never imply definitions are equivalent",
     "single_ability_attribution": "every per-harness / per-ability-domain / per-ability-version matrix bucket also carries single_ability_total, single_ability_tier_counts, single_ability_outcome_scope_counts and single_ability_outcome_status_counts for spawns with ability_count == 1; multi-ability spawns stay in bucket total by membership but never enter the single-ability breakdown, because a multi-ability spawn outcome cannot be attributed to one ability",
     "diagnostic_fields": {
         "failure_class": "structured failure class copied from execution_evidence.latest_evidence.failure_class, falling back to latest_evidence.facts.failureClass; null when no structured class was observed; never inferred from free-text error strings and never a success label (passed runs normally carry null)",
@@ -124,7 +125,7 @@ EXPORT_LIMITATIONS = [
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
     "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。tokens/cost 是依赖 harness 能力的可选观测信号（例如按积分计费、不暴露 token usage 的 harness）；缺失保持 null，既不进入 training_sample.missing，也不降低 training_sample.tier，manifest.ability_training_quality.training_sample_policy 与 per-harness 矩阵显式区分样本完整性与可选信号可用性。",
-    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。by_ability_version 以 <ability_id>@<version> 为键并按成员关系计数，所有已发布 snapshot 版本（包括零 spawn 样本的版本）预置为零计数桶；digest 保留在 spawn.abilities 与 ability_snapshots 中用于精确版本溯源。每个矩阵桶同时给出 single_ability_total / single_ability_tier_counts / single_ability_outcome_scope_counts / single_ability_outcome_status_counts（仅 ability_count == 1 的样本），多能力 spawn 不进入单能力细分。spawn_executions[].training_group 给出按任务分组的 split 键：有 task_id 时为 task:<task_id>，缺失时为 execution:<spawn_execution_id> 唯一回退组；导出不分配 train/validation/test，下游应按 group_key 整组划分，不能把无任务样本折叠到同一未知组，也不能把 fallback 组视为已证明独立。training_sample.failure_class 只复制 work evidence 中结构化 failure_class/facts.failureClass（缺失为 null，不从错误文本推断）；training_sample.quality_issue_codes 汇总观察到的缺失/错误/截断问题，manifest.ability_training_quality.training_samples.quality_issue_combination_counts 与 failure_class_counts（含每 harness/domain/version 桶）给出可审计组合分布，unobserved 显式计入且绝不代表成功或失败。",
+    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。by_ability_version 以 <ability_id>@<version> 为键并按成员关系计数，所有已发布 snapshot 版本（包括零 spawn 样本的版本）预置为零计数桶；digest 保留在 spawn.abilities 与 ability_snapshots 中用于精确版本溯源。每个矩阵桶同时给出 single_ability_total / single_ability_tier_counts / single_ability_outcome_scope_counts / single_ability_outcome_status_counts（仅 ability_count == 1 的样本），多能力 spawn 不进入单能力细分。spawn_executions[].training_group 给出按任务分组的 split 键：有 task_id 时为 task:<task_id>，缺失时为 execution:<spawn_execution_id> 唯一回退组；导出不分配 train/validation/test，下游应按 group_key 整组划分，不能把无任务样本折叠到同一未知组，也不能把 fallback 组视为已证明独立。training_sample.failure_class 只复制 work evidence 中结构化 failure_class/facts.failureClass（缺失为 null，不从错误文本推断）；training_sample.quality_issue_codes 汇总观察到的缺失/错误/截断问题，manifest.ability_training_quality.training_samples.quality_issue_combination_counts 与 failure_class_counts（含每 harness/domain/version 桶）给出可审计组合分布，unobserved 显式计入且绝不代表成功或失败。ability_lineage_families 与 by_ability_lineage_family 矩阵按 append-only ability_lineage 弱连通分量汇聚版本历史：family_key 取 lineage:<无入边根版本，多个根用 |> 连接>，无环根时用 lineage:cycle:<最小成员>，无谱系边版本为自身单例；多能力 spawn 在同一家族内只计一次（不同于 by_ability_version 的逐版本成员计数）；家族聚合只提供跨版本历史上下文，不代表各版本定义等价。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -376,6 +377,102 @@ def _ability_domains(
         else:
             domains.add("unrecorded")
     return sorted(domains) if domains else ["unrecorded"]
+
+
+def _ability_version_key_from_ref(item: Any) -> Optional[str]:
+    if not isinstance(item, dict):
+        return None
+    ability_id = item.get("ability_id") or item.get("id")
+    version = item.get("version")
+    if ability_id in (None, "") or version in (None, ""):
+        return None
+    return f"{ability_id}@{version}"
+
+
+def _ability_lineage_family_index(
+    version_keys: Iterable[str],
+    ability_lineage: list[dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """Group immutable ability versions into weakly connected lineage families.
+
+    Edges come from append-only ability_lineage relations that carry both a
+    ``from`` and a ``to`` version reference (for example split/merge/rename).
+    Family key is derived from version keys that have no incoming lineage edge
+    inside the component (roots): ``lineage:<root>`` or
+    ``lineage:<root1>|<root2>`` for merges.  A cyclic component without roots
+    falls back to ``lineage:cycle:<lexicographically smallest member>``.
+    Versions without lineage edges are singleton families rooted at themselves.
+    """
+    nodes: set[str] = {str(key) for key in version_keys if key}
+    directed_edges: list[tuple[str, str]] = []
+    for relation in ability_lineage:
+        if not isinstance(relation, dict):
+            continue
+        from_key = _ability_version_key_from_ref(relation.get("from"))
+        to_key = _ability_version_key_from_ref(relation.get("to"))
+        if from_key:
+            nodes.add(from_key)
+        if to_key:
+            nodes.add(to_key)
+        if from_key and to_key:
+            directed_edges.append((from_key, to_key))
+    adjacency: dict[str, set[str]] = {node: set() for node in nodes}
+    incoming: dict[str, set[str]] = {node: set() for node in nodes}
+    for from_key, to_key in directed_edges:
+        adjacency[from_key].add(to_key)
+        adjacency[to_key].add(from_key)
+        incoming[to_key].add(from_key)
+    version_family_index: dict[str, str] = {}
+    families: dict[str, dict[str, Any]] = {}
+    visited: set[str] = set()
+    for start in sorted(nodes):
+        if start in visited:
+            continue
+        component: list[str] = []
+        stack = [start]
+        visited.add(start)
+        while stack:
+            node = stack.pop()
+            component.append(node)
+            for neighbor in sorted(adjacency[node]):
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+        component = sorted(component)
+        component_set = set(component)
+        roots = sorted(
+            node for node in component if not (incoming[node] & component_set)
+        )
+        if roots:
+            family_key = "lineage:" + "|".join(roots)
+        else:
+            family_key = "lineage:cycle:" + component[0]
+        families[family_key] = {"roots": roots, "members": component}
+        for node in component:
+            version_family_index[node] = family_key
+    return version_family_index, families
+
+
+def _ability_lineage_families(
+    spawn: dict[str, Any],
+    version_family_index: dict[str, str],
+) -> list[str]:
+    """Derive deduplicated lineage family keys for a spawn's abilities.
+
+    Multiple abilities from the same lineage family count once per spawn in
+    family matrices, unlike per-version membership which counts every version.
+    Missing references still get an explicit singleton family key instead of
+    being dropped.
+    """
+    abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
+    families: set[str] = set()
+    for ability in abilities:
+        version_key = _ability_version_key_from_ref(ability)
+        if not version_key:
+            families.add("unrecorded")
+            continue
+        families.add(version_family_index.get(version_key, f"lineage:{version_key}"))
+    return sorted(families) if families else ["unrecorded"]
 
 
 def _tide_task_outcomes(
@@ -2033,6 +2130,21 @@ def build_training_dataset(
         conn, tenant_id=tenant_id, task_ids=spawn_task_ids
     )
     tide_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
+    lineage_version_keys: set[str] = set()
+    for snapshot in ability_snapshots:
+        snapshot_version_key = _ability_version_key_from_ref(
+            {"ability_id": snapshot.get("ability_id"), "version": snapshot.get("version")}
+        )
+        if snapshot_version_key:
+            lineage_version_keys.add(snapshot_version_key)
+    for spawn in spawn_executions:
+        for ability in spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []:
+            version_key = _ability_version_key_from_ref(ability)
+            if version_key:
+                lineage_version_keys.add(version_key)
+    lineage_family_index, lineage_families = _ability_lineage_family_index(
+        lineage_version_keys, ability_lineage
+    )
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
         execution_id = str(spawn.get("spawn_execution_id") or "")
@@ -2073,6 +2185,9 @@ def build_training_dataset(
             related.update(decision_ids_by_session.get(session_id, []))
         spawn["related_decision_ids"] = sorted(related)
         spawn["ability_domains"] = _ability_domains(spawn, snapshot_index)
+        spawn["ability_lineage_families"] = _ability_lineage_families(
+            spawn, lineage_family_index
+        )
         spawn["training_group"] = _training_group(spawn)
         spawn["training_signals"] = _training_signals(spawn)
         spawn["training_sample"] = _training_sample(spawn)
@@ -2156,6 +2271,7 @@ def build_training_dataset(
         "by_ability": {},
         "by_ability_domain": {},
         "by_ability_version": {},
+        "by_ability_lineage_family": {},
     }
     sample_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
     sample_single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
@@ -2181,6 +2297,8 @@ def build_training_dataset(
     signal_domain_stats: dict[str, dict[str, int]] = {}
     sample_ability_version_stats: dict[str, dict[str, Any]] = {}
     signal_ability_version_stats: dict[str, dict[str, int]] = {}
+    sample_lineage_family_stats: dict[str, dict[str, Any]] = {}
+    signal_lineage_family_stats: dict[str, dict[str, int]] = {}
     training_group_sizes: dict[str, int] = {}
     training_group_bases: dict[str, str] = {}
 
@@ -2335,13 +2453,39 @@ def build_training_dataset(
             version_key, {"available": 0, "unavailable": 0, "total": 0}
         )
 
+    def _seed_lineage_family(family_key: str) -> None:
+        sample_lineage_family_stats.setdefault(
+            family_key, _new_sample_stats_bucket()
+        )
+        signal_lineage_family_stats.setdefault(
+            family_key,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        transcript_coverage["by_ability_lineage_family"].setdefault(
+            family_key, {"available": 0, "unavailable": 0, "total": 0}
+        )
+
     # Seed every published snapshot version (including versions without spawns)
     # so absence of training samples is explicit rather than silently omitted.
     for snapshot in ability_snapshots:
         snapshot_ability_id = snapshot.get("ability_id")
         snapshot_version = snapshot.get("version")
         if snapshot_ability_id and snapshot_version:
-            _seed_ability_version(f"{snapshot_ability_id}@{snapshot_version}")
+            snapshot_version_key = f"{snapshot_ability_id}@{snapshot_version}"
+            _seed_ability_version(snapshot_version_key)
+            snapshot_family = lineage_family_index.get(snapshot_version_key)
+            if snapshot_family:
+                _seed_lineage_family(snapshot_family)
+    for family_key in lineage_families:
+        _seed_lineage_family(family_key)
 
     for spawn in spawn_executions:
         outcome = spawn.get("outcome") or {}
@@ -2515,6 +2659,16 @@ def build_training_dataset(
         for version_key in ability_version_keys:
             _seed_ability_version(version_key)
             _cov_inc("by_ability_version", version_key, transcript_status)
+        ability_lineage_families_for_spawn = (
+            spawn.get("ability_lineage_families")
+            if isinstance(spawn.get("ability_lineage_families"), list)
+            and spawn.get("ability_lineage_families")
+            else ["unrecorded"]
+        )
+        for family_key in ability_lineage_families_for_spawn:
+            family_key = str(family_key)
+            _seed_lineage_family(family_key)
+            _cov_inc("by_ability_lineage_family", family_key, transcript_status)
         group = (
             spawn.get("training_group")
             if isinstance(spawn.get("training_group"), dict)
@@ -2608,6 +2762,10 @@ def build_training_dataset(
         for version_key in ability_version_keys:
             _record_sample_stats(sample_ability_version_stats, version_key, sample, tier)
             _record_signal_stats(signal_ability_version_stats, version_key, signals)
+        for family_key in ability_lineage_families_for_spawn:
+            family_key = str(family_key)
+            _record_sample_stats(sample_lineage_family_stats, family_key, sample, tier)
+            _record_signal_stats(signal_lineage_family_stats, family_key, signals)
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -2672,6 +2830,16 @@ def build_training_dataset(
         },
         "ability_version_counts": {
             k: v["total"] for k, v in sorted(sample_ability_version_stats.items())
+        },
+        "ability_lineage_family_counts": {
+            k: v["total"] for k, v in sorted(sample_lineage_family_stats.items())
+        },
+        "ability_lineage_families": {
+            k: {
+                "roots": list(v["roots"]),
+                "members": list(v["members"]),
+            }
+            for k, v in sorted(lineage_families.items())
         },
         "lineage_edges": len(ability_lineage),
         "lineage_by_relation": dict(sorted(lineage_by_relation.items())),
@@ -2821,6 +2989,10 @@ def build_training_dataset(
                     k: _sample_stats_manifest(v)
                     for k, v in sorted(sample_ability_version_stats.items())
                 },
+                "by_ability_lineage_family": {
+                    k: _sample_stats_manifest(v)
+                    for k, v in sorted(sample_lineage_family_stats.items())
+                },
             },
             "training_signals": {
                 **signal_feature_counts,
@@ -2838,6 +3010,10 @@ def build_training_dataset(
                 "by_ability_version": {
                     k: dict(sorted(v.items()))
                     for k, v in sorted(signal_ability_version_stats.items())
+                },
+                "by_ability_lineage_family": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_lineage_family_stats.items())
                 },
             },
             "by_space": {
@@ -2864,6 +3040,12 @@ def build_training_dataset(
                 k: dict(sorted(v.items()))
                 for k, v in sorted(transcript_coverage["by_ability_version"].items())
             },
+            "by_ability_lineage_family": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(
+                    transcript_coverage["by_ability_lineage_family"].items()
+                )
+            },
         },
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
@@ -2883,6 +3065,8 @@ def build_training_dataset(
             "ability_domain_taxonomy": "ability domains come from ability snapshot manifest.domain; observation domains (tide/platform/collab/solution_ops/pack_agent) drive metric/decision filters and do not restrict ability layer exports; manifest.ability_training_quality.training_samples.by_ability_domain and training_signals.by_ability_domain count spawn memberships (multi-domain spawns count once per domain)",
             "ability_version_key": "<ability_id>@<version>",
             "ability_version_matrix": "manifest.ability_training_quality.training_samples.by_ability_version, training_signals.by_ability_version and transcript coverage by_ability_version are keyed by <ability_id>@<version>; all published snapshot versions are seeded (zero-count buckets show published versions with no spawn samples); spawn memberships count once per referenced ability version (multi-ability spawns count in each bucket); digest remains on spawn.abilities and ability_snapshots for exact provenance",
+            "ability_lineage_family_field": "spawn_executions[].ability_lineage_families = sorted unique weakly connected lineage family keys derived from append-only ability_lineage edges over immutable <ability_id>@<version> nodes; family_key=lineage:<roots joined by |> (merges list every root; cycle fallback lineage:cycle:<smallest member>); no-edge versions are singleton lineage:<version> families; a spawn counts once per family even if it references multiple versions in the same family; missing references yield explicit singleton families",
+            "ability_lineage_family_matrix": "manifest.ability_training_quality.training_samples.by_ability_lineage_family, training_signals.by_ability_lineage_family and transcript coverage by_ability_lineage_family aggregate across lineage family members (seeded for every published snapshot family); manifest.ability_summary.ability_lineage_families lists roots/members per family; family aggregates provide historical context and never imply member definitions are equivalent",
             "execution_file": "spawn_executions.jsonl",
             "snapshot_file": "ability_snapshots.jsonl",
             "lineage_file": "ability_lineage.jsonl",
