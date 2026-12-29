@@ -1162,3 +1162,56 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - live 校验：`validate-export --dir obs-training-exports/2026-12-29-ability-v18` → `valid=True`、`failed_checks=[]`、`warnings=["training content leakage: 1 cross-split prompt cluster(s), 3 eligible training row(s)"]`。提示仅诊断、不阻断；训练侧可据此决定按 prompt 重新分组/剔除重复行或调整 split。
 - 保留边界：`training_leakage` 只报告 exact `task_input` / `prompt` 指纹相等，不判断不同 acceptance 下是否“同一任务”；跨 split 只提示风险，不在导出层自动改 split 或删样本；`training_rows` 与 spawn 的关系仍以 v16 join 校验为准。
 - 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-d81881c3c420f299`，返回的 `training_leakage` 与磁盘 manifest 完全一致（`task_input.cross_split_cluster_count=0`、`prompt.cross_split_cluster_count=1`；除 `generated_at` 外整份 manifest 与磁盘一致）。
+
+
+## 43. Ability 训练数据 v19：泄漏感知 split、覆盖校验、直接可用训练行、增量合并与真实扩样（2026-12-29）
+
+### 43.1 为什么补这一层
+
+- v18 已能诊断 eligible 训练行跨 split 的 exact prompt/task_input 泄漏，但 split 仍只按 `group_key` 哈希：同一 prompt 出现在不同 task group 时会被分到不同 split，诊断发现后只能由下游手工修正。
+- 同时，空/样本过少的 validation/test split 没有显式状态，容易被误读为“可用测试集”；`training_rows` 只有原始 prompt/turns，下游还需要自己拼 system prompt、messages 和截断元数据；增量导出仍只能人工按 `row_keys` 合并，缺少经过 validator 校验的版本物化工具。
+- 最后，live eligible 行只覆盖 `research@1.0.0` 和 `local-ops-smoke@1.0.0/1.0.1`，已发布的 `commercial-analysis-company@1.0.0`、`commercial-analysis-store@1.0.0` 没有 eligible 样本；因此 v19 一并补齐真实任务扩样。
+
+### 43.2 契约变化
+
+- **泄漏感知 split**：`build_training_dataset` 新增 `split_basis`（`group_key` 默认 / `task_input` / `prompt`）与 `min_rows_per_split`（默认 1）：
+  - `group_key` 保持 v16 行为；`task_input` / `prompt` 以共享同一精确指纹（`content_fingerprint.task_input_sha256` / `prompt_sha256`）的 task group 为边做并查集合并为同一 split 组件，组件内所有 group 进同一个 split。多 group 组件 key 为 `leak:<sha256(排序 group_key 用 | 拼接)[:16]>`，单 group 保持原 `group_key`。
+  - 每个 spawn 和 training row 新增 `split_group_key`（兼容保留原 `group_key`），`training_split` 新增 `basis`；`split_manifest` 新增 `basis`、`split_components`（`cluster_count`、`multi_group_cluster_count`、`merged_group_count`、`clusters`、`groups_without_fingerprint`）与 `component_counts`/`component_count`/`components`（最多 500，超出 `components_truncated`）。
+  - 只使用 exact 指纹相等合并，不推断语义等价；组件 key 是对排序后 group_key 集合的确定性哈希，不依赖顺序。
+- **split 覆盖诊断**：新增 `SPLIT_COVERAGE_SCHEMA`/`SPLIT_COVERAGE_POLICY` 与 `manifest.split_coverage`：记录 `minimum_rows_per_split`、`eligible_rows_total`、`unassigned_rows`、每个 split（`train`/`validation`/`test`）的 `eligible_rows`、`unique_groups`、`unique_split_components`、`status=empty|below_minimum|ok`、`shortfall`、`empty_splits`、`below_minimum_splits`、`warnings`；不满足最小样本只发 warning，**不改变 split、不判 invalid**。
+- **训练行直接可用化**：`training_rows` 新增：
+  - `system_prompt` / `system_prompt_source` / `system_prompt_sha256`：只从观测到的 `spawn.runtime.promptText` 提取，缺失保持 `null`（`source=null`、`sha256=null`），不补造；
+  - `messages`：文本型 `{role, content}` 列表（可选 `system` + 每轮 transcript `prompt→user` / `response→assistant`，跳过空字符串，不把 `tool_events` 转成 provider 专用 tool_call）；
+  - `fidelity`：`transcript_truncated`、`evidence_truncated`、`turns_observed/returned/omitted`、`evidence_items_observed/returned/omitted`，由 transcript/evidence preservation 计算，缺失时显式 `null` 或按返回轮数回退。
+- **增量合并/版本物化**：新增库函数 `merge_training_exports(base_dir, delta_dir, out_dir, ...)` 与 CLI `merge-export --base DIR --delta DIR --out DIR [--generated-at ISO] [--allow-unrelated] [--on-conflict error|delta]`：
+  - 先分别 `validate_training_export` base 与 delta；要求 delta `parent_dataset_id == base.dataset_id`（确认 `allow_unrelated=True` 才放行）、tenant 一致、split seed/ratios/basis 一致；
+  - 按 `record_id` / `decision_id` / `(ability_id, version, digest)` / `relation_id` / `spawn_execution_id` / `sample_key` 合并；相同内容记 `deduped`，同 key 不同内容默认 `error`，`on_conflict=delta` 才覆盖并记 `replaced`；
+  - 增量 delta 可能缺少旧 ability snapshot/lineage，合并在冲突检查前用合并后的 snapshots+lineage 重新计算 spawn 及 training row 的 `ability_domains` 与 `ability_lineage_families`，避免 `missing_snapshot` 伪冲突（记录 `ability_context_reconciled_rows`）；
+  - 合并后重算 decision_summaries、JSONL/digest、training_ready、split_manifest、split_coverage、content_dedupe、training_leakage、ability_attribution.scope_counts 与最小 ability_training_quality 训练样本计数；无法不查源事实重算的旧聚合矩阵在 `merge_provenance.omitted_manifest_blocks` 显式列出（`ability_summary`、`ability_version_comparability`、`truncation_preservation`、audit/join/catalogs、per-harness/domain/version 矩阵），并写明重新 `export-training` 全量可恢复；
+  - 合并 `dataset_id` 确定性 = `obs-train-` + sha256(含 base/delta id、digest、split 配置、min_rows 的 merge seed)[:16]，不含 `generated_at`；落盘后再次运行 validator 并返回结果。
+- **CLI/API**：`export-training` 与 `GET /api/v1/obs/export/training` 新增 `split_basis`、`min_rows_per_split`（API 用 `Literal` 校验非法 basis 返回 422，不扩大 RBAC）；导出 CLI 输出新增 split_manifest/split_coverage/training_leakage 摘要。
+
+### 43.3 测试、提交与部署
+
+- 测试：扩展现有 `test_training_rows_split_dedupe_comparability_and_validation`，覆盖：`prompt`/`task_input` basis 将重复 prompt 的 task group 合并为同一 `leak:` 组件且跨 split 泄漏归零、`split_group_key` 同组件同 split、`split_coverage` 空 split/最小样本状态与篡改检出（`split_coverage_reconciles`）、组件篡改检出（`split_component_consistency`）、`system_prompt` 来源/sha256、`messages` 角色顺序、`fidelity` 截断元数据、`merge_training_exports` 成功路径/父链不匹配拒绝/`allow_unrelated`/冲突策略/合并确定性/合并后 validator、`merge-export` CLI、`export-training --split-basis --min-rows-per-split` CLI、API 新参数与非法 basis 422。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **34 passed**。
+- 提交 `6ee54d0` 已推 github main 并 ff 部署到本机 8110；`launchctl kickstart` 重启后 `/healthz` 返回 200。
+
+### 43.4 业务样本真实扩样（第 5 项）
+
+- live 新增两场官方 doubao ACP 真实 work 任务（均 `committed/pass`、唯一 prompt、不引入新的重复 prompt 泄漏）：
+  - `ability-dogfood-company-v19-20261229`：`abilityRefs=[commercial-analysis-company@1.0.0]`，从 `company_note.txt` 读取标记并回复，acceptance `output-contains=ABILITY-COMPANY-OK-TOKEN-9021`；
+  - `ability-dogfood-store-v19-20261229`：`abilityRefs=[commercial-analysis-store@1.0.0]`，从 `store_note.txt` 读取标记并回复，acceptance `output-contains=ABILITY-STORE-OK-TOKEN-6147`。
+- 重新采集：`collect-work --work-dsn ...?schema=fleet --days 30` → `produced=1620`（`work_records=1146`、`work_transcripts=27`、`work_tasks=474`）；`collect-ability --facet-dsn ... --days 90` → `produced=36`（`ability_versions=6`、`ability_relations=4`、`ability_spawn_executions=26`）；两次采集 `health=ok, gaps=[]`。新增能力执行使 live spawn 从 24 增至 26，eligible 从 7 增至 9，`commercial-analysis-company@1.0.0` 与 `commercial-analysis-store@1.0.0` 首次获得 eligible 训练行。
+
+### 43.5 本机 live 导出与校验
+
+- 默认变体 `obs-training-exports/2026-12-29-ability-v19`：`dataset_id=obs-train-ebe901cfbe2068df`；`records=751`、`decisions=3465`、`ability_snapshots=6`、`spawn_executions=26`、`ability_lineage=4`、`training_rows=9`；`eligible_count=9`、`excluded_count=17`；`rows_by_split={train:6, test:3, validation:0}`；`rows_by_ability_version={commercial-analysis-company@1.0.0:1, commercial-analysis-research@1.0.0:5, commercial-analysis-store@1.0.0:1, local-ops-smoke@1.0.0:1, local-ops-smoke@1.0.1:1}`。
+  - `split_manifest`：`basis=group_key`、`sample_counts={train:21, test:4, validation:1}`、`group_counts={train:16, test:4, validation:1}`、`component_count=21`、`multi_group_cluster_count=0`；`split_coverage`：`validation.status=empty`、`shortfall=1`，`train/test=ok`，`empty_splits=["validation"]`；`training_leakage`：`task_input` 跨 split 0，`prompt` 仍有 1 个跨 split 簇（3 行）。
+  - `validate-export`：`valid=true`、`failed_checks=[]`、warnings 为 `training content leakage: 1 cross-split prompt cluster(s), 3 eligible training row(s)` 与 `split validation has 0 eligible training rows (minimum 1)`。
+  - 文件：`manifest.json` size 98205 sha256 `121de995acda0b2fe6c8c8eb4924d76fec38c1591ea202f457c223cc4daf3e35`；`training_rows.jsonl` size 230871 sha256 `a911990b7085ea2e638d04f3b2c0e8dd48034a413763302f9439848d84d01d64`；`spawn_executions.jsonl` size 527757 sha256 `414ed6b3dfcf7c900392e1ad08776659aa9746aea388701f5b82589e4272f253`；`ability_snapshots.jsonl` size 11157 sha256 `7b785a8a941b41d71329b39bdbc1d9ed212d63ff81d4813f899d9f3212a0ac6c`。
+- 泄漏感知变体 `obs-training-exports/2026-12-29-ability-v19-prompt`：`split_basis=prompt`、`min_rows_per_split=2`、`dataset_id=obs-train-3a33c2ea01a16fda`；同 26 spawns / 9 eligible rows，`split_manifest.basis=prompt`，`group_counts={train:19, test:2}`，`component_count=11`（跨 group 合并 3 个组件簇），`training_rows` `rows_by_split={train:7, test:2, validation:0}`；`training_leakage.task_input=0`、`prompt=0`（真实跨 split prompt 泄漏归零）；`split_coverage` 仅 `validation` 为 `empty`（minimum 2，shortfall 2），`test=ok`（2 行）；`validate-export` valid=true，warning 仅 validation 样本不足。
+  - 文件：`manifest.json` size 97304 sha256 `db1311c7bd98119725a10c6cf74b32ac4e13da6e71f40fe37740053ec4fdcdf2`；`training_rows.jsonl` size 230771 sha256 `e9d408704d16ec2b967b3afebe0cb5a8d02e4b2f18fcd1003c5d9466cb9472d5`；`spawn_executions.jsonl` size 527331 sha256 `d7640b0332b51a9ed0586d151e95e2659eaf5c5eed28cf66fad2ac5b73e8f092`。
+- 直接可用化实测（9 条 training_rows）：9 行均有 `system_prompt`/`messages`（样例角色序列 `["system","user","assistant"]`），`transcript_truncated=false`/`evidence_truncated=false` 9 行，`turns_omitted=0`/`evidence_items_omitted=0`；默认 basis 下无 `leak:` split 组件。
+- 增量合并 live 实测：以 v19 默认导出为 base（`obs-train-ebe901cfbe2068df`）、`incremental_since=2026-12-29T05:45:00Z` 导出 delta（`dataset_id=obs-train-bd5c20ca988c7017`，6 spawns / 4 training_rows / 1 snapshot，父链指向 base）；`merge-export` 成功 → `dataset_id=obs-train-8af3093105c16a38`、`parent_chain_verified=true`、`merged_from=[base, delta]`、合并后 26 spawns / 9 training_rows 与 base 一致（spawns deduped 6、rows deduped 4），delta 的 5 条 spawn 与 3 条 training row 通过合并上下文补回 `ability_domains`/谱系家族（reconciled），`merge_provenance.omitted_manifest_blocks` 显式列出 9 类不可重算块；合并输出 `validate-export` valid=true。
+- 本机 8110 API 实测：默认与 `split_basis=prompt&min_rows_per_split=2` 两个请求均 200，`dataset_id` 分别为 `obs-train-ebe901cfbe2068df` / `obs-train-3a33c2ea01a16fda`，返回 9 条 training_rows，manifest 与对应磁盘文件除 `generated_at` 外完全一致。
+- 保留边界：`split_basis=prompt/task_input` 只按 exact 指纹合并，仍不做语义等价判断；`min_rows_per_split` 只产生显式 warning；`messages` 不转换 tool_events 为 provider tool_call；合并输出的不可重算聚合块保持缺省并记录在 `merge_provenance`，需要完整矩阵时应全量重导；本轮扩样覆盖新增两个 ability（company/store），新增任务仍使用 doubao harness，其他 harness 的 eligible 覆盖仍是后续扩样方向。
