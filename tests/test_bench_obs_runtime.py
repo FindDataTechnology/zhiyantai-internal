@@ -1388,6 +1388,11 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         {"ability_id": "legal-research", "version": "1.0.0", "digest": "a" * 64}
     ]
     assert spawns["exec-1"]["ability_domains"] == ["legal"]
+    assert spawns["exec-1"]["training_sample"]["quality_issue_codes"] == [
+        "missing_task_input_prompt",
+        "missing_transcript",
+    ]
+    assert spawns["exec-1"]["training_sample"]["failure_class"] is None
     assert spawns["exec-1"]["training_group"] == {
         "schema": "bench-observation-training-group.v1",
         "sample_key": "exec-1",
@@ -1479,6 +1484,11 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
                 "unavailable": 0,
             },
             "single_ability_outcome_status_counts": {"passed": 1},
+            "failure_class_counts": {"unobserved": 2},
+            "quality_issue_combination_counts": {
+                "missing_outcome+missing_task_input_prompt+missing_transcript": 1,
+                "missing_task_input_prompt+missing_transcript": 1,
+            },
         },
         "legal-search@1.0.0": {
             "total": 2,
@@ -1494,6 +1504,11 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
                 "unavailable": 0,
             },
             "single_ability_outcome_status_counts": {"passed": 1},
+            "failure_class_counts": {"unobserved": 2},
+            "quality_issue_combination_counts": {
+                "missing_outcome+missing_task_input_prompt+missing_transcript": 1,
+                "missing_task_input_prompt+missing_transcript": 1,
+            },
         },
     }
     assert quality["training_signals"]["by_ability_version"] == {
@@ -1520,6 +1535,100 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "legal-research@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
         "legal-search@1.0.0": {"available": 0, "unavailable": 2, "total": 2},
     }
+
+
+def test_training_sample_diagnostics_failure_class_and_issue_codes():
+    def base_spawn():
+        return {
+            "spawn_execution_id": "exec-diag",
+            "ability_count": 1,
+            "task_input": {
+                "status": "available",
+                "prompt": "do the task",
+                "acceptance": [{"id": "a", "kind": "output-contains", "expect": "ok"}],
+            },
+            "outcome": {
+                "status": "passed",
+                "scope": "task",
+                "gate_verdict": "pass",
+            },
+            "execution_transcript": {
+                "status": "available",
+                "truncated": False,
+                "entries": [{"response": "ok", "system_prompt_digest": "d" * 64}],
+            },
+            "execution_evidence": {
+                "status": "available",
+                "truncated": False,
+                "latest_evidence": {"failure_class": None, "facts": {}},
+            },
+        }
+
+    # Structured failure class falls back to latest_evidence.facts.failureClass.
+    error_spawn = base_spawn()
+    error_spawn["outcome"]["status"] = "failed"
+    error_spawn["execution_transcript"]["entries"] = [{"response": "", "error": "boom"}]
+    error_spawn["execution_evidence"]["latest_evidence"] = {
+        "failure_class": None,
+        "facts": {"failureClass": "infra_failed"},
+    }
+    sample = obs_export._training_sample(error_spawn)
+    assert sample["tier"] == "partial"
+    assert sample["missing"] == ["transcript_response"]
+    assert sample["quality_issue_codes"] == [
+        "missing_transcript_response",
+        "transcript_error",
+    ]
+    assert sample["failure_class"] == "infra_failed"
+
+    # Truncation is a fidelity warning in quality_issue_codes but never lowers tier.
+    truncated_spawn = base_spawn()
+    truncated_spawn["execution_transcript"]["truncated"] = True
+    truncated_spawn["execution_evidence"]["truncated"] = True
+    truncated_spawn["execution_evidence"]["latest_evidence"] = {
+        "failure_class": "agent_failed",
+        "facts": {},
+    }
+    sample = obs_export._training_sample(truncated_spawn)
+    assert sample["tier"] == "complete"
+    assert sample["missing"] == []
+    assert sample["quality_issue_codes"] == [
+        "transcript_truncated",
+        "evidence_truncated",
+    ]
+    assert sample["failure_class"] == "agent_failed"
+
+    # Empty/unobserved evidence stays null; error free text is never parsed for a class.
+    text_only_spawn = base_spawn()
+    text_only_spawn["execution_transcript"]["entries"] = [
+        {"response": "", "error": "infra_failed: timeout"}
+    ]
+    text_only_spawn["execution_evidence"] = {
+        "status": "unavailable",
+        "truncated": False,
+        "latest_evidence": None,
+    }
+    sample = obs_export._training_sample(text_only_spawn)
+    assert sample["tier"] == "partial"
+    assert sample["quality_issue_codes"] == [
+        "missing_transcript_response",
+        "transcript_error",
+    ]
+    assert sample["failure_class"] is None
+
+    unavailable_spawn = base_spawn()
+    unavailable_spawn["task_input"] = {"status": "unavailable", "prompt": None, "acceptance": None}
+    unavailable_spawn["outcome"] = {"status": "unavailable", "scope": None, "gate_verdict": None}
+    unavailable_spawn["execution_transcript"] = {"status": "unavailable", "entries": []}
+    unavailable_spawn["execution_evidence"] = {"status": "unavailable", "latest_evidence": None}
+    sample = obs_export._training_sample(unavailable_spawn)
+    assert sample["tier"] == "unusable"
+    assert sample["quality_issue_codes"] == [
+        "missing_task_input_prompt",
+        "missing_outcome",
+        "missing_transcript",
+    ]
+    assert sample["failure_class"] is None
 
 
 def test_training_group_fallback_and_manifest_summary(temp_db):
@@ -3683,6 +3792,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "has_tool_events": True,
         "has_error_transcript": False,
         "missing": [],
+        "quality_issue_codes": [],
+        "failure_class": "infra_failed",
         "flags": [
             "outcome_failed",
             "single_ability",
@@ -3720,6 +3831,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "has_tool_events": False,
         "has_error_transcript": False,
         "missing": ["task_input_prompt", "transcript"],
+        "quality_issue_codes": ["missing_task_input_prompt", "missing_transcript"],
+        "failure_class": None,
         "flags": ["outcome_passed", "single_ability"],
     }
     assert spawns["exec-work-only"]["training_signals"] == {
@@ -3757,6 +3870,12 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
             "transcript": 2,
             "transcript_response": 0,
         },
+        "quality_issue_combination_counts": {
+            "missing_task_input_prompt+missing_transcript": 1,
+            "missing_transcript": 1,
+            "none": 1,
+        },
+        "failure_class_counts": {"infra_failed": 1, "unobserved": 2},
         "flag_counts": {
             "multi_ability": 0,
             "outcome_failed": 1,
@@ -3787,6 +3906,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "unavailable": 0,
                 },
                 "single_ability_outcome_status_counts": {"failed": 1},
+                "failure_class_counts": {"infra_failed": 1, "unobserved": 0},
+                "quality_issue_combination_counts": {"none": 1},
             },
             "unrecorded": {
                 "total": 2,
@@ -3801,6 +3922,11 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "unavailable": 0,
                 },
                 "single_ability_outcome_status_counts": {"passed": 2},
+                "failure_class_counts": {"unobserved": 2},
+                "quality_issue_combination_counts": {
+                    "missing_task_input_prompt+missing_transcript": 1,
+                    "missing_transcript": 1,
+                },
             },
         },
         "by_ability_domain": {
@@ -3817,6 +3943,12 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "unavailable": 0,
                 },
                 "single_ability_outcome_status_counts": {"failed": 1, "passed": 2},
+                "failure_class_counts": {"infra_failed": 1, "unobserved": 2},
+                "quality_issue_combination_counts": {
+                    "missing_task_input_prompt+missing_transcript": 1,
+                    "missing_transcript": 1,
+                    "none": 1,
+                },
             },
         },
         "by_ability_version": {
@@ -3833,6 +3965,12 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "unavailable": 0,
                 },
                 "single_ability_outcome_status_counts": {"failed": 1, "passed": 2},
+                "failure_class_counts": {"infra_failed": 1, "unobserved": 2},
+                "quality_issue_combination_counts": {
+                    "missing_task_input_prompt+missing_transcript": 1,
+                    "missing_transcript": 1,
+                    "none": 1,
+                },
             },
             "legal-research@2.0.0": {
                 "total": 0,
@@ -3847,6 +3985,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                     "unavailable": 0,
                 },
                 "single_ability_outcome_status_counts": {},
+                "failure_class_counts": {"unobserved": 0},
+                "quality_issue_combination_counts": {},
             },
         },
     }
@@ -3942,6 +4082,11 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert policy["split_grouping"]["group_key_field"] == "spawn_executions[].training_group.group_key"
     assert "same train/validation/test split" in policy["split_grouping"]["rule"]
     assert "unlinked work records" in policy["split_grouping"]["basis_labels"]["execution_fallback"]
+    assert "never inferred from free-text error strings" in policy["diagnostic_fields"]["failure_class"]
+    assert "mirror training_sample.missing" in policy["diagnostic_fields"]["quality_issue_codes"]
+    assert "sorted '+' joined" in policy["quality_issue_combination_policy"]
+    assert "never means success or failure by itself" in policy["failure_class_counts_policy"]
+    assert "training_sample_diagnostics_field" in manifest["ability_join"]
     zero_signals = obs_export._training_signals(
         {
             "execution_transcript": {
