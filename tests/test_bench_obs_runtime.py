@@ -3515,6 +3515,20 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
             "with_prompt_digest": 1,
             "with_tool_events": 1,
         },
+        "by_harness": {
+            "acp": {
+                "total": 1,
+                "tier_counts": {"complete": 1, "partial": 0, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 1, "unavailable": 0},
+                "outcome_status_counts": {"failed": 1},
+            },
+            "unrecorded": {
+                "total": 2,
+                "tier_counts": {"complete": 0, "partial": 2, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 2, "unavailable": 0},
+                "outcome_status_counts": {"passed": 2},
+            },
+        },
     }
     assert manifest["ability_training_quality"]["training_signals"] == {
         "with_latency": 2,
@@ -3532,7 +3546,37 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
             "execution_evidence.latest_ledger.cost_usd": 1,
             "transcript.cost": 1,
         },
+        "by_harness": {
+            "acp": {
+                "total": 1,
+                "with_latency": 1,
+                "without_observed_latency": 0,
+                "with_tokens": 1,
+                "without_observed_tokens": 0,
+                "with_cost": 1,
+                "without_observed_cost": 0,
+            },
+            "unrecorded": {
+                "total": 2,
+                "with_latency": 1,
+                "without_observed_latency": 1,
+                "with_tokens": 1,
+                "without_observed_tokens": 1,
+                "with_cost": 1,
+                "without_observed_cost": 1,
+            },
+        },
     }
+    policy = manifest["ability_training_quality"]["training_sample_policy"]
+    assert policy["required_for_complete"] == [
+        "task_input_prompt",
+        "outcome",
+        "transcript_response",
+    ]
+    assert "tokens" in policy["optional_signals"]
+    assert "cost" in policy["optional_signals"]
+    assert "tokens" not in policy["required_for_complete"]
+    assert "never lower training_sample.tier" in policy["optional_signal_absence_impact"]
     zero_signals = obs_export._training_signals(
         {
             "execution_transcript": {
@@ -3580,6 +3624,44 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert error_sample["missing"] == ["transcript_response"]
     assert "multi_ability" in error_sample["flags"]
     assert "with_error_transcript" in error_sample["flags"]
+    # A credit-based harness that never reports token usage/cost still yields
+    # a complete sample: those signals are optional observations, not defects.
+    credit_based_sample = obs_export._training_sample(
+        {
+            "ability_count": 1,
+            "task_input": {"status": "available", "prompt": "p"},
+            "outcome": {"status": "passed", "scope": "attempt"},
+            "execution_transcript": {
+                "status": "available",
+                "entries": [
+                    {
+                        "response": "done",
+                        "error": None,
+                        "tool_events": [],
+                        "duration_ms": 1200,
+                        "usage": None,
+                        "cost": None,
+                    }
+                ],
+            },
+            "training_signals": {
+                "latency_ms": 1200,
+                "latency_source": "transcript.duration_ms",
+                "tokens": None,
+                "tokens_source": None,
+                "cost": None,
+                "cost_source": None,
+            },
+        }
+    )
+    assert credit_based_sample["tier"] == "complete"
+    assert credit_based_sample["missing"] == []
+    assert credit_based_sample["outcome_scope"] == "attempt"
+    assert credit_based_sample["flags"] == [
+        "outcome_passed",
+        "single_ability",
+        "with_observed_latency",
+    ]
     unusable_sample = obs_export._training_sample(
         {
             "ability_count": 2,

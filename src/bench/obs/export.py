@@ -47,6 +47,28 @@ TRAINING_SAMPLE_FLAGS = (
     "with_build_sha",
     "with_prompt_digest",
 )
+TRAINING_SAMPLE_POLICY = {
+    "required_for_complete": [
+        "task_input_prompt",
+        "outcome",
+        "transcript_response",
+    ],
+    "tier_rules": {
+        "complete": "task_input_prompt observed + outcome observed + transcript response observed (no transcript error)",
+        "partial": "at least one of task_input prompt, outcome or transcript observed, but not complete",
+        "unusable": "none of task_input prompt, outcome or transcript observed",
+    },
+    "optional_signals": [
+        "latency_ms",
+        "tokens",
+        "cost",
+        "tool_events",
+        "build_sha",
+        "prompt_digest",
+    ],
+    "optional_signal_absence_impact": "none: tokens/cost are harness-dependent observations (for example credit-based harnesses may not expose token usage); missing values stay null and never lower training_sample.tier or enter training_sample.missing",
+    "outcome_scope_policy": "attempt when executionId-matched work records exist; explicit task fallback for legacy task-level records; unavailable when unobserved",
+}
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
 
@@ -72,7 +94,7 @@ EXPORT_LIMITATIONS = [
     "默认仅导出已收口完整日（Asia/Shanghai 桶结束时间 <= generated_at）；当日进行中桶需显式 include_incomplete 才会纳入，且记录 time.bucket_complete=false。",
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
-    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。",
+    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。tokens/cost 是依赖 harness 能力的可选观测信号（例如按积分计费、不暴露 token usage 的 harness）；缺失保持 null，既不进入 training_sample.missing，也不降低 training_sample.tier，manifest.ability_training_quality.training_sample_policy 与 per-harness 矩阵显式区分样本完整性与可选信号可用性。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -1997,6 +2019,8 @@ def build_training_dataset(
         "tokens": {},
         "cost": {},
     }
+    sample_harness_stats: dict[str, dict[str, Any]] = {}
+    signal_harness_stats: dict[str, dict[str, int]] = {}
 
     def _cov_inc(dim: str, key: Any, status: str) -> None:
         name = str(key) if key not in (None, "") else "unknown"
@@ -2209,6 +2233,55 @@ def build_training_dataset(
             signal_source_counts["cost"][src] = (
                 signal_source_counts["cost"].get(src, 0) + 1
             )
+        harness_name = (
+            str(harness_key) if harness_key not in (None, "") else "unrecorded"
+        )
+        sample_harness = sample_harness_stats.setdefault(
+            harness_name,
+            {
+                "total": 0,
+                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+                "outcome_status_counts": {},
+            },
+        )
+        sample_harness["total"] += 1
+        sample_harness["tier_counts"][tier] += 1
+        if sample.get("has_outcome") is True:
+            sample_scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
+            sample_status = str(sample.get("outcome_status") or "unavailable")
+        else:
+            sample_scope = "unavailable"
+            sample_status = "unavailable"
+        sample_harness["outcome_scope_counts"][sample_scope] += 1
+        sample_harness["outcome_status_counts"][sample_status] = (
+            sample_harness["outcome_status_counts"].get(sample_status, 0) + 1
+        )
+        signal_harness = signal_harness_stats.setdefault(
+            harness_name,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        signal_harness["total"] += 1
+        if signals.get("latency_ms") is not None:
+            signal_harness["with_latency"] += 1
+        else:
+            signal_harness["without_observed_latency"] += 1
+        if isinstance(signals.get("tokens"), dict):
+            signal_harness["with_tokens"] += 1
+        else:
+            signal_harness["without_observed_tokens"] += 1
+        if isinstance(signals.get("cost"), dict):
+            signal_harness["with_cost"] += 1
+        else:
+            signal_harness["without_observed_cost"] += 1
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -2363,18 +2436,36 @@ def build_training_dataset(
         "ability_summary": ability_summary,
         "ability_training_quality": {
             "execution_transcript": transcript_quality,
+            "training_sample_policy": TRAINING_SAMPLE_POLICY,
             "training_samples": {
                 "tier_counts": dict(sorted(sample_tier_counts.items())),
                 "single_ability_tier_counts": dict(sorted(sample_single_tier_counts.items())),
                 "outcome_scope_counts": dict(sorted(sample_outcome_scope_counts.items())),
                 "missing_counts": dict(sorted(sample_missing_counts.items())),
                 "flag_counts": dict(sorted(sample_flag_counts.items())),
+                "by_harness": {
+                    k: {
+                        "total": v["total"],
+                        "tier_counts": dict(sorted(v["tier_counts"].items())),
+                        "outcome_scope_counts": dict(
+                            sorted(v["outcome_scope_counts"].items())
+                        ),
+                        "outcome_status_counts": dict(
+                            sorted(v["outcome_status_counts"].items())
+                        ),
+                    }
+                    for k, v in sorted(sample_harness_stats.items())
+                },
             },
             "training_signals": {
                 **signal_feature_counts,
                 "latency_source_counts": dict(sorted(signal_source_counts["latency"].items())),
                 "tokens_source_counts": dict(sorted(signal_source_counts["tokens"].items())),
                 "cost_source_counts": dict(sorted(signal_source_counts["cost"].items())),
+                "by_harness": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_harness_stats.items())
+                },
             },
             "by_space": {
                 k: dict(sorted(v.items()))
@@ -2431,8 +2522,8 @@ def build_training_dataset(
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
-            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; flags expose single_ability/tool_events/provenance; no synthetic labels)",
-            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null, observed zero preserved)",
+            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; flags expose single_ability/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness records per-harness tier/outcome distribution",
+            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null and is not a defect for harnesses that do not expose token usage, observed zero preserved). manifest.ability_training_quality.training_signals.by_harness records observed vs without_observed counts per harness",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
             "enforced_binding": "none",
