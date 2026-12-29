@@ -5040,7 +5040,7 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         from_date="2026-12-20",
         to_date="2026-12-20",
         generated_at="2026-12-21T00:00:00Z",
-        split_seed="seed-v16",
+        split_seed="ability-v16",
         transcript_limit=2,
     )
     manifest = dataset["manifest"]
@@ -5147,12 +5147,30 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert comparison["semantic_fingerprint_equal"] is False
     assert comparison["lineage_relations"][0]["relation"] == "rename"
 
+    # Cross-split content leakage diagnostics (eligible training rows only).
+    leakage = manifest["training_leakage"]
+    assert leakage["schema"] == "bench-observation-training-leakage.v1"
+    assert leakage["rows_total"] == len(rows)
+    assert manifest["contract_version"]["training_leakage_schema"] == "bench-observation-training-leakage.v1"
+    assert leakage["task_input"]["with_fingerprint"] == len(rows)
+    assert leakage["task_input"]["without_fingerprint"] == 0
+    assert leakage["task_input"]["cross_split_cluster_count"] == 1
+    assert leakage["task_input"]["cross_split_row_count"] == 2
+    leakage_cluster = leakage["task_input"]["cross_split_clusters"][0]
+    assert set(leakage_cluster["sample_keys"]) == {"exec-1", "exec-2"}
+    assert leakage_cluster["splits"] == ["train", "validation"]
+    assert leakage_cluster["group_count"] == 2
+    assert leakage["prompt"]["cross_split_cluster_count"] == 1
+    assert leakage["prompt"]["cross_split_row_count"] == 2
+
     # Deterministic build + write + validator.
     written = obs_export.write_training_dataset(dataset, tmp_path / "v16")
     validation = obs_export.validate_training_export(written["out_dir"])
     assert validation["valid"] is True
     assert validation["failed_checks"] == []
     assert validation["export_contract"] == "v16"
+    assert any("cross-split task_input" in w for w in validation["warnings"])
+    assert any("cross-split prompt" in w for w in validation["warnings"])
     assert (tmp_path / "v16" / "training_rows.jsonl").exists()
 
     dataset_again = obs_export.build_training_dataset(
@@ -5161,7 +5179,7 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
         from_date="2026-12-20",
         to_date="2026-12-20",
         generated_at="2026-12-21T01:00:00Z",
-        split_seed="seed-v16",
+        split_seed="ability-v16",
         transcript_limit=2,
     )
     assert dataset_again["manifest"]["dataset_id"] == manifest["dataset_id"]
@@ -5180,6 +5198,37 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     tampered = obs_export.validate_training_export(tampered_dir)
     assert tampered["valid"] is False
     assert "count:training_rows" in tampered["failed_checks"]
+
+    # Leakage diagnostics are reconciled against the actual training rows.
+    tampered_leakage_dir = tmp_path / "tampered-leakage"
+    obs_export.write_training_dataset(dataset, tampered_leakage_dir)
+    tampered_leakage_manifest = json.loads(
+        (tampered_leakage_dir / "manifest.json").read_text(encoding="utf-8")
+    )
+    tampered_leakage_manifest["training_leakage"]["task_input"][
+        "cross_split_cluster_count"
+    ] = 0
+    (tampered_leakage_dir / "manifest.json").write_text(
+        json.dumps(tampered_leakage_manifest), encoding="utf-8"
+    )
+    tampered_leakage = obs_export.validate_training_export(tampered_leakage_dir)
+    assert tampered_leakage["valid"] is False
+    assert "training_leakage_reconciles" in tampered_leakage["failed_checks"]
+
+    # Legacy v16/v17 manifests without training_leakage remain valid with an explicit warning.
+    legacy_dir = tmp_path / "legacy-no-leakage"
+    obs_export.write_training_dataset(dataset, legacy_dir)
+    legacy_manifest = json.loads(
+        (legacy_dir / "manifest.json").read_text(encoding="utf-8")
+    )
+    legacy_manifest.pop("training_leakage")
+    legacy_manifest["contract_version"].pop("training_leakage_schema", None)
+    (legacy_dir / "manifest.json").write_text(
+        json.dumps(legacy_manifest), encoding="utf-8"
+    )
+    legacy_validation = obs_export.validate_training_export(legacy_dir)
+    assert legacy_validation["valid"] is True
+    assert "manifest has no training_leakage block (legacy export)" in legacy_validation["warnings"]
 
     # Incremental export applies the watermark across ability layers and records lineage metadata.
     incremental = obs_export.build_training_dataset(

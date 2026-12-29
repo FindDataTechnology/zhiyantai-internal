@@ -74,6 +74,15 @@ CONTENT_DEDUPE_POLICY = {
     "scope": "exact observed bytes/canonical JSON only; no semantic or normalized-text equivalence is claimed",
     "action": "diagnostics only: duplicate content across training_group keys is reported as a leakage warning; groups are never merged automatically",
 }
+TRAINING_LEAKAGE_SCHEMA = "bench-observation-training-leakage.v1"
+TRAINING_LEAKAGE_POLICY = {
+    "schema_version": "training-leakage.v1",
+    "scope": "eligible training_rows only; splits/groups come from the deterministic training_split assignment",
+    "fingerprints": "task_input_sha256 and prompt_sha256 from row.content_fingerprint; rows without a fingerprint are counted in without_fingerprint and never clustered",
+    "definition": "a duplicate cluster is cross-split when its rows carry at least two distinct split values (train/validation/test/unassigned)",
+    "action": "diagnostic warning only: cross-split clusters are reported explicitly; splits and rows are never rewritten automatically",
+    "semantic_equivalence": "none; exact observed bytes/canonical JSON only",
+}
 INCREMENTAL_EXPORT_POLICY = {
     "row_keys": {
         "records": "record_id",
@@ -2017,6 +2026,79 @@ def _content_dedupe_summary(spawns: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _training_leakage_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def summarize(cluster_map: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+        duplicate_clusters = 0
+        duplicate_rows = 0
+        cross_group_clusters = 0
+        cross_group_rows = 0
+        cross_split_clusters = []
+        cross_split_rows = 0
+        with_fp = sum(len(v) for v in cluster_map.values())
+        for fp, items in cluster_map.items():
+            if len(items) < 2:
+                continue
+            duplicate_clusters += 1
+            duplicate_rows += len(items)
+            sample_keys = sorted(
+                str(r.get("sample_key")) for r in items if r.get("sample_key")
+            )
+            group_keys = sorted(
+                {str(r.get("group_key")) for r in items if r.get("group_key")}
+            )
+            splits = sorted({str(r.get("split") or "unassigned") for r in items})
+            if len(group_keys) >= 2:
+                cross_group_clusters += 1
+                cross_group_rows += len(items)
+            if len(splits) >= 2:
+                cross_split_rows += len(items)
+                cross_split_clusters.append(
+                    {
+                        "fingerprint": fp,
+                        "row_count": len(items),
+                        "group_count": len(group_keys),
+                        "split_count": len(splits),
+                        "splits": splits,
+                        "sample_keys": sample_keys,
+                        "group_keys": group_keys,
+                    }
+                )
+        cross_split_clusters.sort(
+            key=lambda c: (-c["row_count"], c["fingerprint"])
+        )
+        return {
+            "with_fingerprint": with_fp,
+            "without_fingerprint": len(rows) - with_fp,
+            "distinct_fingerprints": len(cluster_map),
+            "duplicate_cluster_count": duplicate_clusters,
+            "duplicate_row_count": duplicate_rows,
+            "cross_group_cluster_count": cross_group_clusters,
+            "cross_group_row_count": cross_group_rows,
+            "cross_split_cluster_count": len(cross_split_clusters),
+            "cross_split_row_count": cross_split_rows,
+            "cross_split_clusters": cross_split_clusters[:50],
+            "clusters_truncated": len(cross_split_clusters) > 50,
+        }
+
+    by_task_input: dict[str, list[dict[str, Any]]] = {}
+    by_prompt: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        fp = row.get("content_fingerprint") if isinstance(row.get("content_fingerprint"), dict) else {}
+        task_fp = fp.get("task_input_sha256")
+        prompt_fp = fp.get("prompt_sha256")
+        if task_fp:
+            by_task_input.setdefault(str(task_fp), []).append(row)
+        if prompt_fp:
+            by_prompt.setdefault(str(prompt_fp), []).append(row)
+    return {
+        "schema": TRAINING_LEAKAGE_SCHEMA,
+        "policy": TRAINING_LEAKAGE_POLICY,
+        "rows_total": len(rows),
+        "task_input": summarize(by_task_input),
+        "prompt": summarize(by_prompt),
+    }
+
+
 def _ability_ref_version_key(value: Any) -> Optional[str]:
     if not isinstance(value, dict):
         return None
@@ -3786,6 +3868,7 @@ def build_training_dataset(
             "spawn_execution_schema": SPAWN_EXECUTION_RECORD_SCHEMA,
             "training_sample_schema": TRAINING_SAMPLE_SCHEMA,
             "training_row_schema": TRAINING_ROW_SCHEMA,
+            "training_leakage_schema": TRAINING_LEAKAGE_SCHEMA,
             "export_contract": "v16",
             "compatibility_policy": "additive fields only within the same schema string; breaking changes require a new schema string; consumers must ignore unknown fields and validate manifest/digests via validate-export",
         },
@@ -3805,6 +3888,7 @@ def build_training_dataset(
             },
         },
         "training_ready": training_ready,
+        "training_leakage": _training_leakage_summary(training_rows),
         "content_dedupe": _content_dedupe_summary(spawn_executions),
         "split_manifest": _split_manifest(
             spawn_executions,
@@ -4035,7 +4119,8 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
     training_row eligibility/joins, split group consistency, manifest matrix
     totals, exclusion reason counts, duplicate diagnostics and dataset-id
     metadata. Legacy manifests without training_rows are validated with an
-    explicit warning instead of being treated as corrupted.
+    explicit warning instead of being treated as corrupted. Cross-split content
+    leakage clusters are reconciled and reported as warnings, never auto-rewritten.
     """
     directory = Path(export_dir)
     checks: list[dict[str, Any]] = []
@@ -4245,6 +4330,25 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
         }
         actual = {k: task_fp_block.get(k) for k in expected}
         add("content_dedupe_task_input_counts", actual == expected, {"actual": expected, "manifest": actual})
+
+    # Training-row cross-split content leakage diagnostics reconciliation.
+    leakage = manifest.get("training_leakage")
+    if isinstance(leakage, dict):
+        if rows is not None:
+            expected_leakage = _training_leakage_summary(rows)
+            add("training_leakage_reconciles", leakage == expected_leakage)
+            for fp_key in ("task_input", "prompt"):
+                block = leakage.get(fp_key) if isinstance(leakage.get(fp_key), dict) else {}
+                count = block.get("cross_split_cluster_count") or 0
+                if count:
+                    warnings.append(
+                        f"training content leakage: {count} cross-split {fp_key} cluster(s), "
+                        f"{block.get('cross_split_row_count', 0)} eligible training row(s)"
+                    )
+        else:
+            add("training_leakage_reconciles", False, "training_rows unavailable")
+    elif rows is not None:
+        warnings.append("manifest has no training_leakage block (legacy export)")
     add("manifest_schema_present", isinstance(manifest.get("schema"), str) and bool(manifest.get("schema")), manifest.get("schema"))
     add("contract_version_present", isinstance(manifest.get("contract_version"), dict) and bool(manifest.get("contract_version", {}).get("export_contract")))
     failed = [c["name"] for c in checks if not c["ok"]]
