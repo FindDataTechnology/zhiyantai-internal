@@ -965,3 +965,30 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - per-ability-domain 矩阵实测：`commercial-analysis` total=19，`tier_counts={complete:5,partial:11,unusable:3}`，`outcome_scope_counts={attempt:4,task:11,unavailable:4}`，`outcome_status_counts={passed:8,failed:7,unavailable:4}`；信号 `with_latency=15, with_tokens=2, with_cost=3`（与全量一致，因为当前只有单能力域）。
 - 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-f350e7263e353769`，`ability_domain_counts`、`training_samples.by_ability_domain`、`training_signals.by_ability_domain`、`fidelity_fields` 与磁盘导出/manifest 一致。
 - 保留边界：当前 live 数据只覆盖 `commercial-analysis` 一个能力域，不能据此对其他领域下结论；多领域 membership（同一 spawn 跨 `legal` 与 `unrecorded` 等）已有测试覆盖，待真实跨领域 spawn 进入导出后自动体现。当前 live 导出截断计数为 0，是真实未观测到截断，不伪造截断样例。
+
+
+## 36. Ability 训练数据 v12：按不可变 ability 版本聚合的训练矩阵（2026-12-29）
+
+### 36.1 为什么补这一层
+
+- 能力定义历史不可变，版本迭代可能通过 lineage 把旧 ability split/merge 成多个新 ability；v11 已有按能力域矩阵，但看不到“某个 ability 版本有多少可用训练样本”，也无法显式看到已发布但零 spawn 样本的版本。v12 增加按 `<ability_id>@<version>` 的矩阵，把能力版本演进与训练数据可得性直接对应。
+
+### 36.2 契约变化
+
+- `training_samples.by_ability_version`：键为 `<ability_id>@<version>`，值结构与 by_harness/by_ability_domain 一致（total / tier_counts / outcome_scope_counts / outcome_status_counts）。多能力 spawn 按成员关系在每个引用的 ability 版本各计一次（版本 total 之和可能大于 spawn 总数）；digest 仍留在 `spawn_executions[].abilities` 与 `ability_snapshots` 用于精确溯源。
+- `training_signals.by_ability_version` 与 transcript coverage `by_ability_version` 与上述同键；`ability_summary.ability_version_counts` 提供版本成员计数总览。
+- **已发布版本零样本显式化**：导出初始化时用全部 `ability_snapshots` 预置每个已发布版本的统计桶（包括零 spawn 样本的版本），零计数真实表示“该版本没有导出样本”，而不是被省略。由 spawn 引用但快照缺失的版本（如审计异常）也会通过成员计数显式进入矩阵。
+- `training_sample_policy.ability_version_attribution`、`ability_join.ability_version_key/ability_version_matrix` 与 `EXPORT_LIMITATIONS` 同步说明键语义、membership 计数和零样本预置规则。
+
+### 36.3 测试、提交与本机实测
+
+- 测试新增/更新：`test_collect_ability_and_export_execution_snapshots` 验证多能力 spawn 的按版本成员计数（两个版本各 2 次成员，来自 3 个 spawn）与矩阵；`test_collect_work_outcomes_and_ability_join_priority` 新增一个无 spawn 的已发布版本快照，验证零样本预置桶（total=0）及信号/覆盖矩阵；policy 断言补充零样本预置语义。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **30 passed**。
+- 提交 `1cfed46` 已推 github main 并部署到本机 8110 OBS API；重启后健康检查与 export API 实测通过。
+- 本机 live 重新采集并导出到 `obs-training-exports/2026-12-29-ability-v12`：`dataset_id=obs-train-f350e7263e353769`（spawn/snapshot/lineage 内容未变，仅 manifest 聚合增加），19 spawns / 751 records；`manifest.json` sha256 `c01b8208d3e54cb465f0d1f259f59e617faad535fa96fd19ba44cfe933479dc7`，`spawn_executions.jsonl` sha256 仍为 `cd4f7682780da4225b390b748fa84eb5bb01b1f7060690cc335472855386f074`。
+- per-ability-version 实测暴露出的真实数据分布：
+  - `commercial-analysis-research@1.0.0`：成员 18（17 次单能力 spawn + 1 次与 company 同挂的多能力 spawn）；tier `complete=5, partial=11, unusable=2`；outcome scope `attempt=4, task=11, unavailable=3`；signals `with_latency=15, with_tokens=2, with_cost=3`。
+  - `commercial-analysis-company@1.0.0`：成员 1（仅那个多能力 spawn），`unusable=1`，所有信号未观测。
+  - `commercial-analysis-store@1.0.0`：成员 1，`unusable=1`，所有信号未观测。
+  - `commercial-analysis-pilot@0.1.0`（已 deprecated、lineage 中被 split 成上述三个版本）：成员 0，零样本桶显式显示 total=0，没有伪造样本。
+- 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-f350e7263e353769`，`ability_version_counts` 及三个 `by_ability_version` 视图与磁盘导出一致（4 个版本键均返回，含 pilot@0.1.0 零样本桶）。
+- 保留边界：按 ability 版本矩阵不解决多能力 spawn 的职责归因，multi-ability spawn 仍按成员关系计入每个引用版本，其 tier 仅代表整次 spawn；零样本桶只说明导出时间窗内没有样本，不代表版本从未运行过或永久不可用。
