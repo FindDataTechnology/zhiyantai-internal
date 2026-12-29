@@ -1432,7 +1432,8 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 ### 49.3 测试与提交
 
 - `tests/test_bench_obs_runtime.py` 在 `test_training_rows_split_dedupe_comparability_and_validation` 中新增覆盖：v25 三种缺块新包分别 invalid + 旧格式包 legacy valid；job 准入/重复 job 字节一致/blocked 包与 invalid 包拒绝/非法 config；外部 fixture trainer 两次运行得到同 `run_id`/adapter digest、不同 seed 得到不同 adapter、trainer 失败、admission 后 package manifest 变化拒绝；eval set 报告 overall/逐 ability 的 `value/n/null/absent` 与 null 指标、missing sample 计数；gate 通过/低于 min/`ability_metric_missing`/`max_drop`/baseline eval-set mismatch；registry 阻止晋升保留 active 与 rollback_basis、首次晋升、幂等、第二 adapter max_drop 阻止、通过后晋升、rollback、status valid、CLI 全链路。
-- 定向测试 `pytest -q tests/test_bench_obs_runtime.py -k training_rows_split_dedupe_comparability_and_validation` → **1 passed**；全量 `tests/test_bench_obs_runtime.py` → **25 passed, 2 failed**，两个失败为既有环境/顺序敏感项（`test_coverage_contract_audit_and_definition_day_gap` 断言 0>=2、`test_bench_obs_rls_retention_and_deletion_audit` 报本地 DB role `permission denied to alter role`），单独运行均通过，非本次改动路径。
+- v25–v28 主体提交 `fa3fbb6` 已推 github main；部署 worktree 快进到该提交并重启 `cloud.finddata.bench-obs-api` 后 `/healthz` 返回 200，部署目录 CLI 可复跑训练/评估/adapter 闭环命令。
+- 定向测试 `pytest -q tests/test_bench_obs_runtime.py -k training_rows_split_dedupe_comparability_and_validation` → **1 passed**；`tests/test_bench_obs_contracts.py` → **7 passed**；全量 `tests/test_bench_obs_runtime.py` → **25 passed, 2 failed**，两个失败为既有环境/顺序敏感项（`test_coverage_contract_audit_and_definition_day_gap` 断言 0>=2、`test_bench_obs_rls_retention_and_deletion_audit` 报本地 DB role `permission denied to alter role`），单独运行均通过，非本次改动路径。
 
 ### 49.4 本机 live 实测与产物
 
