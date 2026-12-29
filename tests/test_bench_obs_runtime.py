@@ -1348,6 +1348,7 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         "executions_with_decisions": 3,
         "executions_with_inferred_task_link": 1,
         "prompt_renderer_counts": {"ability-context/2": 1, "unrecorded": 2},
+        "ability_domain_counts": {"legal": 2, "unrecorded": 2},
         "lineage_edges": 1,
         "lineage_by_relation": {"split": 1},
     }
@@ -1382,6 +1383,7 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     assert spawns["exec-1"]["abilities"] == [
         {"ability_id": "legal-research", "version": "1.0.0", "digest": "a" * 64}
     ]
+    assert spawns["exec-1"]["ability_domains"] == ["legal"]
     assert spawns["exec-1"]["outcome"]["status"] == "passed"
     assert spawns["exec-1"]["outcome"]["gate_verdict"] == "pass"
     assert spawns["exec-1"]["task_id_source"] == "execution"
@@ -1390,8 +1392,10 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     assert spawns["exec-2"]["outcome"]["status"] == "unavailable"
     assert spawns["exec-2"]["related_decision_ids"] == ["test.session_review:sess-abil-2"]
     assert len(spawns["exec-2"]["abilities"]) == 2
+    assert spawns["exec-2"]["ability_domains"] == ["legal", "unrecorded"]
     assert spawns["exec-3"]["task_id"] == "task-abil-1"
     assert spawns["exec-3"]["task_id_source"] == "tide.session_opened"
+    assert spawns["exec-3"]["ability_domains"] == ["unrecorded"]
     assert spawns["exec-3"]["outcome"]["status"] == "passed"
     assert spawns["exec-3"]["runtime"]["abilityPromptRenderer"] == "ability-context/2"
     assert spawns["exec-3"]["related_decision_ids"] == ["test.task_review:task-abil-1"]
@@ -1420,6 +1424,10 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         generated_at="2026-12-21T00:00:00Z",
     )
     assert filtered["manifest"]["counts"]["spawn_executions"] == 3
+    assert filtered["manifest"]["ability_summary"]["ability_domain_counts"] == {
+        "legal": 2,
+        "unrecorded": 2,
+    }
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):
@@ -3029,7 +3037,11 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "digest": ability_digest,
                 "published_at_ms": decided_ms,
                 "bucket": "2026-12-20",
-                "manifest": {"id": "legal-research", "version": "1.0.0"},
+                "manifest": {
+                    "id": "legal-research",
+                    "version": "1.0.0",
+                    "domain": "legal-research",
+                },
             },
         )
     ]
@@ -3431,10 +3443,13 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "tier": "complete",
         "single_ability": True,
         "has_task_input": True,
+        "has_acceptance": True,
         "has_outcome": True,
         "outcome_status": "failed",
         "outcome_scope": "task",
         "has_transcript": True,
+        "transcript_truncated": False,
+        "evidence_truncated": False,
         "has_response": True,
         "has_tool_events": True,
         "has_error_transcript": False,
@@ -3442,6 +3457,7 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "flags": [
             "outcome_failed",
             "single_ability",
+            "with_acceptance",
             "with_build_sha",
             "with_observed_cost",
             "with_observed_latency",
@@ -3464,10 +3480,13 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "tier": "partial",
         "single_ability": True,
         "has_task_input": False,
+        "has_acceptance": False,
         "has_outcome": True,
         "outcome_status": "passed",
         "outcome_scope": "task",
         "has_transcript": False,
+        "transcript_truncated": False,
+        "evidence_truncated": False,
         "has_response": False,
         "has_tool_events": False,
         "has_error_transcript": False,
@@ -3488,10 +3507,13 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert spawns["exec-work-only"]["training_sample"]["flags"] == [
         "outcome_passed",
         "single_ability",
+        "with_acceptance",
         "with_observed_cost",
         "with_observed_latency",
         "with_observed_usage",
     ]
+    assert spawns["exec-work-override"]["ability_domains"] == ["legal-research"]
+    assert manifest["ability_summary"]["ability_domain_counts"] == {"legal-research": 3}
     assert manifest["ability_training_quality"]["training_samples"] == {
         "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
         "single_ability_tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
@@ -3507,6 +3529,7 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
             "outcome_failed": 1,
             "outcome_passed": 2,
             "single_ability": 3,
+            "with_acceptance": 2,
             "with_build_sha": 1,
             "with_error_transcript": 0,
             "with_observed_cost": 2,
@@ -3514,6 +3537,8 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
             "with_observed_usage": 2,
             "with_prompt_digest": 1,
             "with_tool_events": 1,
+            "with_truncated_evidence": 0,
+            "with_truncated_transcript": 0,
         },
         "by_harness": {
             "acp": {
@@ -3527,6 +3552,14 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "tier_counts": {"complete": 0, "partial": 2, "unusable": 0},
                 "outcome_scope_counts": {"attempt": 0, "task": 2, "unavailable": 0},
                 "outcome_status_counts": {"passed": 2},
+            },
+        },
+        "by_ability_domain": {
+            "legal-research": {
+                "total": 3,
+                "tier_counts": {"complete": 1, "partial": 2, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 3, "unavailable": 0},
+                "outcome_status_counts": {"failed": 1, "passed": 2},
             },
         },
     }
@@ -3566,6 +3599,17 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
                 "without_observed_cost": 1,
             },
         },
+        "by_ability_domain": {
+            "legal-research": {
+                "total": 3,
+                "with_latency": 2,
+                "without_observed_latency": 1,
+                "with_tokens": 2,
+                "without_observed_tokens": 1,
+                "with_cost": 2,
+                "without_observed_cost": 1,
+            },
+        },
     }
     policy = manifest["ability_training_quality"]["training_sample_policy"]
     assert policy["required_for_complete"] == [
@@ -3577,6 +3621,13 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
     assert "cost" in policy["optional_signals"]
     assert "tokens" not in policy["required_for_complete"]
     assert "never lower training_sample.tier" in policy["optional_signal_absence_impact"]
+    assert set(policy["fidelity_fields"]) == {
+        "has_acceptance",
+        "transcript_truncated",
+        "evidence_truncated",
+    }
+    assert "full trajectory fidelity" in policy["fidelity_flag_policy"]
+    assert "every derived domain bucket" in policy["ability_domain_attribution"]
     zero_signals = obs_export._training_signals(
         {
             "execution_transcript": {
@@ -3696,6 +3747,9 @@ def test_collect_work_outcomes_and_ability_join_priority(temp_db):
         "unrecorded": {"available": 0, "unavailable": 2, "total": 2},
     }
     assert coverage["by_ability"] == {
+        "legal-research": {"available": 1, "unavailable": 2, "total": 3},
+    }
+    assert coverage["by_ability_domain"] == {
         "legal-research": {"available": 1, "unavailable": 2, "total": 3},
     }
     other_attempt = spawns["exec-work-only"]["execution_transcript"]
@@ -4035,3 +4089,73 @@ def test_work_attempt_outcome_attribution_prefers_execution_id(temp_db):
     assert "outcome_scope_field" in manifest["ability_join"]
     assert "execution_evidence_scope_field" in manifest["ability_join"]
 
+
+
+def test_training_sample_fidelity_flags_and_ability_domain_membership():
+    sample = obs_export._training_sample(
+        {
+            "ability_count": 1,
+            "task_input": {
+                "status": "available",
+                "prompt": "p",
+                "acceptance": [{"id": "out", "kind": "output-contains"}],
+            },
+            "outcome": {"status": "passed", "scope": "attempt"},
+            "execution_transcript": {
+                "status": "available",
+                "truncated": True,
+                "entries": [
+                    {
+                        "response": "done",
+                        "error": None,
+                        "tool_events": [],
+                        "usage": None,
+                        "cost": None,
+                    }
+                ],
+            },
+            "execution_evidence": {"truncated": True},
+            "training_signals": {
+                "latency_ms": 1500,
+                "latency_source": "transcript.duration_ms",
+                "tokens": None,
+                "tokens_source": None,
+                "cost": None,
+                "cost_source": None,
+            },
+        }
+    )
+    assert sample["tier"] == "complete"
+    assert sample["missing"] == []
+    assert sample["has_acceptance"] is True
+    assert sample["transcript_truncated"] is True
+    assert sample["evidence_truncated"] is True
+    assert sample["flags"] == [
+        "outcome_passed",
+        "single_ability",
+        "with_acceptance",
+        "with_observed_latency",
+        "with_truncated_evidence",
+        "with_truncated_transcript",
+    ]
+
+    snapshot_index = {
+        ("a", "1.0.0", "a" * 64): {"domain": "commercial-analysis"},
+        ("b", "1.0.0", "b" * 64): {"domain": None},
+        ("c", "1.0.0", "c" * 64): {"domain": "legal-research"},
+    }
+    spawn = {
+        "abilities": [
+            {"ability_id": "a", "version": "1.0.0", "digest": "a" * 64},
+            {"ability_id": "b", "version": "1.0.0", "digest": "b" * 64},
+            {"ability_id": "c", "version": "1.0.0", "digest": "c" * 64},
+            {"ability_id": "missing", "version": "1.0.0", "digest": "d" * 64},
+        ]
+    }
+    assert obs_export._ability_domains(spawn, snapshot_index) == [
+        "commercial-analysis",
+        "legal-research",
+        "missing_snapshot",
+        "unrecorded",
+    ]
+    assert obs_export._ability_domains({"abilities": []}, snapshot_index) == ["unrecorded"]

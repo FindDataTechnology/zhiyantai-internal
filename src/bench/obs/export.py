@@ -39,7 +39,10 @@ TRAINING_SAMPLE_FLAGS = (
     "multi_ability",
     "outcome_passed",
     "outcome_failed",
+    "with_acceptance",
     "with_error_transcript",
+    "with_truncated_transcript",
+    "with_truncated_evidence",
     "with_tool_events",
     "with_observed_usage",
     "with_observed_cost",
@@ -66,8 +69,15 @@ TRAINING_SAMPLE_POLICY = {
         "build_sha",
         "prompt_digest",
     ],
+    "fidelity_fields": {
+        "has_acceptance": "task_input carries explicit non-empty acceptance criteria",
+        "transcript_truncated": "execution_transcript.truncated is true (older turns were not exported)",
+        "evidence_truncated": "execution_evidence.truncated is true (older evidence/ledger rows were not exported)",
+    },
+    "fidelity_flag_policy": "acceptance presence and transcript/evidence truncation are explicit metadata and flags; tier reflects required component presence only and is not lowered by truncation, but truncated samples must be filtered downstream when full trajectory fidelity is required; missing turns are never reconstructed or fabricated",
     "optional_signal_absence_impact": "none: tokens/cost are harness-dependent observations (for example credit-based harnesses may not expose token usage); missing values stay null and never lower training_sample.tier or enter training_sample.missing",
     "outcome_scope_policy": "attempt when executionId-matched work records exist; explicit task fallback for legacy task-level records; unavailable when unobserved",
+    "ability_domain_attribution": "ability_domains are derived by joining spawn abilities to immutable snapshots; a spawn is counted in every derived domain bucket it belongs to (multi-domain spawns may exceed total executions); missing snapshot -> missing_snapshot, missing snapshot domain -> unrecorded; ability domains are independent from the observation domains export filter",
 }
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
@@ -95,6 +105,7 @@ EXPORT_LIMITATIONS = [
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
     "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
     "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn 样本关联 work task 卡（含 input.prompt/acceptance）、work evidence/ledger 输出、runtime（新执行含 promptText）与 execution_transcript（按 execution_id 对齐的逐轮 prompt/response、tool events、usage/cost 观测，最多保留最新 50 轮并标注 truncated）；不复制租户任意会话正文，outcome/证据/转录缺少观测时显式 unavailable，不伪造成功/失败或 0 值。tokens/cost 是依赖 harness 能力的可选观测信号（例如按积分计费、不暴露 token usage 的 harness）；缺失保持 null，既不进入 training_sample.missing，也不降低 training_sample.tier，manifest.ability_training_quality.training_sample_policy 与 per-harness 矩阵显式区分样本完整性与可选信号可用性。",
+    "ability 层领域（spawn_executions[].ability_domains）由 spawn abilities 与不可变 ability_snapshots 的 manifest.domain 联表派生，missing_snapshot/unrecorded 为显式哨兵；多领域多能力 spawn 按成员关系计入各领域矩阵（各领域 total 之和可能大于 spawn 总数），且能力领域与观测域导出参数 domains（tide/platform/collab/solution_ops/pack_agent）分属不同体系，domains 参数不裁剪 ability 层导出。training_sample 显式保留 has_acceptance、transcript_truncated、evidence_truncated 及对应 flags；truncated 不会重建或伪造缺失轮次，也不会被静默当作完整轨迹。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -314,6 +325,38 @@ def _ability_content_summary(manifest: dict[str, Any]) -> dict[str, Any]:
         "permissions": [str(p) for p in permissions_raw],
         "has_contract": isinstance(manifest.get("contract"), dict),
     }
+
+
+def _ability_domains(
+    spawn: dict[str, Any],
+    snapshot_index: dict[tuple[str, str, str], dict[str, Any]],
+) -> list[str]:
+    """Derive ability domains solely from immutable snapshot references.
+
+    Missing snapshots and snapshots without a manifest domain remain explicit
+    sentinels instead of being guessed from ability ids.
+    """
+    abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
+    domains: set[str] = set()
+    for ability in abilities:
+        if not isinstance(ability, dict):
+            domains.add("missing_snapshot")
+            continue
+        key = (
+            str(ability.get("ability_id") or ""),
+            str(ability.get("version") or ""),
+            str(ability.get("digest") or ""),
+        )
+        snapshot = snapshot_index.get(key)
+        if not isinstance(snapshot, dict):
+            domains.add("missing_snapshot")
+            continue
+        domain = snapshot.get("domain")
+        if isinstance(domain, str) and domain.strip():
+            domains.add(domain.strip())
+        else:
+            domains.add("unrecorded")
+    return sorted(domains) if domains else ["unrecorded"]
 
 
 def _tide_task_outcomes(
@@ -1288,6 +1331,12 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
         and isinstance(prompt, str)
         and bool(prompt.strip())
     )
+    acceptance = task_input.get("acceptance")
+    has_acceptance = (
+        task_input.get("status") == "available"
+        and isinstance(acceptance, list)
+        and bool(acceptance)
+    )
     outcome = spawn.get("outcome") if isinstance(spawn.get("outcome"), dict) else {}
     outcome_status = str(outcome.get("status") or "unavailable")
     has_outcome = outcome_status not in ("", "unknown", "unavailable")
@@ -1303,6 +1352,13 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
     )
     dict_entries = [entry for entry in entries if isinstance(entry, dict)]
     has_transcript = transcript.get("status") == "available" and bool(dict_entries)
+    transcript_truncated = transcript.get("truncated") is True
+    evidence = (
+        spawn.get("execution_evidence")
+        if isinstance(spawn.get("execution_evidence"), dict)
+        else {}
+    )
+    evidence_truncated = evidence.get("truncated") is True
     has_response = any(
         isinstance(entry.get("response"), str) and entry.get("response").strip()
         for entry in dict_entries
@@ -1346,8 +1402,14 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
             flags.add("outcome_passed")
         elif outcome_status == "failed":
             flags.add("outcome_failed")
+    if has_acceptance:
+        flags.add("with_acceptance")
     if has_error:
         flags.add("with_error_transcript")
+    if transcript_truncated:
+        flags.add("with_truncated_transcript")
+    if evidence_truncated:
+        flags.add("with_truncated_evidence")
     if has_tool_events:
         flags.add("with_tool_events")
     if isinstance(signals.get("tokens"), dict):
@@ -1366,10 +1428,13 @@ def _training_sample(spawn: dict[str, Any]) -> dict[str, Any]:
         "tier": tier,
         "single_ability": spawn.get("ability_count") == 1,
         "has_task_input": has_task_input,
+        "has_acceptance": has_acceptance,
         "has_outcome": has_outcome,
         "outcome_status": outcome_status if has_outcome else None,
         "outcome_scope": outcome_scope if has_outcome else None,
         "has_transcript": has_transcript,
+        "transcript_truncated": transcript_truncated,
+        "evidence_truncated": evidence_truncated,
         "has_response": has_response,
         "has_tool_events": has_tool_events,
         "has_error_transcript": has_error,
@@ -1922,6 +1987,7 @@ def build_training_dataset(
         if session_id:
             related.update(decision_ids_by_session.get(session_id, []))
         spawn["related_decision_ids"] = sorted(related)
+        spawn["ability_domains"] = _ability_domains(spawn, snapshot_index)
         spawn["training_signals"] = _training_signals(spawn)
         spawn["training_sample"] = _training_sample(spawn)
     spawn_executions.sort(
@@ -2002,6 +2068,7 @@ def build_training_dataset(
         "by_surface": {},
         "by_harness": {},
         "by_ability": {},
+        "by_ability_domain": {},
     }
     sample_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
     sample_single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
@@ -2021,6 +2088,8 @@ def build_training_dataset(
     }
     sample_harness_stats: dict[str, dict[str, Any]] = {}
     signal_harness_stats: dict[str, dict[str, int]] = {}
+    sample_domain_stats: dict[str, dict[str, Any]] = {}
+    signal_domain_stats: dict[str, dict[str, int]] = {}
 
     def _cov_inc(dim: str, key: Any, status: str) -> None:
         name = str(key) if key not in (None, "") else "unknown"
@@ -2032,6 +2101,65 @@ def build_training_dataset(
         else:
             bucket["unavailable"] += 1
         bucket["total"] += 1
+
+    def _record_sample_stats(
+        stats: dict[str, dict[str, Any]],
+        key: str,
+        sample: dict[str, Any],
+        tier: str,
+    ) -> None:
+        bucket = stats.setdefault(
+            key,
+            {
+                "total": 0,
+                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
+                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
+                "outcome_status_counts": {},
+            },
+        )
+        bucket["total"] += 1
+        bucket["tier_counts"][tier] += 1
+        if sample.get("has_outcome") is True:
+            scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
+            status = str(sample.get("outcome_status") or "unavailable")
+        else:
+            scope = "unavailable"
+            status = "unavailable"
+        bucket["outcome_scope_counts"][scope] += 1
+        bucket["outcome_status_counts"][status] = (
+            bucket["outcome_status_counts"].get(status, 0) + 1
+        )
+
+    def _record_signal_stats(
+        stats: dict[str, dict[str, int]],
+        key: str,
+        signals: dict[str, Any],
+    ) -> None:
+        bucket = stats.setdefault(
+            key,
+            {
+                "total": 0,
+                "with_latency": 0,
+                "without_observed_latency": 0,
+                "with_tokens": 0,
+                "without_observed_tokens": 0,
+                "with_cost": 0,
+                "without_observed_cost": 0,
+            },
+        )
+        bucket["total"] += 1
+        if signals.get("latency_ms") is not None:
+            bucket["with_latency"] += 1
+        else:
+            bucket["without_observed_latency"] += 1
+        if isinstance(signals.get("tokens"), dict):
+            bucket["with_tokens"] += 1
+        else:
+            bucket["without_observed_tokens"] += 1
+        if isinstance(signals.get("cost"), dict):
+            bucket["with_cost"] += 1
+        else:
+            bucket["without_observed_cost"] += 1
 
     for spawn in spawn_executions:
         outcome = spawn.get("outcome") or {}
@@ -2185,6 +2313,14 @@ def build_training_dataset(
         abilities = spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []
         if spawn.get("ability_count") == 1 and abilities and isinstance(abilities[0], dict):
             _cov_inc("by_ability", abilities[0].get("ability_id"), transcript_status)
+        ability_domains = (
+            spawn.get("ability_domains")
+            if isinstance(spawn.get("ability_domains"), list)
+            and spawn.get("ability_domains")
+            else ["unrecorded"]
+        )
+        for ability_domain in ability_domains:
+            _cov_inc("by_ability_domain", ability_domain, transcript_status)
         sample = (
             spawn.get("training_sample")
             if isinstance(spawn.get("training_sample"), dict)
@@ -2236,52 +2372,12 @@ def build_training_dataset(
         harness_name = (
             str(harness_key) if harness_key not in (None, "") else "unrecorded"
         )
-        sample_harness = sample_harness_stats.setdefault(
-            harness_name,
-            {
-                "total": 0,
-                "tier_counts": {"complete": 0, "partial": 0, "unusable": 0},
-                "outcome_scope_counts": {"attempt": 0, "task": 0, "unavailable": 0},
-                "outcome_status_counts": {},
-            },
-        )
-        sample_harness["total"] += 1
-        sample_harness["tier_counts"][tier] += 1
-        if sample.get("has_outcome") is True:
-            sample_scope = "attempt" if sample.get("outcome_scope") == "attempt" else "task"
-            sample_status = str(sample.get("outcome_status") or "unavailable")
-        else:
-            sample_scope = "unavailable"
-            sample_status = "unavailable"
-        sample_harness["outcome_scope_counts"][sample_scope] += 1
-        sample_harness["outcome_status_counts"][sample_status] = (
-            sample_harness["outcome_status_counts"].get(sample_status, 0) + 1
-        )
-        signal_harness = signal_harness_stats.setdefault(
-            harness_name,
-            {
-                "total": 0,
-                "with_latency": 0,
-                "without_observed_latency": 0,
-                "with_tokens": 0,
-                "without_observed_tokens": 0,
-                "with_cost": 0,
-                "without_observed_cost": 0,
-            },
-        )
-        signal_harness["total"] += 1
-        if signals.get("latency_ms") is not None:
-            signal_harness["with_latency"] += 1
-        else:
-            signal_harness["without_observed_latency"] += 1
-        if isinstance(signals.get("tokens"), dict):
-            signal_harness["with_tokens"] += 1
-        else:
-            signal_harness["without_observed_tokens"] += 1
-        if isinstance(signals.get("cost"), dict):
-            signal_harness["with_cost"] += 1
-        else:
-            signal_harness["without_observed_cost"] += 1
+        _record_sample_stats(sample_harness_stats, harness_name, sample, tier)
+        _record_signal_stats(signal_harness_stats, harness_name, signals)
+        for ability_domain in ability_domains:
+            domain_name = str(ability_domain) if ability_domain not in (None, "") else "unrecorded"
+            _record_sample_stats(sample_domain_stats, domain_name, sample, tier)
+            _record_signal_stats(signal_domain_stats, domain_name, signals)
         prompt_text = runtime.get("promptText")
         if isinstance(prompt_text, str) and prompt_text.strip():
             runtime_prompt_counts["prompt_text"] += 1
@@ -2312,6 +2408,9 @@ def build_training_dataset(
             1 for s in spawn_executions if s.get("task_id_source") == "tide.session_opened"
         ),
         "prompt_renderer_counts": dict(sorted(prompt_renderer_counts.items())),
+        "ability_domain_counts": {
+            k: v["total"] for k, v in sorted(sample_domain_stats.items())
+        },
         "lineage_edges": len(ability_lineage),
         "lineage_by_relation": dict(sorted(lineage_by_relation.items())),
     }
@@ -2456,6 +2555,19 @@ def build_training_dataset(
                     }
                     for k, v in sorted(sample_harness_stats.items())
                 },
+                "by_ability_domain": {
+                    k: {
+                        "total": v["total"],
+                        "tier_counts": dict(sorted(v["tier_counts"].items())),
+                        "outcome_scope_counts": dict(
+                            sorted(v["outcome_scope_counts"].items())
+                        ),
+                        "outcome_status_counts": dict(
+                            sorted(v["outcome_status_counts"].items())
+                        ),
+                    }
+                    for k, v in sorted(sample_domain_stats.items())
+                },
             },
             "training_signals": {
                 **signal_feature_counts,
@@ -2465,6 +2577,10 @@ def build_training_dataset(
                 "by_harness": {
                     k: dict(sorted(v.items()))
                     for k, v in sorted(signal_harness_stats.items())
+                },
+                "by_ability_domain": {
+                    k: dict(sorted(v.items()))
+                    for k, v in sorted(signal_domain_stats.items())
                 },
             },
             "by_space": {
@@ -2483,6 +2599,10 @@ def build_training_dataset(
                 k: dict(sorted(v.items()))
                 for k, v in sorted(transcript_coverage["by_ability"].items())
             },
+            "by_ability_domain": {
+                k: dict(sorted(v.items()))
+                for k, v in sorted(transcript_coverage["by_ability_domain"].items())
+            },
         },
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
@@ -2498,6 +2618,8 @@ def build_training_dataset(
         },
         "ability_join": {
             "primary_key": "spawn_execution_id",
+            "ability_domain_field": "spawn_executions[].ability_domains = sorted unique domains derived by joining abilities to ability_snapshots[].domain; missing_snapshot/unrecorded are explicit sentinels; multi-domain spawns list every domain; independent from observation domains export filter",
+            "ability_domain_taxonomy": "ability domains come from ability snapshot manifest.domain; observation domains (tide/platform/collab/solution_ops/pack_agent) drive metric/decision filters and do not restrict ability layer exports; manifest.ability_training_quality.training_samples.by_ability_domain and training_signals.by_ability_domain count spawn memberships (multi-domain spawns count once per domain)",
             "execution_file": "spawn_executions.jsonl",
             "snapshot_file": "ability_snapshots.jsonl",
             "lineage_file": "ability_lineage.jsonl",
@@ -2522,8 +2644,8 @@ def build_training_dataset(
             "prompt_text_field": "runtime.promptText (captured at spawn for new executions; older executions retain runtime.promptDigest/promptChars only)",
             "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
             "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
-            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; flags expose single_ability/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness records per-harness tier/outcome distribution",
-            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null and is not a defect for harnesses that do not expose token usage, observed zero preserved). manifest.ability_training_quality.training_signals.by_harness records observed vs without_observed counts per harness",
+            "training_sample_field": "spawn_executions[].training_sample (deterministic completeness tier complete/partial/unusable from required components task_input prompt + observed outcome + transcript response/error; outcome_scope=attempt when work rows matched executionId, task when task-level fallback, null when unavailable; has_acceptance and transcript_truncated/evidence_truncated are explicit fidelity fields; flags expose single_ability/acceptance/truncation/tool_events/provenance; tokens/cost are optional harness-dependent signals and never affect tier; no synthetic labels). manifest.ability_training_quality.training_sample_policy records the rules and training_samples.by_harness / by_ability_domain record tier/outcome distribution",
+            "training_signals_field": "spawn_executions[].training_signals (observed latency_ms/tokens/cost normalized with explicit source precedence transcript -> execution_evidence.latest_ledger; missing stays null and is not a defect for harnesses that do not expose token usage, observed zero preserved). manifest.ability_training_quality.training_signals.by_harness and by_ability_domain record observed vs without_observed counts per harness and per derived ability domain",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
             "enforced_binding": "none",
