@@ -5760,6 +5760,560 @@ def diff_training_exports(left_dir: str | Path, right_dir: str | Path) -> dict[s
     }
 
 
+TRAINING_PACKAGE_SCHEMA = "bench-observation-training-package.v1"
+TRAINING_PACKAGE_VALIDATION_SCHEMA = "bench-observation-training-package-validation.v1"
+TRAINING_PACKAGE_SPLITS = ("train", "validation", "test")
+TRAINING_PACKAGE_POLICY = {
+    "layout": "splits/<split>.jsonl = lossless training_rows per split (full metadata); sft/<split>.jsonl = messages-only SFT rows; dataset_card.md; package_manifest.json",
+    "determinism": "package_id hashes package schema, source dataset_id, source manifest digest block and packaged file digests; no build timestamp is stored; row order is preserved from the source export",
+    "requirements": "source export must pass validate-export; every training row must carry split in {train,validation,test} and non-empty messages with string role/content; rows are never dropped, duplicated or rebalanced",
+    "validation": "validate-package reconciles manifest schema/package_id, file presence/size/sha256/row counts, unique sample_key and split membership, sft projection equivalence, leakage/coverage/fidelity summaries",
+    "leakage_policy": "leakage and empty/below-minimum split diagnostics are carried into package_manifest.json and dataset_card.md as warnings; packaging never silently removes leaking rows",
+}
+
+
+def _training_row_messages(row: dict[str, Any]) -> Optional[list[dict[str, Any]]]:
+    messages = row.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    for message in messages:
+        if (
+            not isinstance(message, dict)
+            or not isinstance(message.get("role"), str)
+            or not message.get("role").strip()
+            or not isinstance(message.get("content"), str)
+        ):
+            return None
+    return messages
+
+
+def _training_row_fidelity_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    summary: dict[str, Any] = {
+        "rows": len(rows),
+        "rows_with_fidelity": 0,
+        "turns_observed": 0,
+        "turns_returned": 0,
+        "turns_omitted": 0,
+        "evidence_items_observed": 0,
+        "evidence_items_returned": 0,
+        "evidence_items_omitted": 0,
+        "transcript_truncated_rows": 0,
+        "evidence_truncated_rows": 0,
+        "rows_with_any_truncation": 0,
+    }
+    for row in rows:
+        fidelity = row.get("fidelity")
+        if not isinstance(fidelity, dict):
+            continue
+        summary["rows_with_fidelity"] += 1
+        transcript_truncated = fidelity.get("transcript_truncated") is True
+        evidence_truncated = fidelity.get("evidence_truncated") is True
+        if transcript_truncated:
+            summary["transcript_truncated_rows"] += 1
+        if evidence_truncated:
+            summary["evidence_truncated_rows"] += 1
+        for key in (
+            "turns_observed",
+            "turns_returned",
+            "turns_omitted",
+            "evidence_items_observed",
+            "evidence_items_returned",
+            "evidence_items_omitted",
+        ):
+            value = fidelity.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                summary[key] += value
+        if (
+            transcript_truncated
+            or evidence_truncated
+            or isinstance(fidelity.get("turns_omitted"), int)
+            and fidelity.get("turns_omitted", 0) > 0
+            or isinstance(fidelity.get("evidence_items_omitted"), int)
+            and fidelity.get("evidence_items_omitted", 0) > 0
+        ):
+            summary["rows_with_any_truncation"] += 1
+    return summary
+
+
+def _package_dataset_card(
+    *,
+    package_id: str,
+    source: dict[str, Any],
+    counts: dict[str, Any],
+    split_coverage: dict[str, Any],
+    training_leakage: dict[str, Any],
+    fidelity: dict[str, Any],
+    file_entries: dict[str, dict[str, Any]],
+    warnings: list[str],
+) -> str:
+    lines = [
+        f"# Ability 训练数据包 `{package_id}`",
+        "",
+        "## 来源与 split 配置",
+        "",
+        f"- 源训练导出：`{source.get('dataset_id')}`（export_contract `{source.get('export_contract')}`，export_mode `{source.get('export_mode')}`）",
+        f"- 源导出 generated_at：`{source.get('generated_at')}`",
+        f"- 源 manifest sha256：`{source.get('manifest_sha256')}`",
+        f"- split basis / seed / minimum_rows_per_split：`{source.get('split_basis')}` / `{source.get('split_seed')}` / `{source.get('minimum_rows_per_split')}`",
+        f"- 源导出校验：valid=`{source.get('validation', {}).get('valid')}`",
+        "",
+        "## 文件与 split 行数",
+        "",
+        "| 文件 | 格式 | split | 行数 | SHA-256 |",
+        "| --- | --- | --- | ---: | --- |",
+    ]
+    for path in sorted(file_entries):
+        entry = file_entries[path]
+        if entry.get("format") not in ("training_rows", "messages_sft"):
+            continue
+        lines.append(
+            f"| `{path}` | `{entry.get('format')}` | `{entry.get('split')}` | {entry.get('rows')} | `{entry.get('sha256')}` |"
+        )
+    lines += [
+        "",
+        "## Split 覆盖",
+        "",
+        "| split | eligible rows | unique groups | status | shortfall |",
+        "| --- | ---: | ---: | --- | ---: |",
+    ]
+    for split in TRAINING_PACKAGE_SPLITS:
+        block = (split_coverage.get("splits") or {}).get(split) or {}
+        lines.append(
+            f"| `{split}` | {block.get('eligible_rows')} | {block.get('unique_groups')} | `{block.get('status')}` | {block.get('shortfall')} |"
+        )
+    lines += [
+        "",
+        "## Ability 版本分布",
+        "",
+    ]
+    by_version = counts.get("by_ability_version") or {}
+    if by_version:
+        lines += ["| ability version | rows |", "| --- | ---: |"]
+        for key, value in sorted(by_version.items()):
+            lines.append(f"| `{key}` | {value} |")
+    else:
+        lines.append("- 无（源导出没有携带 ability 版本信息的 eligible training rows）")
+    lines += [
+        "",
+        "## 保真、泄漏与告警",
+        "",
+        f"- 总行数：{counts.get('total_rows')}；按 split：`{json.dumps(counts.get('by_split'), ensure_ascii=False, sort_keys=True)}`",
+        f"- 保真：rows_with_fidelity={fidelity.get('rows_with_fidelity')}，transcript_truncated_rows={fidelity.get('transcript_truncated_rows')}，evidence_truncated_rows={fidelity.get('evidence_truncated_rows')}，rows_with_any_truncation={fidelity.get('rows_with_any_truncation')}，turns_omitted={fidelity.get('turns_omitted')}，evidence_items_omitted={fidelity.get('evidence_items_omitted')}",
+        f"- 跨 split 内容泄漏：task_input clusters={((training_leakage.get('task_input') or {}).get('cross_split_cluster_count'))}/rows={((training_leakage.get('task_input') or {}).get('cross_split_row_count'))}；prompt clusters={((training_leakage.get('prompt') or {}).get('cross_split_cluster_count'))}/rows={((training_leakage.get('prompt') or {}).get('cross_split_row_count'))}",
+    ]
+    if warnings:
+        lines.append("- 告警（不阻断打包，也不会被静默修复）：")
+        for warning in warnings:
+            lines.append(f"  - {warning}")
+    else:
+        lines.append("- 告警：无")
+    lines += [
+        "",
+        "## 使用说明",
+        "",
+        "- `splits/<split>.jsonl`：无损保留源导出的完整 training row（ability、provenance、outcome、signals、fidelity 等元数据都在），用于审计或自定义训练管线。",
+        "- `sft/<split>.jsonl`：仅保留 `{messages: [...]}`，可直接交给标准 SFT 训练器；角色/内容与 `splits/` 逐行一一对应。",
+        "- 空 split 会生成显式空 JSONL 文件，不会被删除或重新平衡；训练前请结合告警决定是否重切 split、剔除泄漏行或继续扩样。",
+        "- 使用 `bench_obs.py validate-package --dir <PACKAGE_DIR>` 可重新校验本数据包的文件摘要、行数与 split 一致性。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def build_training_package(export_dir: str | Path, out_dir: str | Path) -> dict[str, Any]:
+    """Materialize a consumer-ready package (split JSONL + SFT messages + card) from a validated export."""
+    source_path = Path(export_dir)
+    out_path = Path(out_dir)
+    if source_path.resolve() == out_path.resolve():
+        raise ValueError("package output directory must differ from source export directory")
+    validation = validate_training_export(source_path)
+    if not validation.get("valid"):
+        raise ValueError(f"source export invalid: {validation.get('failed_checks')}")
+    manifest_path = source_path / "manifest.json"
+    manifest_bytes = manifest_path.read_bytes()
+    source_manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+    rows_file = files.get("training_rows") or "training_rows.jsonl"
+    rows_path = source_path / str(rows_file)
+    if not rows_path.exists():
+        raise ValueError("source export has no training_rows file")
+    rows = _read_jsonl_records(rows_path)
+    if not rows:
+        warnings = list(validation.get("warnings") or [])
+        warnings.append("source export has zero eligible training_rows")
+    else:
+        warnings = list(validation.get("warnings") or [])
+
+    seen_keys: set[str] = set()
+    duplicate_keys: list[str] = []
+    bad_split: list[str] = []
+    missing_messages: list[str] = []
+    splits: dict[str, list[dict[str, Any]]] = {split: [] for split in TRAINING_PACKAGE_SPLITS}
+    for row in rows:
+        key = str(row.get("sample_key") or "")
+        if not key:
+            raise ValueError("training row missing sample_key")
+        if key in seen_keys:
+            duplicate_keys.append(key)
+        seen_keys.add(key)
+        split = row.get("split")
+        if split not in splits:
+            bad_split.append(key)
+            continue
+        if _training_row_messages(row) is None:
+            missing_messages.append(key)
+        splits[str(split)].append(row)
+    if duplicate_keys:
+        raise ValueError(f"duplicate training_rows sample_key: {sorted(set(duplicate_keys))[:10]}")
+    if bad_split:
+        raise ValueError(f"training_rows with invalid split: {bad_split[:10]}")
+    if missing_messages:
+        raise ValueError(
+            "training_rows missing non-empty messages (role/content): "
+            f"{len(missing_messages)} row(s), sample_keys={missing_messages[:10]}"
+        )
+
+    file_entries: dict[str, dict[str, Any]] = {}
+    split_texts: dict[str, str] = {}
+    split_digests: dict[str, str] = {}
+    sft_digests: dict[str, str] = {}
+    for split in TRAINING_PACKAGE_SPLITS:
+        split_rows = splits[split]
+        text, sha = _jsonl_digest(split_rows)
+        split_texts[split] = text
+        split_digests[split] = sha
+        file_entries[f"splits/{split}.jsonl"] = {
+            "format": "training_rows",
+            "split": split,
+            "rows": len(split_rows),
+            "bytes": len(text.encode("utf-8")),
+            "sha256": sha,
+        }
+        sft_rows = [{"messages": row["messages"]} for row in split_rows]
+        sft_text, sft_sha = _jsonl_digest(sft_rows)
+        sft_digests[split] = sft_sha
+        file_entries[f"sft/{split}.jsonl"] = {
+            "format": "messages_sft",
+            "split": split,
+            "rows": len(sft_rows),
+            "bytes": len(sft_text.encode("utf-8")),
+            "sha256": sft_sha,
+        }
+
+    coverage_block = manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
+    min_rows = coverage_block.get("minimum_rows_per_split")
+    if not isinstance(min_rows, int) or min_rows < 0:
+        min_rows = 1
+    split_coverage = _split_coverage_summary(rows, min_rows)
+    training_leakage = _training_leakage_summary(rows)
+    fidelity = _training_row_fidelity_summary(rows)
+
+    by_split = {split: len(splits[split]) for split in TRAINING_PACKAGE_SPLITS}
+    by_ability_version: dict[str, int] = {}
+    by_ability_version_by_split: dict[str, dict[str, int]] = {}
+    rows_missing_ability = 0
+    for split in TRAINING_PACKAGE_SPLITS:
+        version_counts: dict[str, int] = {}
+        for row in splits[split]:
+            ability = row.get("ability") if isinstance(row.get("ability"), dict) else {}
+            if ability.get("ability_id") and ability.get("version"):
+                key = f"{ability['ability_id']}@{ability['version']}"
+                version_counts[key] = version_counts.get(key, 0) + 1
+                by_ability_version[key] = by_ability_version.get(key, 0) + 1
+            else:
+                rows_missing_ability += 1
+        by_ability_version_by_split[split] = dict(sorted(version_counts.items()))
+    counts = {
+        "total_rows": len(rows),
+        "by_split": by_split,
+        "by_ability_version": dict(sorted(by_ability_version.items())),
+        "by_ability_version_by_split": by_ability_version_by_split,
+        "rows_missing_ability": rows_missing_ability,
+    }
+
+    split_manifest = manifest.get("split_manifest") if isinstance(manifest.get("split_manifest"), dict) else {}
+    contract = manifest.get("contract_version") if isinstance(manifest.get("contract_version"), dict) else {}
+    versioning = manifest.get("dataset_versioning") if isinstance(manifest.get("dataset_versioning"), dict) else {}
+    source = {
+        "dataset_id": manifest.get("dataset_id"),
+        "generated_at": manifest.get("generated_at"),
+        "manifest_sha256": source_manifest_sha,
+        "manifest_digest": manifest.get("digest"),
+        "export_contract": contract.get("export_contract"),
+        "export_mode": versioning.get("export_mode"),
+        "merged_from": versioning.get("merged_from"),
+        "split_basis": split_manifest.get("basis") or "group_key",
+        "split_seed": split_manifest.get("seed"),
+        "minimum_rows_per_split": min_rows,
+        "validation": {
+            "schema": validation.get("schema"),
+            "valid": validation.get("valid"),
+            "failed_checks": validation.get("failed_checks") or [],
+            "warnings": list(validation.get("warnings") or []),
+        },
+    }
+    package_seed = {
+        "schema": TRAINING_PACKAGE_SCHEMA,
+        "source_dataset_id": source["dataset_id"],
+        "source_manifest_digest": source["manifest_digest"],
+        "split_files_sha256": split_digests,
+        "sft_files_sha256": sft_digests,
+    }
+    package_id = "obs-pkg-" + hashlib.sha256(
+        json.dumps(package_seed, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+
+    card_text = _package_dataset_card(
+        package_id=package_id,
+        source=source,
+        counts=counts,
+        split_coverage=split_coverage,
+        training_leakage=training_leakage,
+        fidelity=fidelity,
+        file_entries=file_entries,
+        warnings=warnings,
+    )
+    file_entries["dataset_card.md"] = {
+        "format": "markdown",
+        "rows": None,
+        "bytes": len(card_text.encode("utf-8")),
+        "sha256": hashlib.sha256(card_text.encode("utf-8")).hexdigest(),
+    }
+    package_manifest = {
+        "schema": TRAINING_PACKAGE_SCHEMA,
+        "policy": TRAINING_PACKAGE_POLICY,
+        "package_id": package_id,
+        "source": source,
+        "counts": counts,
+        "split_coverage": split_coverage,
+        "training_leakage": training_leakage,
+        "fidelity": fidelity,
+        "files": {key: file_entries[key] for key in sorted(file_entries)},
+        "warnings": warnings,
+        "usage": {
+            "lossless_rows": "splits/<split>.jsonl",
+            "sft_messages": "sft/<split>.jsonl",
+            "card": "dataset_card.md",
+            "validate": "bench_obs.py validate-package --dir <PACKAGE_DIR>",
+        },
+    }
+
+    (out_path / "splits").mkdir(parents=True, exist_ok=True)
+    (out_path / "sft").mkdir(parents=True, exist_ok=True)
+    for split in TRAINING_PACKAGE_SPLITS:
+        (out_path / "splits" / f"{split}.jsonl").write_text(split_texts[split], encoding="utf-8")
+        sft_rows = [{"messages": row["messages"]} for row in splits[split]]
+        sft_text, _ = _jsonl_digest(sft_rows)
+        (out_path / "sft" / f"{split}.jsonl").write_text(sft_text, encoding="utf-8")
+    (out_path / "dataset_card.md").write_text(card_text, encoding="utf-8")
+    package_manifest_path = out_path / "package_manifest.json"
+    package_manifest_path.write_text(
+        json.dumps(package_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    package_validation = validate_training_package(out_path)
+    return {
+        "out_dir": str(out_path),
+        "package_id": package_id,
+        "package_manifest_path": str(package_manifest_path),
+        "manifest": package_manifest,
+        "validation": package_validation,
+    }
+
+
+def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
+    """Validate a packed training package against package_manifest.json."""
+    directory = Path(package_dir)
+    checks: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    def add(name: str, ok: bool, detail: Any = None) -> None:
+        entry: dict[str, Any] = {"name": name, "ok": bool(ok)}
+        if detail is not None:
+            entry["detail"] = detail
+        checks.append(entry)
+
+    manifest_path = directory / "package_manifest.json"
+    if not manifest_path.exists():
+        add("package_manifest_exists", False, "package_manifest.json missing")
+        return {
+            "schema": TRAINING_PACKAGE_VALIDATION_SCHEMA,
+            "valid": False,
+            "package_dir": str(directory),
+            "package_id": None,
+            "checks": checks,
+            "failed_checks": [c["name"] for c in checks if not c["ok"]],
+            "warnings": warnings,
+        }
+    add("package_manifest_exists", True)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        add("package_manifest_json_parse", True)
+    except Exception as exc:
+        add("package_manifest_json_parse", False, str(exc))
+        return {
+            "schema": TRAINING_PACKAGE_VALIDATION_SCHEMA,
+            "valid": False,
+            "package_dir": str(directory),
+            "package_id": None,
+            "checks": checks,
+            "failed_checks": [c["name"] for c in checks if not c["ok"]],
+            "warnings": warnings,
+        }
+    add("package_schema", manifest.get("schema") == TRAINING_PACKAGE_SCHEMA, manifest.get("schema"))
+    package_id = manifest.get("package_id")
+    add("package_id_present", isinstance(package_id, str) and package_id.startswith("obs-pkg-"), package_id)
+    source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
+    add(
+        "source_validation_valid",
+        isinstance(source.get("validation"), dict) and source["validation"].get("valid") is True,
+        source.get("validation"),
+    )
+
+    expected_splits = list(TRAINING_PACKAGE_SPLITS)
+    expected_paths = [
+        *(f"splits/{split}.jsonl" for split in expected_splits),
+        *(f"sft/{split}.jsonl" for split in expected_splits),
+        "dataset_card.md",
+    ]
+    files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+    loaded: dict[str, list[dict[str, Any]]] = {}
+    for relative_path in expected_paths:
+        entry = files.get(relative_path)
+        path = directory / relative_path
+        if not isinstance(entry, dict):
+            add(f"file_manifest:{relative_path}", False, "missing manifest entry")
+            continue
+        add(f"file_manifest:{relative_path}", True)
+        if not path.exists():
+            add(f"file_present:{relative_path}", False, str(path))
+            continue
+        add(f"file_present:{relative_path}", True)
+        raw = path.read_bytes()
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        add(
+            f"file_sha256:{relative_path}",
+            actual_sha == entry.get("sha256"),
+            {"expected": entry.get("sha256"), "actual": actual_sha},
+        )
+        add(
+            f"file_bytes:{relative_path}",
+            len(raw) == entry.get("bytes"),
+            {"expected": entry.get("bytes"), "actual": len(raw)},
+        )
+        if relative_path.endswith(".jsonl"):
+            try:
+                rows = _read_jsonl_records(path)
+                add(f"file_jsonl_parse:{relative_path}", True)
+            except ValueError as exc:
+                add(f"file_jsonl_parse:{relative_path}", False, str(exc))
+                continue
+            loaded[relative_path] = rows
+            add(
+                f"file_rows:{relative_path}",
+                len(rows) == entry.get("rows"),
+                {"expected": entry.get("rows"), "actual": len(rows)},
+            )
+            if entry.get("split") != relative_path.split("/", 1)[1].split(".", 1)[0]:
+                add(f"file_split:{relative_path}", False, {"manifest": entry.get("split")})
+            else:
+                add(f"file_split:{relative_path}", True)
+        elif relative_path == "dataset_card.md":
+            try:
+                card_text = raw.decode("utf-8")
+                add("dataset_card_present", bool(card_text.strip()))
+                add(
+                    "dataset_card_package_id",
+                    isinstance(package_id, str) and package_id in card_text,
+                )
+            except UnicodeDecodeError as exc:
+                add("dataset_card_present", False, str(exc))
+
+    full_rows: dict[str, list[dict[str, Any]]] = {}
+    all_full_rows: list[dict[str, Any]] = []
+    for split in expected_splits:
+        relative_path = f"splits/{split}.jsonl"
+        if relative_path not in loaded:
+            full_rows[split] = []
+            continue
+        rows = loaded[relative_path]
+        full_rows[split] = rows
+        all_full_rows.extend(rows)
+
+    sample_keys = [str(row.get("sample_key") or "") for row in all_full_rows]
+    add(
+        "split_unique_sample_keys",
+        all(bool(key) for key in sample_keys) and len(set(sample_keys)) == len(sample_keys),
+        {
+            "rows": len(sample_keys),
+            "unique": len(set(sample_keys)),
+            "missing": sum(1 for key in sample_keys if not key),
+        },
+    )
+    split_mismatch = []
+    for split in expected_splits:
+        for row in full_rows[split]:
+            if row.get("split") != split:
+                split_mismatch.append(str(row.get("sample_key")))
+            if _training_row_messages(row) is None:
+                split_mismatch.append(str(row.get("sample_key")))
+    add("split_membership_consistent", not split_mismatch, split_mismatch[:10])
+
+    sft_mismatch = []
+    for split in expected_splits:
+        full = full_rows[split]
+        sft = loaded.get(f"sft/{split}.jsonl") or []
+        if len(full) != len(sft):
+            sft_mismatch.append({"split": split, "reason": "row_count", "full": len(full), "sft": len(sft)})
+            continue
+        for index, (row, sft_row) in enumerate(zip(full, sft)):
+            expected_sft = {"messages": row.get("messages")}
+            if sft_row != expected_sft:
+                sft_mismatch.append({"split": split, "index": index})
+                break
+    add("sft_matches_splits", not sft_mismatch, sft_mismatch[:10])
+
+    coverage = manifest.get("split_coverage") if isinstance(manifest.get("split_coverage"), dict) else {}
+    min_rows = coverage.get("minimum_rows_per_split")
+    if isinstance(min_rows, int) and min_rows >= 0:
+        expected_coverage = _split_coverage_summary(all_full_rows, min_rows)
+        add("split_coverage_reconciles", coverage == expected_coverage)
+        for warning in expected_coverage.get("warnings") or []:
+            warnings.append(str(warning))
+    else:
+        add("split_coverage_reconciles", False, "invalid minimum_rows_per_split")
+    leakage = manifest.get("training_leakage")
+    add(
+        "training_leakage_reconciles",
+        isinstance(leakage, dict) and leakage == _training_leakage_summary(all_full_rows),
+    )
+    fidelity = manifest.get("fidelity")
+    add(
+        "fidelity_reconciles",
+        isinstance(fidelity, dict) and fidelity == _training_row_fidelity_summary(all_full_rows),
+    )
+    counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
+    expected_by_split = {split: len(full_rows[split]) for split in expected_splits}
+    add(
+        "counts_by_split_reconciles",
+        counts.get("total_rows") == len(all_full_rows)
+        and counts.get("by_split") == expected_by_split,
+        {"expected": expected_by_split, "manifest": counts.get("by_split")},
+    )
+
+    failed = [c["name"] for c in checks if not c["ok"]]
+    return {
+        "schema": TRAINING_PACKAGE_VALIDATION_SCHEMA,
+        "valid": not failed,
+        "package_dir": str(directory),
+        "package_id": package_id,
+        "checks": checks,
+        "failed_checks": failed,
+        "warnings": warnings,
+    }
+
+
 __all__ = [
     "DEFAULT_QUALITY_STATUSES",
     "DOMAIN_ABILITIES",
@@ -5773,9 +6327,13 @@ __all__ = [
     "TRAINING_ROW_SCHEMA",
     "TRAINING_VALIDATION_SCHEMA",
     "SPLIT_COVERAGE_SCHEMA",
+    "TRAINING_PACKAGE_SCHEMA",
+    "TRAINING_PACKAGE_VALIDATION_SCHEMA",
     "build_training_dataset",
     "write_training_dataset",
     "validate_training_export",
     "merge_training_exports",
     "diff_training_exports",
+    "build_training_package",
+    "validate_training_package",
 ]

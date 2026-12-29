@@ -5591,6 +5591,159 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     ]
     assert any(r.startswith("right_export_invalid:") for r in diff_tampered["regressions"])
 
+    # Training package: split JSONL + messages-only SFT projection + dataset card, validation and rejection paths.
+    package_dir = tmp_path / "package-base"
+    package = obs_export.build_training_package(base_dir, package_dir)
+    assert package["validation"]["valid"] is True
+    assert package["validation"]["failed_checks"] == []
+    assert package["package_id"].startswith("obs-pkg-")
+    package_manifest = json.loads((package_dir / "package_manifest.json").read_text(encoding="utf-8"))
+    assert package_manifest["schema"] == obs_export.TRAINING_PACKAGE_SCHEMA
+    assert package_manifest["source"]["dataset_id"] == json.loads(
+        (base_dir / "manifest.json").read_text(encoding="utf-8")
+    )["dataset_id"]
+    assert package_manifest["counts"]["total_rows"] == 2
+    assert sum(package_manifest["counts"]["by_split"].values()) == 2
+    assert set(package_manifest["files"]) == {
+        "dataset_card.md",
+        "splits/train.jsonl",
+        "splits/validation.jsonl",
+        "splits/test.jsonl",
+        "sft/train.jsonl",
+        "sft/validation.jsonl",
+        "sft/test.jsonl",
+    }
+    for split in ("train", "validation", "test"):
+        assert (package_dir / "splits" / f"{split}.jsonl").exists()
+        assert (package_dir / "sft" / f"{split}.jsonl").exists()
+    package_full_train = [
+        json.loads(line)
+        for line in (package_dir / "splits" / "train.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    package_sft_train = [
+        json.loads(line)
+        for line in (package_dir / "sft" / "train.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(package_full_train) == package_manifest["counts"]["by_split"]["train"]
+    assert package_sft_train == [{"messages": row["messages"]} for row in package_full_train]
+    assert package_manifest["training_leakage"]["prompt"]["cross_split_cluster_count"] == 1
+    assert any("leakage" in warning for warning in package_manifest["warnings"])
+    card_text = (package_dir / "dataset_card.md").read_text(encoding="utf-8")
+    assert package["package_id"] in card_text
+    assert "splits/train.jsonl" in card_text and "sft/train.jsonl" in card_text
+    package_again_dir = tmp_path / "package-base-again"
+    package_again = obs_export.build_training_package(base_dir, package_again_dir)
+    assert package_again["package_id"] == package["package_id"]
+    assert (package_again_dir / "package_manifest.json").read_bytes() == (
+        package_dir / "package_manifest.json"
+    ).read_bytes()
+    assert (package_again_dir / "dataset_card.md").read_bytes() == (
+        package_dir / "dataset_card.md"
+    ).read_bytes()
+    with pytest.raises(ValueError, match="must differ"):
+        obs_export.build_training_package(base_dir, base_dir)
+    with pytest.raises(ValueError, match="source export invalid"):
+        obs_export.build_training_package(tampered_copy, tmp_path / "package-invalid-source")
+
+    # Missing messages cannot silently produce an empty SFT projection.
+    import shutil
+    no_messages_src = tmp_path / "export-no-messages"
+    shutil.copytree(base_dir, no_messages_src)
+    no_messages_rows = obs_export._read_jsonl_records(no_messages_src / "training_rows.jsonl")
+    no_messages_rows[0].pop("messages", None)
+    no_messages_text, no_messages_sha = obs_export._jsonl_digest(no_messages_rows)
+    (no_messages_src / "training_rows.jsonl").write_text(no_messages_text, encoding="utf-8")
+    no_messages_manifest = json.loads(
+        (no_messages_src / "manifest.json").read_text(encoding="utf-8")
+    )
+    no_messages_manifest["digest"]["training_rows_jsonl"] = no_messages_sha
+    no_messages_manifest["training_ready"]["rows_digest"] = no_messages_sha
+    (no_messages_src / "manifest.json").write_text(
+        json.dumps(no_messages_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    assert obs_export.validate_training_export(no_messages_src)["valid"] is True
+    with pytest.raises(ValueError, match="missing non-empty messages"):
+        obs_export.build_training_package(no_messages_src, tmp_path / "package-no-messages")
+
+    package_tampered = tmp_path / "package-tampered-sha"
+    shutil.copytree(package_dir, package_tampered)
+    with (package_tampered / "sft" / "train.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(" ")
+    package_tampered_val = obs_export.validate_training_package(package_tampered)
+    assert package_tampered_val["valid"] is False
+    assert "file_sha256:sft/train.jsonl" in package_tampered_val["failed_checks"]
+
+    package_sft_mismatch = tmp_path / "package-tampered-sft"
+    shutil.copytree(package_dir, package_sft_mismatch)
+    sft_mismatch_rows = obs_export._read_jsonl_records(package_sft_mismatch / "sft" / "train.jsonl")
+    sft_mismatch_rows[0]["messages"][0]["content"] = "tampered-message"
+    mismatch_text, mismatch_sha = obs_export._jsonl_digest(sft_mismatch_rows)
+    (package_sft_mismatch / "sft" / "train.jsonl").write_text(mismatch_text, encoding="utf-8")
+    mismatch_manifest = json.loads(
+        (package_sft_mismatch / "package_manifest.json").read_text(encoding="utf-8")
+    )
+    mismatch_manifest["files"]["sft/train.jsonl"]["sha256"] = mismatch_sha
+    mismatch_manifest["files"]["sft/train.jsonl"]["bytes"] = len(mismatch_text.encode("utf-8"))
+    (package_sft_mismatch / "package_manifest.json").write_text(
+        json.dumps(mismatch_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    package_sft_mismatch_val = obs_export.validate_training_package(package_sft_mismatch)
+    assert package_sft_mismatch_val["valid"] is False
+    assert "sft_matches_splits" in package_sft_mismatch_val["failed_checks"]
+
+    # CLI package-export / validate-package paths.
+    cli_package_dir = tmp_path / "cli-package"
+    cli_package = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "package-export",
+            "--dir",
+            str(base_dir),
+            "--out",
+            str(cli_package_dir),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_package.returncode == 0, cli_package.stderr
+    assert json.loads(cli_package.stdout)["package_id"] == package["package_id"]
+    cli_package_validate = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "validate-package",
+            "--dir",
+            str(cli_package_dir),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_package_validate.returncode == 0, cli_package_validate.stderr
+    assert json.loads(cli_package_validate.stdout)["valid"] is True
+    cli_package_tampered = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "validate-package",
+            "--dir",
+            str(package_tampered),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_package_tampered.returncode == 1, cli_package_tampered.stderr
+
     diff_out_path = tmp_path / "diff-cli.json"
     cli_diff = subprocess.run(
         [

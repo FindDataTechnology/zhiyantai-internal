@@ -367,6 +367,40 @@ def cmd_diff_export(args) -> int:
     return 0
 
 
+def cmd_package_export(args) -> int:
+    try:
+        result = obs_export.build_training_package(args.dir, args.out)
+    except ValueError as exc:
+        print(f"package-export: {exc}", file=sys.stderr)
+        return 2
+    _print(
+        {
+            "schema": obs_export.TRAINING_PACKAGE_SCHEMA,
+            "package_id": result["package_id"],
+            "out_dir": result["out_dir"],
+            "package_manifest_path": result["package_manifest_path"],
+            "source": result["manifest"]["source"],
+            "counts": result["manifest"]["counts"],
+            "split_coverage": result["manifest"]["split_coverage"],
+            "training_leakage": result["manifest"]["training_leakage"],
+            "fidelity": result["manifest"]["fidelity"],
+            "files": result["manifest"]["files"],
+            "validation": {
+                "valid": result["validation"].get("valid"),
+                "failed_checks": result["validation"].get("failed_checks"),
+                "warnings": result["validation"].get("warnings"),
+            },
+        }
+    )
+    return 0 if result["validation"].get("valid") else 1
+
+
+def cmd_validate_package(args) -> int:
+    result = obs_export.validate_training_package(args.dir)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
 def cmd_health(args) -> int:
     try:
         with store.connect(args.dsn or None) as conn:
@@ -667,6 +701,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--dir", required=True, help="export directory containing manifest.json")
     p.set_defaults(func=cmd_validate_export)
+
+    p = sub.add_parser(
+        "package-export",
+        help="build a consumer-ready training package (split JSONL, messages-only SFT JSONL, dataset card) from a validated export",
+    )
+    p.add_argument("--dir", required=True, help="source export directory containing manifest.json")
+    p.add_argument("--out", required=True, help="output directory for the training package")
+    p.set_defaults(func=cmd_package_export)
+
+    p = sub.add_parser(
+        "validate-package",
+        help="validate a training package directory against package_manifest.json",
+    )
+    p.add_argument("--dir", required=True, help="package directory containing package_manifest.json")
+    p.set_defaults(func=cmd_validate_package)
 
     p = sub.add_parser(
         "merge-export",
