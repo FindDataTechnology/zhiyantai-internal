@@ -211,4 +211,7 @@ def get_export_training(
         "records": dataset["records"],
         "decisions": dataset["decisions"],
         "decision_summaries": dataset["decision_summaries"],
+        "ability_snapshots": dataset["ability_snapshots"],
+        "spawn_executions": dataset["spawn_executions"],
+        "ability_lineage": dataset["ability_lineage"],
     }

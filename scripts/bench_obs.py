@@ -35,6 +35,7 @@ from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
 )
 from src.bench.obs.collectors.collab import collect_collab  # noqa: E402
 from src.bench.obs.collectors.decisions import collect_decisions  # noqa: E402
+from src.bench.obs.collectors.ability import collect_ability  # noqa: E402
 from src.bench.obs.collectors.solution_ops import collect_solution_ops  # noqa: E402
 from src.bench.obs.collectors.pack_agent import collect_pack_agent  # noqa: E402
 from src.bench.obs.collectors.tide import collect_tide, rebuild_snapshots  # noqa: E402
@@ -140,6 +141,24 @@ def cmd_collect_decisions(args) -> int:
     return 0
 
 
+def cmd_collect_ability(args) -> int:
+    facet_dsn = (
+        args.facet_dsn
+        or os.environ.get("FACET_DSN")
+        or os.environ.get("FACET_DATABASE_URL")
+        or DEFAULT_FACET_DSN
+    )
+    with store.connect(args.dsn or None) as obs_conn:
+        result = collect_ability(
+            obs_conn,
+            facet_dsn=facet_dsn,
+            tenant_id=args.tenant,
+            days=args.days,
+        )
+    _print(result)
+    return 0
+
+
 def cmd_collect_solution_ops(args) -> int:
     with store.connect(args.dsn or None) as obs_conn:
         result = collect_solution_ops(
@@ -227,10 +246,16 @@ def cmd_export_training(args) -> int:
             "records_path": written["records_path"],
             "decisions_path": written.get("decisions_path"),
             "decision_summaries_path": written.get("decision_summaries_path"),
+            "ability_snapshots_path": written.get("ability_snapshots_path"),
+            "spawn_executions_path": written.get("spawn_executions_path"),
+            "ability_lineage_path": written.get("ability_lineage_path"),
             "manifest_path": written["manifest_path"],
             "counts": dataset["manifest"]["counts"],
             "watermark": dataset["manifest"]["watermark"],
             "decisions_watermark": dataset["manifest"].get("decisions_watermark"),
+            "ability_watermark": dataset["manifest"].get("ability_watermark"),
+            "ability_audit": dataset["manifest"].get("ability_audit"),
+            "ability_join": dataset["manifest"].get("ability_join"),
             "decision_audit": dataset["manifest"].get("decision_audit"),
             "decision_join": dataset["manifest"].get("decision_join"),
             "digest": dataset["manifest"]["digest"],
@@ -391,6 +416,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="FACET harness_memory_reviews tenant_id to import (local default; avoids synthetic test tenants)",
     )
     p.set_defaults(func=cmd_collect_decisions)
+
+    p = sub.add_parser(
+        "collect-ability",
+        help="collect ability snapshots, lineage and spawn execution snapshots from FACET",
+    )
+    p.add_argument("--facet-dsn", default=None)
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=90)
+    p.set_defaults(func=cmd_collect_ability)
 
     p = sub.add_parser("collect-solution-ops", help="collect existing solution-ops/v1 domain reports")
     p.add_argument("--base-url", default=None, help="FACET HTTP base (default http://127.0.0.1:3155)")

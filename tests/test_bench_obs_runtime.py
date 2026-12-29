@@ -25,6 +25,7 @@ from src.bench.obs import store
 from src.bench.obs.collectors.facet_metrics import collect_facet_metrics
 from src.bench.obs.collectors.tide import collect_tide
 from src.bench.obs.collectors.decisions import collect_decisions
+from src.bench.obs.collectors.ability import collect_ability
 from src.bench.obs.evaluators.tide import DAY_MS, day_start_ms
 from src.web.auth import logto
 from src.web.deps import get_db
@@ -991,6 +992,319 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
     assert audited_manifest["counts"]["decisions_invalid_skipped"] == 1
     assert len(audited["decisions"]) == 7
     assert audited_manifest["dataset_id"] != manifest["dataset_id"]
+
+
+def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
+    conn = temp_db["conn"]
+    dsn = temp_db["dsn"]
+
+    # Missing ability tables are an explicit degraded gap, never silent zero.
+    missing = collect_ability(
+        conn,
+        facet_dsn=dsn,
+        tenant_id="finddata",
+        days=30,
+        now_ms=int(datetime(2026, 12, 20, 4, 1, tzinfo=timezone.utc).timestamp() * 1000),
+    )
+    conn.commit()
+    assert missing["facts"]["produced"] == 0
+    assert missing["health"]["status"] == "degraded"
+    assert {g["dimension"] for g in missing["health"]["gaps"]} == {
+        "facet.ability_versions",
+        "facet.ability_relations",
+        "facet.ability_spawn_executions",
+    }
+
+    with psycopg.connect(dsn, row_factory=dict_row) as source_conn:
+        with source_conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS packs")
+            cur.execute(
+                """CREATE TABLE packs.ability_versions (
+                    ability_id TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    manifest TEXT NOT NULL,
+                    published_at TEXT NOT NULL,
+                    published_by TEXT,
+                    PRIMARY KEY (ability_id, version)
+                )"""
+            )
+            cur.execute(
+                """CREATE TABLE packs.ability_relations (
+                    id TEXT PRIMARY KEY,
+                    from_ability_id TEXT NOT NULL,
+                    from_version TEXT NOT NULL,
+                    from_digest TEXT NOT NULL,
+                    to_ability_id TEXT,
+                    to_version TEXT,
+                    to_digest TEXT,
+                    relation TEXT NOT NULL,
+                    reason TEXT,
+                    created_by TEXT,
+                    created_at TEXT NOT NULL
+                )"""
+            )
+            cur.execute(
+                """CREATE TABLE packs.ability_spawn_executions (
+                    id TEXT PRIMARY KEY,
+                    mount_id TEXT NOT NULL,
+                    agent_id TEXT,
+                    task_id TEXT,
+                    session_id TEXT,
+                    harness TEXT,
+                    model TEXT,
+                    mode TEXT NOT NULL,
+                    ability_count INTEGER NOT NULL,
+                    ability_set_digest TEXT NOT NULL,
+                    abilities TEXT NOT NULL,
+                    runtime TEXT NOT NULL,
+                    task TEXT,
+                    created_at TEXT NOT NULL
+                )"""
+            )
+            manifest_a = {
+                "schema": "ability/1",
+                "id": "legal-research",
+                "name": "法律检索",
+                "description": "检索并核验效力",
+                "owner": "legal-team",
+                "domain": "legal",
+                "version": "1.0.0",
+                "contract": {"input": "query", "output": "verified_cases"},
+                "skills": [{"name": "research", "content": "SECRET PROMPT BODY SHOULD NOT BE EXPORTED"}],
+                "mcpServers": [{"registryName": "legal-mcp", "allowTools": ["search"]}],
+                "permissions": ["legal.read"],
+            }
+            manifest_b = {
+                "schema": "ability/1",
+                "id": "legal-search",
+                "name": "法规检索",
+                "description": "只查法规",
+                "version": "1.0.0",
+                "skills": [{"name": "statute", "content": "statute guidance"}],
+            }
+            digest_a = "a" * 64
+            digest_b = "b" * 64
+            cur.execute(
+                "INSERT INTO packs.ability_versions VALUES (%s,%s,%s,%s,%s,%s)",
+                ("legal-research", "1.0.0", digest_a, json.dumps(manifest_a), "2026-12-19T00:00:00.000Z", "owner@example.com"),
+            )
+            cur.execute(
+                "INSERT INTO packs.ability_versions VALUES (%s,%s,%s,%s,%s,%s)",
+                ("legal-search", "1.0.0", digest_b, json.dumps(manifest_b), "2026-12-19T00:00:00.000Z", "owner@example.com"),
+            )
+            cur.execute(
+                "INSERT INTO packs.ability_relations VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    "rel-1",
+                    "legal-research",
+                    "1.0.0",
+                    digest_a,
+                    "legal-search",
+                    "1.0.0",
+                    digest_b,
+                    "split",
+                    "拆分法规检索",
+                    "owner@example.com",
+                    "2026-12-19T01:00:00.000Z",
+                ),
+            )
+            created_at = "2026-12-20T04:00:00.000Z"
+            runtime = {"schema": "spawn-runtime/1", "harness": "acp", "mcpServers": ["legal-mcp"], "promptDigest": "d" * 64}
+            cur.execute(
+                "INSERT INTO packs.ability_spawn_executions VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    "exec-1",
+                    "mount-1",
+                    "task-abil-1",
+                    "task-abil-1",
+                    "sess-abil-1",
+                    "acp",
+                    "test-model",
+                    "spawn",
+                    1,
+                    digest_a,
+                    json.dumps([{"id": "legal-research", "version": "1.0.0", "digest": digest_a}]),
+                    json.dumps(runtime),
+                    json.dumps({"id": "task-abil-1", "title": "检索任务"}),
+                    created_at,
+                ),
+            )
+            cur.execute(
+                "INSERT INTO packs.ability_spawn_executions VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    "exec-2",
+                    "mount-2",
+                    "task-abil-2",
+                    "task-abil-2",
+                    "sess-abil-2",
+                    "doubao-acp",
+                    "test-model",
+                    "spawn",
+                    2,
+                    "e" * 64,
+                    json.dumps(
+                        [
+                            {"id": "legal-research", "version": "1.0.0", "digest": digest_a},
+                            {"id": "legal-search", "version": "1.0.0", "digest": digest_b},
+                        ]
+                    ),
+                    json.dumps(runtime),
+                    json.dumps({"id": "task-abil-2", "title": "多能力任务"}),
+                    created_at,
+                ),
+            )
+        source_conn.commit()
+
+    now_ms = int(datetime(2026, 12, 20, 4, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    result = collect_ability(conn, facet_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms)
+    conn.commit()
+    assert result["facts"]["produced"] == 5
+    assert result["facts"]["source_counts"]["ability_versions"] == 2
+    assert result["facts"]["source_counts"]["ability_relations"] == 1
+    assert result["facts"]["source_counts"]["ability_spawn_executions"] == 2
+    assert result["health"] == {"status": "ok", "gaps": []}
+    result2 = collect_ability(conn, facet_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
+    conn.commit()
+    assert result2["facts"]["produced"] == 5
+    health = obs_query.health(conn, tenant_id="finddata")
+    ability_health = next(c for c in health["collectors"] if c["collector_id"] == "ability")
+    assert ability_health["status"] == "ok"
+    assert ability_health["dimension_coverage"]["declared_count"] == 3
+    assert ability_health["dimension_coverage"]["produced_count"] == 3
+    assert ability_health["dimension_coverage"]["consistent"] is True
+
+    # Outcome comes from tide.task_event facts; related decisions from decision.event.
+    decided_ms = int(datetime(2026, 12, 20, 4, 0, 5, tzinfo=timezone.utc).timestamp() * 1000)
+    store.insert_facts(
+        conn,
+        [
+            {
+                "fact_id": "tide.task_event:901",
+                "event_id": "task_events:901",
+                "tenant_id": "finddata",
+                "schema_name": "tide.task_event",
+                "schema_version": 1,
+                "occurred_at": datetime(2026, 12, 20, 4, 0, 10, tzinfo=timezone.utc),
+                "recorded_at": datetime(2026, 12, 20, 4, 0, 11, tzinfo=timezone.utc),
+                "owner": {"domain_id": "tide", "workspace_id": "tide-exec", "owner": "tide-team"},
+                "source": {"system": "tide", "table_or_endpoint": "public.task_events", "collector_id": "tide.collector", "collector_version": "0.2.0", "record_key": "901"},
+                "subject": {"kind": "task", "key": "task:task-abil-1"},
+                "dimensions": {},
+                "payload": {"event_type": "task.gate_settled", "task_id": "task-abil-1", "at_ms": decided_ms + 5000, "verdict": "pass", "ci_bad": False},
+                "evidence_refs": [],
+            },
+            {
+                "fact_id": "decision:task-abil-1-gate",
+                "event_id": "decision:task-abil-1-gate",
+                "tenant_id": "finddata",
+                "schema_name": "decision.event",
+                "schema_version": 1,
+                "occurred_at": datetime(2026, 12, 20, 4, 0, 5, tzinfo=timezone.utc),
+                "recorded_at": datetime(2026, 12, 20, 4, 0, 6, tzinfo=timezone.utc),
+                "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+                "source": {"system": "test", "table_or_endpoint": "test.decisions", "collector_id": "decisions", "collector_version": "0.2.0", "record_key": "task-abil-1", "schema_source": "test"},
+                "subject": {"kind": "task", "key": "task-abil-1"},
+                "dimensions": {"bucket": "2026-12-20", "domain": "tide", "decision_type": "wave_review"},
+                "payload": {
+                    "decision_id": "test.task_review:task-abil-1",
+                    "domain": "tide",
+                    "decision_type": "wave_review",
+                    "subject_type": "task",
+                    "subject_id": "task-abil-1",
+                    "decided_at_ms": decided_ms,
+                    "bucket": "2026-12-20",
+                    "decision": "pass",
+                    "outcome": "pass",
+                    "context": {"task_id": "task-abil-1"},
+                },
+                "evidence_refs": [],
+            },
+        ],
+    )
+    conn.commit()
+
+    dataset = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    manifest = dataset["manifest"]
+    assert manifest["counts"]["ability_snapshots"] == 2
+    assert manifest["counts"]["ability_lineage"] == 1
+    assert manifest["counts"]["spawn_executions"] == 2
+    assert manifest["counts"]["spawn_executions_invalid_skipped"] == 0
+    assert manifest["ability_audit"]["spawn_executions"] == {
+        "checked": 2,
+        "valid": 2,
+        "invalid": 0,
+        "invalid_by_code": {},
+        "sample_invalid": [],
+    }
+    assert manifest["ability_audit"]["missing_referenced_snapshot_count"] == 0
+    assert manifest["ability_join"]["primary_key"] == "spawn_execution_id"
+    assert manifest["ability_join"]["single_ability_filter"] == "ability_count == 1"
+    assert manifest["ability_join"]["enforced_binding"] == "none"
+    assert manifest["files"]["ability_snapshots"] == "ability_snapshots.jsonl"
+    assert manifest["files"]["spawn_executions"] == "spawn_executions.jsonl"
+    assert manifest["files"]["ability_lineage"] == "ability_lineage.jsonl"
+    assert manifest["digest"]["ability_snapshots_jsonl"] == hashlib.sha256(
+        dataset["ability_snapshots_jsonl"].encode("utf-8")
+    ).hexdigest()
+    assert manifest["digest"]["spawn_executions_jsonl"] == hashlib.sha256(
+        dataset["spawn_executions_jsonl"].encode("utf-8")
+    ).hexdigest()
+
+    snapshots = {s["ability_id"]: s for s in dataset["ability_snapshots"]}
+    assert snapshots["legal-research"]["contract"] == {"input": "query", "output": "verified_cases"}
+    assert snapshots["legal-research"]["content_summary"]["skill_count"] == 1
+    assert snapshots["legal-research"]["content_summary"]["skills"][0]["name"] == "research"
+    assert snapshots["legal-research"]["content_summary"]["skills"][0]["content_chars"] > 0
+    assert "content" not in snapshots["legal-research"]["content_summary"]["skills"][0]
+    assert snapshots["legal-research"]["content_summary"]["mcp_servers"] == [
+        {"registry_name": "legal-mcp", "allow_tools": ["search"]}
+    ]
+    assert snapshots["legal-research"]["content_summary"]["permissions"] == ["legal.read"]
+
+    spawns = {s["spawn_execution_id"]: s for s in dataset["spawn_executions"]}
+    assert spawns["exec-1"]["ability_count"] == 1
+    assert spawns["exec-1"]["ability_set_digest"] == "a" * 64
+    assert spawns["exec-1"]["abilities"] == [
+        {"ability_id": "legal-research", "version": "1.0.0", "digest": "a" * 64}
+    ]
+    assert spawns["exec-1"]["outcome"]["status"] == "passed"
+    assert spawns["exec-1"]["outcome"]["gate_verdict"] == "pass"
+    assert spawns["exec-1"]["related_decision_ids"] == ["test.task_review:task-abil-1"]
+    assert spawns["exec-2"]["ability_count"] == 2
+    assert spawns["exec-2"]["outcome"]["status"] == "unavailable"
+    assert len(spawns["exec-2"]["abilities"]) == 2
+    assert dataset["ability_lineage"][0]["relation"] == "split"
+    assert dataset["ability_lineage"][0]["from"]["ability_id"] == "legal-research"
+    assert dataset["ability_lineage"][0]["to"]["ability_id"] == "legal-search"
+
+    written = obs_export.write_training_dataset(dataset, tmp_path / "ability-out")
+    for key in ("ability_snapshots_path", "spawn_executions_path", "ability_lineage_path", "manifest_path"):
+        assert Path(written[key]).exists()
+    disk_manifest = json.loads(Path(written["manifest_path"]).read_text(encoding="utf-8"))
+    assert disk_manifest["files"]["spawn_executions"] == "spawn_executions.jsonl"
+    disk_spawns = [
+        json.loads(line)
+        for line in Path(written["spawn_executions_path"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(disk_spawns) == 2
+
+    # Ability execution evidence is cross-domain and still exported under a domain filter.
+    filtered = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        domains=["tide"],
+        generated_at="2026-12-21T00:00:00Z",
+    )
+    assert filtered["manifest"]["counts"]["spawn_executions"] == 2
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):

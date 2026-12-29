@@ -28,6 +28,9 @@ from src.bench.obs.contracts import iso_utc
 TRAINING_RECORD_SCHEMA = "bench-observation-training-record.v1"
 DECISION_RECORD_SCHEMA = "bench-observation-decision-label.v1"
 DECISION_SUMMARY_SCHEMA = "bench-observation-decision-summary.v1"
+ABILITY_SNAPSHOT_RECORD_SCHEMA = "bench-observation-ability-snapshot.v1"
+ABILITY_LINEAGE_RECORD_SCHEMA = "bench-observation-ability-lineage.v1"
+SPAWN_EXECUTION_RECORD_SCHEMA = "bench-observation-spawn-execution.v1"
 TRAINING_MANIFEST_SCHEMA = "bench-observation-training-manifest.v1"
 
 DEFAULT_QUALITY_STATUSES = ("ok", "partial")
@@ -53,6 +56,8 @@ EXPORT_LIMITATIONS = [
     "数据集按当前 active 快照导出，不含历史 revision 或已失效快照。",
     "默认仅导出已收口完整日（Asia/Shanghai 桶结束时间 <= generated_at）；当日进行中桶需显式 include_incomplete 才会纳入，且记录 time.bucket_complete=false。",
     "不复制任何原始租户会话正文或用户身份；仅包含 bench_obs 已存指标快照的 value/quality/dimensions/payload。",
+    "ability_snapshots.jsonl / spawn_executions.jsonl / ability_lineage.jsonl 为跨领域能力层执行证据，按时间范围导出、不受 domains 过滤影响；不强制 spawn 与 ability 一一绑定，单能力样本由下游按 ability_count == 1 过滤。",
+    "ability_snapshots 只导出内容摘要（skill/mcp/permission 计数与 digest）和 contract，不复制 skill 正文；spawn outcome 从 tide.task_event facts 关联，缺少观测时报告 unavailable，不伪造成功/失败。",
 ]
 
 SH_TZ = ZoneInfo("Asia/Shanghai")
@@ -64,6 +69,23 @@ def _parse_iso(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def _iso_ms(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(_parse_iso(text).timestamp() * 1000)
+    except ValueError:
+        return None
 
 
 def bucket_end_utc(bucket: str) -> Optional[datetime]:
@@ -194,6 +216,182 @@ def _decision_facts(
             }
         )
     return out
+
+
+def _ability_facts(
+    conn,
+    *,
+    tenant_id: str,
+    schema_name: str,
+) -> list[dict[str, Any]]:
+    """Read ability facts (tenant-scoped) in deterministic fact order."""
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT fact_id, event_id, schema_name, schema_version, occurred_at,
+                   recorded_at, subject, dimensions, payload, source, evidence_refs
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = %s
+            ORDER BY occurred_at, fact_id
+            """,
+            (tenant_id, schema_name),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _ability_content_summary(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Summarize an ability manifest without copying skill prompt bodies."""
+    skills_raw = manifest.get("skills") if isinstance(manifest.get("skills"), list) else []
+    skills = []
+    for skill in skills_raw:
+        if not isinstance(skill, dict):
+            continue
+        content = skill.get("content") if isinstance(skill.get("content"), str) else ""
+        skills.append(
+            {
+                "name": skill.get("name"),
+                "content_chars": len(content),
+                "content_digest": hashlib.sha256(content.encode("utf-8")).hexdigest() if content else None,
+            }
+        )
+    mcp_raw = manifest.get("mcpServers") if isinstance(manifest.get("mcpServers"), list) else []
+    mcp_servers = []
+    for server in mcp_raw:
+        if not isinstance(server, dict):
+            continue
+        allow_tools = server.get("allowTools")
+        mcp_servers.append(
+            {
+                "registry_name": server.get("registryName"),
+                "allow_tools": list(allow_tools) if isinstance(allow_tools, list) else [],
+            }
+        )
+    permissions_raw = manifest.get("permissions") if isinstance(manifest.get("permissions"), list) else []
+    return {
+        "skill_count": len(skills),
+        "skills": skills,
+        "mcp_server_count": len(mcp_servers),
+        "mcp_servers": mcp_servers,
+        "permissions": [str(p) for p in permissions_raw],
+        "has_contract": isinstance(manifest.get("contract"), dict),
+    }
+
+
+def _tide_task_outcomes(
+    conn,
+    *,
+    tenant_id: str,
+    task_ids: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Derive per-task outcomes from already-collected tide.task_event facts."""
+    if not task_ids:
+        return {}
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT fact_id, occurred_at, payload
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'tide.task_event'
+              AND payload->>'task_id' = ANY(%s)
+            ORDER BY occurred_at, fact_id
+            """,
+            (tenant_id, sorted(task_ids)),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    events: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        payload = row.get("payload") or {}
+        task_id = str(payload.get("task_id") or "")
+        if not task_id:
+            continue
+        entry = events.setdefault(
+            task_id,
+            {
+                "count": 0,
+                "done_at_ms": None,
+                "gate": None,
+                "forced_closed_at_ms": None,
+                "skip_ci_at_ms": None,
+            },
+        )
+        entry["count"] += 1
+        event_type = payload.get("event_type")
+        at_ms = payload.get("at_ms")
+        if at_ms is None:
+            at_ms = _iso_ms(row.get("occurred_at"))
+        if at_ms is None:
+            continue
+        at_ms = int(at_ms)
+        if event_type == "task.done":
+            entry["done_at_ms"] = at_ms
+        elif event_type == "task.gate_settled":
+            prior = entry["gate"]
+            if prior is None or at_ms >= prior["at_ms"]:
+                entry["gate"] = {"at_ms": at_ms, "verdict": payload.get("verdict")}
+        elif event_type == "task.wave_forced_closed":
+            entry["forced_closed_at_ms"] = at_ms
+        elif event_type == "task.skip_ci_pending":
+            entry["skip_ci_at_ms"] = at_ms
+
+    def iso_ms(value: Optional[int]) -> Optional[str]:
+        if value is None:
+            return None
+        return iso_utc(datetime.fromtimestamp(value / 1000.0, tz=timezone.utc))
+
+    out: dict[str, dict[str, Any]] = {}
+    for task_id in sorted(task_ids):
+        entry = events.get(task_id)
+        if entry is None:
+            out[task_id] = {
+                "status": "unavailable",
+                "gate_verdict": None,
+                "done": False,
+                "done_at": None,
+                "gate_settled_at": None,
+                "source": "tide.task_event",
+                "observed_events": 0,
+            }
+            continue
+        gate = entry["gate"]
+        verdict = gate.get("verdict") if gate else None
+        if gate is not None:
+            if verdict == "pass":
+                status = "passed"
+            elif verdict == "fail":
+                status = "failed"
+            else:
+                status = "gate_settled"
+        elif entry["done_at_ms"] is not None:
+            status = "done"
+        elif entry["forced_closed_at_ms"] is not None:
+            status = "forced_closed"
+        elif entry["skip_ci_at_ms"] is not None:
+            status = "ci_pending_skipped"
+        else:
+            status = "unknown"
+        out[task_id] = {
+            "status": status,
+            "gate_verdict": verdict,
+            "done": entry["done_at_ms"] is not None,
+            "done_at": iso_ms(entry["done_at_ms"]),
+            "gate_settled_at": iso_ms(gate["at_ms"]) if gate else None,
+            "source": "tide.task_event",
+            "observed_events": entry["count"],
+        }
+    return out
+
+
+def _jsonl_digest(records: list[dict[str, Any]]) -> tuple[str, str]:
+    lines = [
+        json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        for record in records
+    ]
+    text = ("\n".join(lines) + "\n") if lines else ""
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _build_decision_summaries(
@@ -498,6 +696,264 @@ def build_training_dataset(
         decision_summaries_jsonl.encode("utf-8")
     ).hexdigest()
 
+    # ── Ability layer: snapshots, append-only lineage, spawn executions ──────
+    ability_snapshot_rows = _ability_facts(
+        conn, tenant_id=tenant_id, schema_name="ability.snapshot"
+    )
+    ability_lineage_rows = _ability_facts(
+        conn, tenant_id=tenant_id, schema_name="ability.relation"
+    )
+    spawn_fact_rows = _ability_facts(
+        conn, tenant_id=tenant_id, schema_name="ability.spawn_execution"
+    )
+
+    ability_snapshots: list[dict[str, Any]] = []
+    snapshot_index: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in ability_snapshot_rows:
+        payload = row.get("payload") or {}
+        ability_id = str(payload.get("ability_id") or "")
+        version = str(payload.get("version") or "")
+        digest_value = str(payload.get("digest") or "")
+        published_ms = payload.get("published_at_ms")
+        if published_ms is None:
+            published_ms = _iso_ms(row.get("occurred_at"))
+        if not ability_id or not version or not digest_value or published_ms is None:
+            continue
+        key = (ability_id, version, digest_value)
+        if key in snapshot_index:
+            continue
+        manifest = payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {}
+        published_at = iso_utc(datetime.fromtimestamp(int(published_ms) / 1000.0, tz=timezone.utc))
+        bucket = str(payload.get("bucket") or published_at[:10])
+        record = {
+            "schema": ABILITY_SNAPSHOT_RECORD_SCHEMA,
+            "ability_id": ability_id,
+            "version": version,
+            "digest": digest_value,
+            "published_at": published_at,
+            "published_at_ms": int(published_ms),
+            "published_by": payload.get("published_by"),
+            "bucket": bucket,
+            "name": manifest.get("name"),
+            "description": manifest.get("description"),
+            "owner": manifest.get("owner"),
+            "domain": manifest.get("domain"),
+            "deprecated": bool(manifest.get("deprecated") is True),
+            "contract": manifest.get("contract") if isinstance(manifest.get("contract"), dict) else None,
+            "content_summary": _ability_content_summary(manifest),
+            "provenance": {
+                "fact_id": row["fact_id"],
+                "event_id": row["event_id"],
+                "source": row.get("source") or {},
+                "evidence_refs": row.get("evidence_refs") or [],
+            },
+        }
+        snapshot_index[key] = record
+        ability_snapshots.append(record)
+    ability_snapshots.sort(key=lambda r: (r["ability_id"], r["version"], r["digest"]))
+    ability_snapshots_jsonl, ability_snapshots_digest = _jsonl_digest(ability_snapshots)
+
+    ability_lineage: list[dict[str, Any]] = []
+    for row in ability_lineage_rows:
+        payload = row.get("payload") or {}
+        relation_id = str(payload.get("relation_id") or "")
+        relation = str(payload.get("relation") or "")
+        on_from = payload.get("from") if isinstance(payload.get("from"), dict) else None
+        created_ms = payload.get("created_at_ms")
+        if created_ms is None:
+            created_ms = _iso_ms(row.get("occurred_at"))
+        if not relation_id or not relation or on_from is None or created_ms is None:
+            continue
+        created_at = iso_utc(datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc))
+        ability_lineage.append(
+            {
+                "schema": ABILITY_LINEAGE_RECORD_SCHEMA,
+                "relation_id": relation_id,
+                "relation": relation,
+                "from": on_from,
+                "to": payload.get("to") if isinstance(payload.get("to"), dict) else None,
+                "reason": payload.get("reason"),
+                "created_by": payload.get("created_by"),
+                "created_at": created_at,
+                "bucket": str(payload.get("bucket") or created_at[:10]),
+                "provenance": {
+                    "fact_id": row["fact_id"],
+                    "event_id": row["event_id"],
+                    "source": row.get("source") or {},
+                    "evidence_refs": row.get("evidence_refs") or [],
+                },
+            }
+        )
+    ability_lineage.sort(key=lambda r: (r["created_at"], r["relation_id"]))
+    ability_lineage_jsonl, ability_lineage_digest = _jsonl_digest(ability_lineage)
+
+    spawn_executions: list[dict[str, Any]] = []
+    spawn_skipped_incomplete = 0
+    ability_audit_checked = 0
+    ability_audit_valid = 0
+    ability_audit_invalid = 0
+    ability_audit_invalid_by_code: dict[str, int] = {}
+    ability_audit_samples: list[dict[str, Any]] = []
+    for row in spawn_fact_rows:
+        payload = row.get("payload") or {}
+        created_ms = payload.get("created_at_ms")
+        if created_ms is None:
+            created_ms = _iso_ms(row.get("occurred_at"))
+        bucket = str(payload.get("bucket") or "")
+        if created_ms is not None and not bucket:
+            bucket = datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc).astimezone(SH_TZ).date().isoformat()
+        if bucket and (bucket < from_date or bucket > to_date):
+            continue
+        ability_audit_checked += 1
+        codes: list[str] = []
+        abilities_raw = payload.get("abilities")
+        normalized_abilities: list[dict[str, str]] = []
+        if not isinstance(abilities_raw, list):
+            codes.append("abilities_not_list")
+        else:
+            for item in abilities_raw:
+                if not isinstance(item, dict):
+                    codes.append("ability_entry_invalid")
+                    continue
+                aid = item.get("ability_id") or item.get("id")
+                ver = item.get("version")
+                dig = item.get("digest")
+                if not aid or not ver or not dig:
+                    codes.append("ability_entry_invalid")
+                    continue
+                normalized_abilities.append(
+                    {"ability_id": str(aid), "version": str(ver), "digest": str(dig)}
+                )
+        if not normalized_abilities:
+            codes.append("abilities_empty")
+        try:
+            declared_count = int(payload.get("ability_count"))
+        except (TypeError, ValueError):
+            declared_count = None
+            codes.append("ability_count_invalid")
+        if declared_count is not None and declared_count != len(normalized_abilities):
+            codes.append("ability_count_mismatch")
+        execution_id = str(payload.get("execution_id") or "")
+        mount_id = str(payload.get("mount_id") or "")
+        ability_set_digest = str(payload.get("ability_set_digest") or "")
+        if not execution_id:
+            codes.append("execution_id_missing")
+        if not mount_id:
+            codes.append("mount_id_missing")
+        if not ability_set_digest:
+            codes.append("ability_set_digest_missing")
+        if created_ms is None:
+            codes.append("created_at_missing")
+        if codes:
+            ability_audit_invalid += 1
+            for code in codes:
+                ability_audit_invalid_by_code[code] = (
+                    ability_audit_invalid_by_code.get(code, 0) + 1
+                )
+            if len(ability_audit_samples) < 5:
+                ability_audit_samples.append(
+                    {"fact_id": row["fact_id"], "execution_id": execution_id or None, "codes": codes}
+                )
+            continue
+        bucket_complete = bucket_is_complete(bucket, generated_dt)
+        if not bucket_complete and not include_incomplete:
+            spawn_skipped_incomplete += 1
+            continue
+        if max_records is not None and len(spawn_executions) >= max_records:
+            break
+        ability_audit_valid += 1
+        created_at = iso_utc(datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc))
+        task_id = payload.get("task_id")
+        session_id = payload.get("session_id")
+        runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
+        task = payload.get("task") if isinstance(payload.get("task"), dict) else None
+        spawn_executions.append(
+            {
+                "schema": SPAWN_EXECUTION_RECORD_SCHEMA,
+                "spawn_execution_id": execution_id,
+                "tenant_id": tenant_id,
+                "bucket": bucket,
+                "created_at": created_at,
+                "created_at_ms": int(created_ms),
+                "mount_id": mount_id,
+                "task_id": str(task_id) if task_id not in (None, "") else None,
+                "session_id": str(session_id) if session_id not in (None, "") else None,
+                "agent_id": payload.get("agent_id"),
+                "harness": payload.get("harness"),
+                "model": payload.get("model"),
+                "mode": payload.get("mode") or "spawn",
+                "ability_count": len(normalized_abilities),
+                "ability_set_digest": ability_set_digest,
+                "abilities": normalized_abilities,
+                "runtime": runtime,
+                "task": task,
+                "outcome": {
+                    "status": "unavailable",
+                    "gate_verdict": None,
+                    "done": False,
+                    "done_at": None,
+                    "gate_settled_at": None,
+                    "source": "tide.task_event",
+                    "observed_events": 0,
+                },
+                "related_decision_ids": [],
+                "provenance": {
+                    "fact_id": row["fact_id"],
+                    "event_id": row["event_id"],
+                    "source": row.get("source") or {},
+                    "evidence_refs": row.get("evidence_refs") or [],
+                },
+            }
+        )
+
+    decision_ids_by_task: dict[str, list[str]] = {}
+    for decision in decisions:
+        linked_tasks: set[str] = set()
+        subject_id = (decision.get("subject") or {}).get("id")
+        if subject_id not in (None, ""):
+            linked_tasks.add(str(subject_id))
+        context = decision.get("context") if isinstance(decision.get("context"), dict) else {}
+        for key in ("task_id", "taskId"):
+            value = context.get(key)
+            if value not in (None, ""):
+                linked_tasks.add(str(value))
+        for linked_task in linked_tasks:
+            decision_ids_by_task.setdefault(linked_task, []).append(str(decision["decision_id"]))
+    spawn_task_ids = {s["task_id"] for s in spawn_executions if s.get("task_id")}
+    task_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
+    for spawn in spawn_executions:
+        task_id = spawn.get("task_id")
+        if task_id and task_id in task_outcomes:
+            spawn["outcome"] = task_outcomes[task_id]
+        if task_id:
+            spawn["related_decision_ids"] = sorted(set(decision_ids_by_task.get(task_id, [])))
+    spawn_executions.sort(
+        key=lambda r: (r["bucket"], r["created_at"], r["spawn_execution_id"])
+    )
+    spawn_executions_jsonl, spawn_executions_digest = _jsonl_digest(spawn_executions)
+
+    missing_snapshot_keys: set[tuple[str, str, str]] = set()
+    for spawn in spawn_executions:
+        for ability in spawn["abilities"]:
+            key = (ability["ability_id"], ability["version"], ability["digest"])
+            if key not in snapshot_index:
+                missing_snapshot_keys.add(key)
+    missing_referenced_snapshots = [
+        {"ability_id": aid, "version": ver, "digest": dig}
+        for aid, ver, dig in sorted(missing_snapshot_keys)
+    ]
+    ability_audit = {
+        "spawn_executions": {
+            "checked": ability_audit_checked,
+            "valid": ability_audit_valid,
+            "invalid": ability_audit_invalid,
+            "invalid_by_code": dict(sorted(ability_audit_invalid_by_code.items())),
+            "sample_invalid": ability_audit_samples,
+        },
+        "missing_referenced_snapshot_count": len(missing_referenced_snapshots),
+        "missing_referenced_snapshots": missing_referenced_snapshots[:20],
+    }
+
     by_domain: dict[str, int] = {}
     by_ability: dict[str, int] = {}
     by_quality: dict[str, int] = {}
@@ -545,6 +1001,7 @@ def build_training_dataset(
         for s in decision_summaries
         if s["decision_count"] == 0 and s["metric_record_count"] > 0
     ]
+    spawn_buckets = sorted({s["bucket"] for s in spawn_executions})
     dataset_seed = json.dumps(
         {
             "tenant_id": tenant_id,
@@ -558,6 +1015,10 @@ def build_training_dataset(
             "decisions_digest": decisions_digest,
             "decision_summaries_digest": decision_summaries_digest,
             "decision_audit_invalid": decision_audit_invalid,
+            "ability_snapshots_digest": ability_snapshots_digest,
+            "spawn_executions_digest": spawn_executions_digest,
+            "ability_lineage_digest": ability_lineage_digest,
+            "ability_audit_invalid": ability_audit_invalid,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -596,6 +1057,11 @@ def build_training_dataset(
             "decisions_skipped_incomplete": decisions_skipped_incomplete,
             "decisions_invalid_skipped": decision_audit_invalid,
             "decision_summaries": len(decision_summaries),
+            "ability_snapshots": len(ability_snapshots),
+            "ability_lineage": len(ability_lineage),
+            "spawn_executions": len(spawn_executions),
+            "spawn_executions_skipped_incomplete": spawn_skipped_incomplete,
+            "spawn_executions_invalid_skipped": ability_audit_invalid,
         },
         "decision_audit": {
             "checked": decision_audit_checked,
@@ -604,6 +1070,7 @@ def build_training_dataset(
             "invalid_by_code": dict(sorted(decision_audit_invalid_by_code.items())),
             "sample_invalid": decision_audit_samples,
         },
+        "ability_audit": ability_audit,
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
             "scope": "exported_dataset",
@@ -616,6 +1083,21 @@ def build_training_dataset(
             "decision_only_samples": decision_only_cells[:10],
             "metric_only_samples": metric_only_cells[:10],
         },
+        "ability_join": {
+            "primary_key": "spawn_execution_id",
+            "execution_file": "spawn_executions.jsonl",
+            "snapshot_file": "ability_snapshots.jsonl",
+            "lineage_file": "ability_lineage.jsonl",
+            "snapshot_key": ["ability_id", "version", "digest"],
+            "execution_snapshot_refs": "abilities",
+            "task_join_key": "task_id",
+            "session_join_key": "session_id",
+            "decision_links": "spawn_executions[].related_decision_ids plus task_id/session_id join into decisions.jsonl",
+            "outcome_source": "tide.task_event facts joined by task_id; unavailable is explicit when unobserved",
+            "single_ability_filter": "ability_count == 1",
+            "multi_ability_supported": True,
+            "enforced_binding": "none",
+        },
         "watermark": {
             "min_bucket": buckets[0] if buckets else None,
             "max_bucket": buckets[-1] if buckets else None,
@@ -626,10 +1108,17 @@ def build_training_dataset(
             "min_bucket": decision_buckets[0] if decision_buckets else None,
             "max_bucket": decision_buckets[-1] if decision_buckets else None,
         },
+        "ability_watermark": {
+            "min_bucket": spawn_buckets[0] if spawn_buckets else None,
+            "max_bucket": spawn_buckets[-1] if spawn_buckets else None,
+        },
         "files": {
             "records": "records.jsonl",
             "decisions": "decisions.jsonl",
             "decision_summaries": "decision_summaries.jsonl",
+            "ability_snapshots": "ability_snapshots.jsonl",
+            "spawn_executions": "spawn_executions.jsonl",
+            "ability_lineage": "ability_lineage.jsonl",
             "manifest": "manifest.json",
         },
         "digest": {
@@ -637,6 +1126,9 @@ def build_training_dataset(
             "records_jsonl": digest,
             "decisions_jsonl": decisions_digest,
             "decision_summaries_jsonl": decision_summaries_digest,
+            "ability_snapshots_jsonl": ability_snapshots_digest,
+            "spawn_executions_jsonl": spawn_executions_digest,
+            "ability_lineage_jsonl": ability_lineage_digest,
         },
         "limitations": EXPORT_LIMITATIONS,
     }
@@ -648,6 +1140,12 @@ def build_training_dataset(
         "decisions_jsonl": decisions_jsonl,
         "decision_summaries": decision_summaries,
         "decision_summaries_jsonl": decision_summaries_jsonl,
+        "ability_snapshots": ability_snapshots,
+        "ability_snapshots_jsonl": ability_snapshots_jsonl,
+        "spawn_executions": spawn_executions,
+        "spawn_executions_jsonl": spawn_executions_jsonl,
+        "ability_lineage": ability_lineage,
+        "ability_lineage_jsonl": ability_lineage_jsonl,
     }
 
 
@@ -659,6 +1157,9 @@ def write_training_dataset(
     records_name: str = "records.jsonl",
     decisions_name: str = "decisions.jsonl",
     decision_summaries_name: str = "decision_summaries.jsonl",
+    ability_snapshots_name: str = "ability_snapshots.jsonl",
+    spawn_executions_name: str = "spawn_executions.jsonl",
+    ability_lineage_name: str = "ability_lineage.jsonl",
 ) -> dict[str, str]:
     """Write a built dataset to ``out_dir`` and return the file paths."""
     directory = Path(out_dir)
@@ -667,16 +1168,31 @@ def write_training_dataset(
     manifest_path = directory / manifest_name
     decisions_path = directory / decisions_name
     decision_summaries_path = directory / decision_summaries_name
+    ability_snapshots_path = directory / ability_snapshots_name
+    spawn_executions_path = directory / spawn_executions_name
+    ability_lineage_path = directory / ability_lineage_name
     records_path.write_text(dataset["jsonl"], encoding="utf-8")
     decisions_path.write_text(dataset.get("decisions_jsonl") or "", encoding="utf-8")
     decision_summaries_path.write_text(
         dataset.get("decision_summaries_jsonl") or "", encoding="utf-8"
+    )
+    ability_snapshots_path.write_text(
+        dataset.get("ability_snapshots_jsonl") or "", encoding="utf-8"
+    )
+    spawn_executions_path.write_text(
+        dataset.get("spawn_executions_jsonl") or "", encoding="utf-8"
+    )
+    ability_lineage_path.write_text(
+        dataset.get("ability_lineage_jsonl") or "", encoding="utf-8"
     )
     manifest = dict(dataset["manifest"])
     manifest["files"] = {
         "records": records_name,
         "decisions": decisions_name,
         "decision_summaries": decision_summaries_name,
+        "ability_snapshots": ability_snapshots_name,
+        "spawn_executions": spawn_executions_name,
+        "ability_lineage": ability_lineage_name,
         "manifest": manifest_name,
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -685,11 +1201,17 @@ def write_training_dataset(
         "records_path": str(records_path),
         "decisions_path": str(decisions_path),
         "decision_summaries_path": str(decision_summaries_path),
+        "ability_snapshots_path": str(ability_snapshots_path),
+        "spawn_executions_path": str(spawn_executions_path),
+        "ability_lineage_path": str(ability_lineage_path),
         "manifest_path": str(manifest_path),
         "dataset_id": manifest["dataset_id"],
         "records": manifest["counts"]["records"],
         "decisions": manifest["counts"].get("decisions", 0),
         "decision_summaries": manifest["counts"].get("decision_summaries", 0),
+        "ability_snapshots": manifest["counts"].get("ability_snapshots", 0),
+        "spawn_executions": manifest["counts"].get("spawn_executions", 0),
+        "ability_lineage": manifest["counts"].get("ability_lineage", 0),
     }
 
 
@@ -698,6 +1220,9 @@ __all__ = [
     "DOMAIN_ABILITIES",
     "DECISION_RECORD_SCHEMA",
     "DECISION_SUMMARY_SCHEMA",
+    "ABILITY_SNAPSHOT_RECORD_SCHEMA",
+    "ABILITY_LINEAGE_RECORD_SCHEMA",
+    "SPAWN_EXECUTION_RECORD_SCHEMA",
     "TRAINING_MANIFEST_SCHEMA",
     "TRAINING_RECORD_SCHEMA",
     "build_training_dataset",
