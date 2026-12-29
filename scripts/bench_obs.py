@@ -255,6 +255,7 @@ def cmd_export_training(args) -> int:
             "decisions_watermark": dataset["manifest"].get("decisions_watermark"),
             "ability_watermark": dataset["manifest"].get("ability_watermark"),
             "ability_audit": dataset["manifest"].get("ability_audit"),
+            "ability_summary": dataset["manifest"].get("ability_summary"),
             "ability_join": dataset["manifest"].get("ability_join"),
             "decision_audit": dataset["manifest"].get("decision_audit"),
             "decision_join": dataset["manifest"].get("decision_join"),

@@ -1154,19 +1154,45 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
                     created_at,
                 ),
             )
+            # exec-3 has no task_id at write time; task linkage must come from
+            # tide.session_opened facts (explicit task_id_source).
+            cur.execute(
+                "INSERT INTO packs.ability_spawn_executions VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    "exec-3",
+                    "mount-3",
+                    None,
+                    None,
+                    "sess-abil-3",
+                    "doubao-acp",
+                    "test-model",
+                    "spawn",
+                    1,
+                    digest_b,
+                    json.dumps([{"id": "legal-search", "version": "1.0.0", "digest": digest_b}]),
+                    json.dumps(
+                        {
+                            **runtime,
+                            "abilityPromptRenderer": "ability-context/2",
+                        }
+                    ),
+                    json.dumps({"id": None, "title": "仅会话关联任务"}),
+                    created_at,
+                ),
+            )
         source_conn.commit()
 
     now_ms = int(datetime(2026, 12, 20, 4, 1, tzinfo=timezone.utc).timestamp() * 1000)
     result = collect_ability(conn, facet_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms)
     conn.commit()
-    assert result["facts"]["produced"] == 5
+    assert result["facts"]["produced"] == 6
     assert result["facts"]["source_counts"]["ability_versions"] == 2
     assert result["facts"]["source_counts"]["ability_relations"] == 1
-    assert result["facts"]["source_counts"]["ability_spawn_executions"] == 2
+    assert result["facts"]["source_counts"]["ability_spawn_executions"] == 3
     assert result["health"] == {"status": "ok", "gaps": []}
     result2 = collect_ability(conn, facet_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
     conn.commit()
-    assert result2["facts"]["produced"] == 5
+    assert result2["facts"]["produced"] == 6
     health = obs_query.health(conn, tenant_id="finddata")
     ability_health = next(c for c in health["collectors"] if c["collector_id"] == "ability")
     assert ability_health["status"] == "ok"
@@ -1220,6 +1246,47 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
                 },
                 "evidence_refs": [],
             },
+            {
+                "fact_id": "tide.session_opened:sess-abil-3",
+                "event_id": "session_budget:sess-abil-3:opened",
+                "tenant_id": "finddata",
+                "schema_name": "tide.session_opened",
+                "schema_version": 1,
+                "occurred_at": datetime(2026, 12, 20, 4, 0, 1, tzinfo=timezone.utc),
+                "recorded_at": datetime(2026, 12, 20, 4, 0, 2, tzinfo=timezone.utc),
+                "owner": {"domain_id": "tide", "workspace_id": "tide-exec", "owner": "tide-team"},
+                "source": {"system": "tide", "table_or_endpoint": "public.session_budget", "collector_id": "tide.collector", "collector_version": "0.2.0", "record_key": "sess-abil-3"},
+                "subject": {"kind": "session", "key": "session:sess-abil-3"},
+                "dimensions": {},
+                "payload": {"event_type": "session.opened", "session_id": "sess-abil-3", "task_id": "task-abil-1", "opened_at_ms": decided_ms},
+                "evidence_refs": [],
+            },
+            {
+                "fact_id": "decision:sess-abil-2-session-review",
+                "event_id": "decision:sess-abil-2-session-review",
+                "tenant_id": "finddata",
+                "schema_name": "decision.event",
+                "schema_version": 1,
+                "occurred_at": datetime(2026, 12, 20, 4, 0, 6, tzinfo=timezone.utc),
+                "recorded_at": datetime(2026, 12, 20, 4, 0, 7, tzinfo=timezone.utc),
+                "owner": {"domain_id": "platform", "workspace_id": "bench-obs", "owner": "observation"},
+                "source": {"system": "test", "table_or_endpoint": "test.decisions", "collector_id": "decisions", "collector_version": "0.2.0", "record_key": "sess-abil-2", "schema_source": "test"},
+                "subject": {"kind": "session", "key": "session:sess-abil-2"},
+                "dimensions": {"bucket": "2026-12-20", "domain": "tide", "decision_type": "wave_review"},
+                "payload": {
+                    "decision_id": "test.session_review:sess-abil-2",
+                    "domain": "tide",
+                    "decision_type": "wave_review",
+                    "subject_type": "session",
+                    "subject_id": "sess-abil-2",
+                    "decided_at_ms": decided_ms + 1000,
+                    "bucket": "2026-12-20",
+                    "decision": "pass",
+                    "outcome": "pass",
+                    "context": {"session_id": "sess-abil-2"},
+                },
+                "evidence_refs": [],
+            },
         ],
     )
     conn.commit()
@@ -1234,14 +1301,26 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     manifest = dataset["manifest"]
     assert manifest["counts"]["ability_snapshots"] == 2
     assert manifest["counts"]["ability_lineage"] == 1
-    assert manifest["counts"]["spawn_executions"] == 2
+    assert manifest["counts"]["spawn_executions"] == 3
     assert manifest["counts"]["spawn_executions_invalid_skipped"] == 0
     assert manifest["ability_audit"]["spawn_executions"] == {
-        "checked": 2,
-        "valid": 2,
+        "checked": 3,
+        "valid": 3,
+        "exported": 3,
         "invalid": 0,
         "invalid_by_code": {},
         "sample_invalid": [],
+    }
+    assert manifest["ability_summary"] == {
+        "executions": 3,
+        "single_ability_executions": 2,
+        "multi_ability_executions": 1,
+        "outcome_status_counts": {"passed": 2, "unavailable": 1},
+        "executions_with_decisions": 3,
+        "executions_with_inferred_task_link": 1,
+        "prompt_renderer_counts": {"ability-context/2": 1, "unrecorded": 2},
+        "lineage_edges": 1,
+        "lineage_by_relation": {"split": 1},
     }
     assert manifest["ability_audit"]["missing_referenced_snapshot_count"] == 0
     assert manifest["ability_join"]["primary_key"] == "spawn_execution_id"
@@ -1276,10 +1355,17 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
     ]
     assert spawns["exec-1"]["outcome"]["status"] == "passed"
     assert spawns["exec-1"]["outcome"]["gate_verdict"] == "pass"
+    assert spawns["exec-1"]["task_id_source"] == "execution"
     assert spawns["exec-1"]["related_decision_ids"] == ["test.task_review:task-abil-1"]
     assert spawns["exec-2"]["ability_count"] == 2
     assert spawns["exec-2"]["outcome"]["status"] == "unavailable"
+    assert spawns["exec-2"]["related_decision_ids"] == ["test.session_review:sess-abil-2"]
     assert len(spawns["exec-2"]["abilities"]) == 2
+    assert spawns["exec-3"]["task_id"] == "task-abil-1"
+    assert spawns["exec-3"]["task_id_source"] == "tide.session_opened"
+    assert spawns["exec-3"]["outcome"]["status"] == "passed"
+    assert spawns["exec-3"]["runtime"]["abilityPromptRenderer"] == "ability-context/2"
+    assert spawns["exec-3"]["related_decision_ids"] == ["test.task_review:task-abil-1"]
     assert dataset["ability_lineage"][0]["relation"] == "split"
     assert dataset["ability_lineage"][0]["from"]["ability_id"] == "legal-research"
     assert dataset["ability_lineage"][0]["to"]["ability_id"] == "legal-search"
@@ -1293,7 +1379,7 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         json.loads(line)
         for line in Path(written["spawn_executions_path"]).read_text(encoding="utf-8").splitlines()
     ]
-    assert len(disk_spawns) == 2
+    assert len(disk_spawns) == 3
 
     # Ability execution evidence is cross-domain and still exported under a domain filter.
     filtered = obs_export.build_training_dataset(
@@ -1304,7 +1390,7 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
         domains=["tide"],
         generated_at="2026-12-21T00:00:00Z",
     )
-    assert filtered["manifest"]["counts"]["spawn_executions"] == 2
+    assert filtered["manifest"]["counts"]["spawn_executions"] == 3
 
 
 def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, seeded_db, monkeypatch):

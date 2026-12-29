@@ -385,6 +385,44 @@ def _tide_task_outcomes(
     return out
 
 
+def _tide_session_task_ids(
+    conn,
+    *,
+    tenant_id: str,
+    session_ids: set[str],
+) -> dict[str, str]:
+    """Resolve session_id -> task_id from collected tide.session_opened facts.
+
+    Spawn snapshots normally carry task_id directly; this fallback is explicit
+    (recorded as task_id_source=tide.session_opened) for executions recorded
+    with only a session link.
+    """
+    if not session_ids:
+        return {}
+    store.set_tenant(conn, tenant_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT payload->>'session_id' AS session_id,
+                   payload->>'task_id' AS task_id
+            FROM obs_fact_events
+            WHERE tenant_id = %s
+              AND schema_name = 'tide.session_opened'
+              AND payload->>'session_id' = ANY(%s)
+            ORDER BY occurred_at DESC, fact_id DESC
+            """,
+            (tenant_id, sorted(session_ids)),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    out: dict[str, str] = {}
+    for row in rows:
+        sid = str(row.get("session_id") or "")
+        tid = str(row.get("task_id") or "")
+        if sid and tid and sid not in out:
+            out[sid] = tid
+    return out
+
+
 def _jsonl_digest(records: list[dict[str, Any]]) -> tuple[str, str]:
     lines = [
         json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -855,13 +893,13 @@ def build_training_dataset(
                     {"fact_id": row["fact_id"], "execution_id": execution_id or None, "codes": codes}
                 )
             continue
+        ability_audit_valid += 1
         bucket_complete = bucket_is_complete(bucket, generated_dt)
         if not bucket_complete and not include_incomplete:
             spawn_skipped_incomplete += 1
             continue
         if max_records is not None and len(spawn_executions) >= max_records:
             break
-        ability_audit_valid += 1
         created_at = iso_utc(datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc))
         task_id = payload.get("task_id")
         session_id = payload.get("session_id")
@@ -906,27 +944,59 @@ def build_training_dataset(
             }
         )
 
+    missing_session_task_ids = {
+        s["session_id"] for s in spawn_executions if s.get("session_id") and not s.get("task_id")
+    }
+    session_task_ids = _tide_session_task_ids(
+        conn, tenant_id=tenant_id, session_ids=missing_session_task_ids
+    )
+    for spawn in spawn_executions:
+        if spawn.get("task_id"):
+            spawn["task_id_source"] = "execution"
+            continue
+        inferred_task_id = session_task_ids.get(spawn.get("session_id") or "")
+        if inferred_task_id:
+            spawn["task_id"] = inferred_task_id
+            spawn["task_id_source"] = "tide.session_opened"
+        else:
+            spawn["task_id_source"] = None
+
     decision_ids_by_task: dict[str, list[str]] = {}
+    decision_ids_by_session: dict[str, list[str]] = {}
     for decision in decisions:
         linked_tasks: set[str] = set()
-        subject_id = (decision.get("subject") or {}).get("id")
+        linked_sessions: set[str] = set()
+        subject = decision.get("subject") if isinstance(decision.get("subject"), dict) else {}
+        subject_id = subject.get("id")
         if subject_id not in (None, ""):
-            linked_tasks.add(str(subject_id))
+            if str(subject.get("type") or "") == "session":
+                linked_sessions.add(str(subject_id))
+            else:
+                linked_tasks.add(str(subject_id))
         context = decision.get("context") if isinstance(decision.get("context"), dict) else {}
         for key in ("task_id", "taskId"):
             value = context.get(key)
             if value not in (None, ""):
                 linked_tasks.add(str(value))
+        for key in ("session_id", "sessionId"):
+            value = context.get(key)
+            if value not in (None, ""):
+                linked_sessions.add(str(value))
         for linked_task in linked_tasks:
             decision_ids_by_task.setdefault(linked_task, []).append(str(decision["decision_id"]))
+        for linked_session in linked_sessions:
+            decision_ids_by_session.setdefault(linked_session, []).append(str(decision["decision_id"]))
     spawn_task_ids = {s["task_id"] for s in spawn_executions if s.get("task_id")}
     task_outcomes = _tide_task_outcomes(conn, tenant_id=tenant_id, task_ids=spawn_task_ids)
     for spawn in spawn_executions:
         task_id = spawn.get("task_id")
         if task_id and task_id in task_outcomes:
             spawn["outcome"] = task_outcomes[task_id]
-        if task_id:
-            spawn["related_decision_ids"] = sorted(set(decision_ids_by_task.get(task_id, [])))
+        related: set[str] = set(decision_ids_by_task.get(task_id, [])) if task_id else set()
+        session_id = spawn.get("session_id")
+        if session_id:
+            related.update(decision_ids_by_session.get(session_id, []))
+        spawn["related_decision_ids"] = sorted(related)
     spawn_executions.sort(
         key=lambda r: (r["bucket"], r["created_at"], r["spawn_execution_id"])
     )
@@ -946,12 +1016,42 @@ def build_training_dataset(
         "spawn_executions": {
             "checked": ability_audit_checked,
             "valid": ability_audit_valid,
+            "exported": len(spawn_executions),
             "invalid": ability_audit_invalid,
             "invalid_by_code": dict(sorted(ability_audit_invalid_by_code.items())),
             "sample_invalid": ability_audit_samples,
         },
         "missing_referenced_snapshot_count": len(missing_referenced_snapshots),
         "missing_referenced_snapshots": missing_referenced_snapshots[:20],
+    }
+    lineage_by_relation: dict[str, int] = {}
+    for edge in ability_lineage:
+        relation = str(edge.get("relation") or "unknown")
+        lineage_by_relation[relation] = lineage_by_relation.get(relation, 0) + 1
+    outcome_status_counts: dict[str, int] = {}
+    prompt_renderer_counts: dict[str, int] = {}
+    for spawn in spawn_executions:
+        outcome_status = str((spawn.get("outcome") or {}).get("status") or "unknown")
+        outcome_status_counts[outcome_status] = outcome_status_counts.get(outcome_status, 0) + 1
+        runtime = spawn.get("runtime") if isinstance(spawn.get("runtime"), dict) else {}
+        renderer = str(runtime.get("abilityPromptRenderer") or "unrecorded")
+        prompt_renderer_counts[renderer] = prompt_renderer_counts.get(renderer, 0) + 1
+    ability_summary = {
+        "executions": len(spawn_executions),
+        "single_ability_executions": sum(1 for s in spawn_executions if s.get("ability_count") == 1),
+        "multi_ability_executions": sum(
+            1 for s in spawn_executions if int(s.get("ability_count") or 0) > 1
+        ),
+        "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
+        "executions_with_decisions": sum(
+            1 for s in spawn_executions if s.get("related_decision_ids")
+        ),
+        "executions_with_inferred_task_link": sum(
+            1 for s in spawn_executions if s.get("task_id_source") == "tide.session_opened"
+        ),
+        "prompt_renderer_counts": dict(sorted(prompt_renderer_counts.items())),
+        "lineage_edges": len(ability_lineage),
+        "lineage_by_relation": dict(sorted(lineage_by_relation.items())),
     }
 
     by_domain: dict[str, int] = {}
@@ -1071,6 +1171,7 @@ def build_training_dataset(
             "sample_invalid": decision_audit_samples,
         },
         "ability_audit": ability_audit,
+        "ability_summary": ability_summary,
         "decision_join": {
             "keys": ["tenant_id", "domain", "bucket"],
             "scope": "exported_dataset",
@@ -1092,8 +1193,10 @@ def build_training_dataset(
             "execution_snapshot_refs": "abilities",
             "task_join_key": "task_id",
             "session_join_key": "session_id",
-            "decision_links": "spawn_executions[].related_decision_ids plus task_id/session_id join into decisions.jsonl",
-            "outcome_source": "tide.task_event facts joined by task_id; unavailable is explicit when unobserved",
+            "decision_links": "spawn_executions[].related_decision_ids links decisions by task_id (subject.id/context.task_id) or session_id (subject.type=session/context.session_id); decisions.jsonl carries task_id/session_id context for direct join",
+            "outcome_source": "tide.task_event facts joined by resolved task_id (execution task_id or explicit tide.session_opened lookup for missing task_id); unavailable is explicit when unobserved",
+            "task_id_source": "spawn_executions[].task_id_source = execution | tide.session_opened | null",
+            "prompt_renderer_field": "runtime.abilityPromptRenderer (unrecorded for older executions)",
             "single_ability_filter": "ability_count == 1",
             "multi_ability_supported": True,
             "enforced_binding": "none",
