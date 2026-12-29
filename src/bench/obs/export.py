@@ -6534,6 +6534,47 @@ def _training_length_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _agentic_tool_call(event: dict[str, Any]) -> dict[str, Any]:
+    args = event.get("args")
+    return {
+        "id": event.get("call_id"),
+        "type": "function",
+        "function": {
+            "name": event.get("tool_name"),
+            "arguments": copy.deepcopy(args) if args is not None else None,
+        },
+    }
+
+
+def _agentic_tool_message(
+    event: dict[str, Any], fallback_event: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    call_id = event.get("call_id")
+    tool_name = event.get("tool_name")
+    result_text = event.get("result_text")
+    is_error = event.get("is_error")
+    if fallback_event is not None:
+        if call_id is None:
+            call_id = fallback_event.get("call_id")
+        if tool_name is None:
+            tool_name = fallback_event.get("tool_name")
+        if not isinstance(result_text, str) and isinstance(
+            fallback_event.get("result_text"), str
+        ):
+            result_text = fallback_event.get("result_text")
+        if is_error is None:
+            is_error = fallback_event.get("is_error")
+    tool_message: dict[str, Any] = {
+        "role": "tool",
+        "tool_call_id": call_id,
+        "name": tool_name,
+        "content": result_text if isinstance(result_text, str) else None,
+    }
+    if is_error is not None:
+        tool_message["is_error"] = bool(is_error)
+    return tool_message
+
+
 def _training_agentic_messages(row: dict[str, Any]) -> list[dict[str, Any]]:
     turns = row.get("turns") if isinstance(row.get("turns"), list) else []
     if not turns:
@@ -6554,34 +6595,47 @@ def _training_agentic_messages(row: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(turn.get("tool_events"), list)
             else []
         )
+        event_dicts = [event for event in events if isinstance(event, dict)]
         calls: list[dict[str, Any]] = []
         tool_messages: list[dict[str, Any]] = []
-        for event in events:
-            if not isinstance(event, dict):
-                continue
-            call_id = event.get("call_id")
-            tool_name = event.get("tool_name")
-            args = event.get("args")
-            calls.append(
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": tool_name,
-                        "arguments": copy.deepcopy(args) if args is not None else None,
-                    },
-                }
-            )
-            result_text = event.get("result_text")
-            tool_message: dict[str, Any] = {
-                "role": "tool",
-                "tool_call_id": call_id,
-                "name": tool_name,
-                "content": result_text if isinstance(result_text, str) else None,
-            }
-            if event.get("is_error") is not None:
-                tool_message["is_error"] = bool(event.get("is_error"))
-            tool_messages.append(tool_message)
+        has_explicit_result_events = any(
+            event.get("type") == "tool_result" for event in event_dicts
+        )
+        if not has_explicit_result_events:
+            # Legacy / flat observations carry call and result fields on one event.
+            for event in event_dicts:
+                calls.append(_agentic_tool_call(event))
+                tool_messages.append(_agentic_tool_message(event))
+        else:
+            # Separated observations emit tool_call and tool_result events with
+            # a shared call_id; pair them into one call and one tool message.
+            result_events = [
+                event for event in event_dicts if event.get("type") == "tool_result"
+            ]
+            results_by_call_id: dict[Any, dict[str, Any]] = {}
+            for event in result_events:
+                call_id = event.get("call_id")
+                if call_id is not None and call_id not in results_by_call_id:
+                    results_by_call_id[call_id] = event
+            used_result_ids: set[int] = set()
+            for event in event_dicts:
+                if event.get("type") == "tool_result":
+                    continue
+                calls.append(_agentic_tool_call(event))
+                call_id = event.get("call_id")
+                matched_result = results_by_call_id.get(call_id)
+                if matched_result is not None:
+                    used_result_ids.add(id(matched_result))
+                    tool_messages.append(
+                        _agentic_tool_message(matched_result, fallback_event=event)
+                    )
+                else:
+                    tool_messages.append(
+                        _agentic_tool_message(event, fallback_event=event)
+                    )
+            for event in result_events:
+                if id(event) not in used_result_ids:
+                    tool_messages.append(_agentic_tool_message(event))
         if calls:
             messages.append(
                 {"role": "assistant", "content": None, "tool_calls": calls}
@@ -6606,14 +6660,20 @@ def _agentic_projection_row(row: dict[str, Any]) -> dict[str, Any]:
             if isinstance(turn.get("tool_events"), list)
             else []
         )
+        event_dicts = [event for event in events if isinstance(event, dict)]
+        has_explicit_result_events = any(
+            event.get("type") == "tool_result" for event in event_dicts
+        )
         for event in events:
-            tool_call_count += 1
             if not isinstance(event, dict):
+                tool_call_count += 1
                 event_types["unknown"] = event_types.get("unknown", 0) + 1
                 continue
             event_type = event.get("type")
             event_key = str(event_type) if event_type not in (None, "") else "unknown"
             event_types[event_key] = event_types.get(event_key, 0) + 1
+            if not (has_explicit_result_events and event_type == "tool_result"):
+                tool_call_count += 1
             tool_name = event.get("tool_name")
             if isinstance(tool_name, str) and tool_name:
                 tool_names.add(tool_name)

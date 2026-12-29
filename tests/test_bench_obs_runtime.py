@@ -5295,6 +5295,51 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert projected["messages"][4]["tool_call_id"] is None
     assert projected["messages"][5]["content"] == "done"
 
+    # Separated tool_call / tool_result events pair by call_id into one call and
+    # one tool message; missing results stay explicit nulls without duplicate calls.
+    separated_tool_row = {
+        "sample_key": "tool-2",
+        "split": "train",
+        "system_prompt": "sys",
+        "ability": {"ability_id": "legal-research", "version": "1.0.0"},
+        "turns": [
+            {
+                "harness": "h",
+                "prompt": "read b",
+                "response": "done",
+                "tool_events": [
+                    {"type": "tool_call", "call_id": "c1", "tool_name": "read_file", "args": {"path": "b"}},
+                    {"type": "tool_result", "call_id": "c1", "tool_name": "read_file", "result_text": "content-b", "is_error": False},
+                    {"type": "tool_call", "call_id": "c2", "tool_name": "search", "args": {"q": "x"}},
+                    {"type": "tool_result", "call_id": "c2", "tool_name": "search", "result_text": "boom", "is_error": True},
+                    {"type": "tool_call", "call_id": "c3", "tool_name": "noop"},
+                ],
+            }
+        ],
+        "fidelity": {"turns_observed": 1, "turns_returned": 1, "turns_omitted": 0},
+    }
+    separated = obs_export._agentic_projection_row(separated_tool_row)
+    assert separated["tool_call_count"] == 3
+    assert separated["observed_event_types"] == {"tool_call": 3, "tool_result": 2}
+    assert separated["tool_names"] == ["noop", "read_file", "search"]
+    assert [m["role"] for m in separated["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "tool",
+        "assistant",
+    ]
+    assert [c["id"] for c in separated["messages"][2]["tool_calls"]] == ["c1", "c2", "c3"]
+    assert separated["messages"][3]["content"] == "content-b"
+    assert separated["messages"][3]["is_error"] is False
+    assert separated["messages"][4]["content"] == "boom"
+    assert separated["messages"][4]["is_error"] is True
+    assert separated["messages"][5]["content"] is None
+    assert separated["messages"][5]["tool_call_id"] == "c3"
+    assert separated["messages"][5]["name"] == "noop"
+
     # Split coverage explicitly exposes empty/short splits without making export invalid.
     coverage = manifest["split_coverage"]
     assert coverage["minimum_rows_per_split"] == 1
