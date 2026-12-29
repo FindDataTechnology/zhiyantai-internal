@@ -921,3 +921,23 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
 - 本机 8110 OBS API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`manifest.dataset_id=obs-train-b36c6de13158f429`，`training_samples` 同上述 v9 counts，3 条 v9c spawn 的 outcome scope/status 与磁盘导出一致。
 - 磁盘 sha256 与 manifest 一致：`spawn_executions.jsonl` `7e7722408e50f12387cc61163aad8c6328e6da3bfa87004aefd22024dd016a77`、`ability_snapshots.jsonl` `7bfe3af498454dbc925b8b609396059726b5362f652ddaec24d2fd92d594d198`、`ability_lineage.jsonl` `58ac4e72d59af81256841cc746912b67dd31701ff68ec1fe5749c394e5711e7a`、`manifest.json` `2c34b5cf033e6f95d9113a240121c1dfe339d0d98df2ba177bd9fd5fd4a2d024`。
 - 保留边界：v9 之前产生的旧 work record 没有 `executionId`，无法追溯其 attempt，仍按 task scope 显式回退（11 条 task + 4 条 unavailable）；真实 doubao 该成功轮次仍未上报 token usage/context/cost（对应信号为 null，不补 0）；宿主机高负载时 doubao ACP 启动可能超过默认 30s 看门狗，需要调用环境显式设置 `ACP_STARTUP_TIMEOUT_MS`，本次失败 attempt 与后续成功均如实保留。
+
+## 34. Ability 训练数据 v10：可选信号策略与 per-harness 质量/信号矩阵（2026-12-29）
+
+### 34.1 决策与契约
+
+- 用户反馈明确：豆包（doubao）没有 token usage 概念，按积分计费；不同 harness 对 usage/cost 上报有各自取舍，若接口不开放不应强求。因此 v10 将 tokens/cost 定位为**依赖 harness 能力的可选观测信号**，而不是训练样本完整性缺陷或待补缺口。
+- `TRAINING_SAMPLE_POLICY` 写入 `manifest.ability_training_quality.training_sample_policy`：`required_for_complete=[task_input_prompt, outcome, transcript_response]`；`optional_signals=[latency_ms, tokens, cost, tool_events, build_sha, prompt_digest]`；明确 tokens/cost 缺失保持 null，不进入 `training_sample.missing`，不降低 `training_sample.tier`。
+- 新增 `training_samples.by_harness`：按 harness 聚合 `total / tier_counts / outcome_scope_counts / outcome_status_counts`，与既有 transcript coverage `by_harness` 分开，避免把“转录不可用”和“样本不完整”混在一起。
+- 新增 `training_signals.by_harness`：按 harness 聚合 `with_latency / without_observed_latency`、`with_tokens / without_observed_tokens`、`with_cost / without_observed_cost`；只陈述是否有观测值，不推断 harness 一定“不支持”或伪造 0。
+- `EXPORT_LIMITATIONS` 与 `ability_join.training_sample_field/training_signals_field` 同步说明可选信号语义及 per-harness 字段位置。
+
+### 34.2 测试、提交与本机实测
+
+- bench 提交 `d9afd80` 已推 github main 并部署到本机 8110 OBS API（重启后健康检查正常返回，全局 `status=degraded` 为既有其他域问题）。
+- 测试：新增/更新 `test_collect_work_outcomes_and_ability_join_priority` 中的 policy、per-harness 训练样本矩阵与 per-harness 信号矩阵断言；新增 credit-based harness 无 tokens/cost 仍为 `tier=complete`、`missing=[]` 的断言。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **29 passed**。
+- 本机 live 重新采集并导出到 `obs-training-exports/2026-12-29-ability-v10`：`dataset_id=obs-train-b36c6de13158f429`（数据内容与 v9 相同，`spawn_executions.jsonl` sha256 仍为 `7e7722408e50f12387cc61163aad8c6328e6da3bfa87004aefd22024dd016a77`），`manifest.json` 更新后 sha256 为 `d259b0a33949a5053236286723514850146025d096a1b10b6907ad2db74198d4`；19 spawns / 751 records，`tier_counts={complete:5, partial:11, unusable:3}`，`outcome_scope_counts={attempt:4, task:11, unavailable:4}`。
+- per-harness 训练样本矩阵实测：`doubao` 9 条（complete 4 / partial 5，attempt 3 / task 5 / unavailable 1，passed 5 / failed 3 / unavailable 1）；`acp` 4 条（complete 1 / partial 3，全 task scope，passed 3 / failed 1）；`opencode` 2 条（partial 2，attempt 1 / task 1，failed 2）；`codex` 1 条（partial 1，task scope，failed 1）；`unrecorded` 3 条（unusable 3，outcome unavailable 3）。
+- per-harness 信号矩阵实测：`doubao` 9 条中 `with_tokens=0, with_cost=0`（`without_observed_tokens=9, without_observed_cost=9`），但仍有 4 条 `tier=complete`，验证样本完整性不依赖 token usage；`opencode` 2 条 `with_tokens=2, with_cost=2`；`acp` 4 条中 `with_cost=1, with_tokens=0`；`codex` 1 条 tokens/cost=0；`unrecorded` 3 条全无信号。
+- 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-b36c6de13158f429`，`training_sample_policy.required_for_complete`、`training_samples.by_harness`（5 个 harness 键）及 `training_signals.by_harness.doubao` 与磁盘导出一致。
+- 保留边界：per-harness `without_observed_*` 仅表示“本次导出未观测到值”（可能来自 harness 不开放、特定轮次未返回或旧记录缺字段），不宣称所有未观测 harness 均永久不支持该信号；tokens/cost 仍保留可用时的显式 provenance 与观测零值，不伪造积分/成本换算。
