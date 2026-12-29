@@ -695,3 +695,29 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - 默认完整日语义（不带 `--include-incomplete`）：同一范围 `dataset_id=obs-train-6feb2f6c3b972b28`，`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=0`、`spawn_executions_skipped_incomplete=2`（12-29 为当天未收口完整日，不伪造收口）；次日完整日导出会自动包含这 2 条 spawn。
   - API `GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 200：响应包含 `ability_snapshots`(4)、`ability_lineage`(4)、`spawn_executions`(2)，`manifest.ability_join.primary_key=spawn_execution_id`、`single_ability_filter="ability_count == 1"`、`multi_ability_supported=true`、`enforced_binding="none"`。
 - 保留边界：ability 层导出跨领域、不受 `domains` 过滤影响（写进 `EXPORT_LIMITATIONS`）；快照只导出 skill 名称/内容长度/digest，不复制 skill 正文；outcome 缺观测显式 `unavailable`；能力目录演进只追加谱系边，旧执行继续指向旧 `ability@version+digest`。
+
+## 26. Ability 训练数据 v2：契约 prompt 渲染、关联与审计增强（2026-12-29）
+
+### 26.1 平台侧（paas origin/main `9ec434e349`）
+
+- `lib/ability-context.js` 新增 `ABILITY_PROMPT_RENDERER = "ability-context/2"`：`contract` 不再只渲染 `usage/inputs/outputs`，新增 `verifiers`（验收）、`boundary`（边界）、`input`/`output` 旧字段兼容，以及未知扩展字段按 key 排序渲染；`abilityPromptContext()` 返回 `rendererVersion`。
+- `facet/cli/work-session.mjs`：spawn 执行快照 `runtime.abilityPromptRenderer` 记录渲染器版本，与 `promptDigest`/`promptChars` 一起固定 prompt 来源（同一不可变 ability 版本在 renderer 升级前后的 prompt 可区分）；`abilityContext.promptRenderer` 一并返回。
+- `scripts/rbac-host-wire-gen.mjs` 重新生成宿主 RBAC 清单：新增 `POST /api/abilities/relations → abilities-relations-post`（`lib/rbac-host-routes.js` / `rbac/services/facet-host.json`），enforce 模式下可统一裁决。
+- 本地 runtime 已激活 release `a20f6dae2d25`（包含 `9ec434e349`）；active release 的 `lib/ability-context.js` 含 `ability-context/2`，`lib/rbac-host-routes.js` 含 `abilities-relations-post`；3155 API `GET /api/abilities/relations?abilityId=commercial-analysis-pilot` 200 `count=4`，`GET /api/abilities/executions?limit=5` 200 `count=3`。
+- 测试：`node --test lib/ability-store.test.js lib/ability-context.test.mjs facet/ability-routes.test.mjs facet/cli/work-session.test.mjs test/rbac-host-inventory.test.mjs` → **32 passed**；biome 相关文件通过。
+
+### 26.2 本机第一手 new execution
+
+- 新增真实本地 dogfood 执行快照 `cc4d45f7-186b-4506-8060-6d48a1f39210`（单 ability `commercial-analysis-research@1.0.0`，`ability_set_digest=545224ef311bbba37dd0a3a86b18247cd4ed4a8e09511249edd8d4e4d16c4230`，task `local-ability-dogfood-contract-20261229`，role `industry-researcher`）：`runtime.abilityPromptRenderer=ability-context/2`，`promptChars=1329`，`promptDigest=2f738d7564…`；其 prompt 文本实际包含 `使用契约/输入/输出/验收/边界` 五行及三条真实技能的完整内容。
+- 本地 `facet` DB 现有 `ability_versions=4`、`ability_relations=4`、`ability_spawn_executions=3`；`collect-ability --days 90` 实采 11 facts（4 版本 + 4 谱系 + 3 执行），`facts_total_after=83739`，`health=ok, gaps=[]`。
+
+### 26.3 bench_obs 导出增强（origin/main `12611f6`，8110 API 已部署）
+
+- 导出执行记录新增 `task_id_source`：`execution`（执行快照自带 task_id）、`tide.session_opened`（缺失 task_id 时显式从 session 打开事实解析）、或 `null`；outcome 按解析后的 task_id 关联。
+- 决策关联扩展：`related_decision_ids` 同时按 `task_id`（`subject.id`/`context.task_id`/`context.taskId`）与 `session_id`（`subject.type=session`/`context.session_id`/`context.sessionId`）匹配，不再只看 task_id。
+- `ability_audit.spawn_executions` 新增 `exported`：`checked/valid` 统计范围内结构合法的执行（含被完整日规则跳过的），`exported` 才是实际写入 `spawn_executions.jsonl` 的条数。完整日默认导出下 12-29 当天为 `checked=3, valid=3, exported=0, skipped_incomplete=3`，不再误导为 `valid=0`。
+- 新增 `manifest.ability_summary`：`executions`、`single_ability_executions`、`multi_ability_executions`、`outcome_status_counts`、`executions_with_decisions`、`executions_with_inferred_task_link`、`prompt_renderer_counts`、`lineage_edges`、`lineage_by_relation`。
+- 测试：`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py`（带 `database_url=postgresql://chengsishi@127.0.0.1:5432/postgres`）→ **27 passed**；新增覆盖：session 决策关联、缺失 task_id 的 session→task 解析（exec-3）、`ability-context/2` renderer 统计、审计 `exported` 与 `ability_summary`。
+- 本机 live 导出：`--from 2026-12-21 --to 2026-12-29 --include-incomplete` → `dataset_id=obs-train-f49683b15099799b`，`records=762`、`decisions=3465`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=3`、`audit={checked:3, valid:3, exported:3, invalid:0}`，`ability_summary={executions:3, single:2, multi:1, outcome_status_counts:{unavailable:3}, executions_with_decisions:0, executions_with_inferred_task_link:0, prompt_renderer_counts:{ability-context/2:1, unrecorded:2}, lineage_edges:4, lineage_by_relation:{deprecate:1, split:3}}`；三份 JSONL sha256 与 manifest 一致（`spawn_executions.jsonl` `65b12e7720e60644ef40dd89a85c1eecbada94dcf6efd060747c42a6f050e5cc`、`ability_snapshots.jsonl` 与 `ability_lineage.jsonl` 同 v1）。
+- API `GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 200：`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=3`，`manifest.ability_summary` 与磁盘一致，`manifest.ability_join` 新增 `task_id_source` / `prompt_renderer_field` 说明。
+- 保留缺口：3 条本机 dogfood 执行的 task_id 尚无真实 `tide.task_event` 观测，outcome 仍显式 `unavailable`；下一步可把 work-session 的 ability 执行接入真实 Tide 任务生命周期，获得真实 passed/failed 标签。
