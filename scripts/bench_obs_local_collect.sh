@@ -14,6 +14,9 @@
 #   6) Decisions: ingest real decision/outcome rows from Tide wave reviews /
 #      change dispositions and FACET Collab attention / goal rounds into
 #      decision.event facts (exported as decisions.jsonl by export-training)
+#   7) Ability: ingest FACET ability versions, append-only lineage and spawn
+#      execution snapshots from the facet PG database (exported as
+#      ability_snapshots.jsonl / ability_lineage.jsonl / spawn_executions.jsonl)
 # Every step is idempotent; a failing step is logged and the script exits
 # non-zero after attempting the remaining steps.
 set -uo pipefail
@@ -68,5 +71,6 @@ run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-collab --facet-
 
 run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-solution-ops --base-url "$FACET_OPS_BASE_URL"
 run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-pack-agent --base-url "$FACET_OPS_BASE_URL"
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-ability --facet-dsn "$FACET_DSN" --days 30
 
 exit "$FAILED"

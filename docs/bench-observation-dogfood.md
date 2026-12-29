@@ -659,3 +659,39 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - 磁盘三份 JSONL 的 sha256 与 manifest digest 一致；`decisions_watermark=2026-12-21..2026-12-27`（源数据仍无 12-28 决策，不补零）。
 - API `/api/v1/obs/export/training?from=2026-12-21&to=2026-12-29` → 200：返回 `records/decisions/decision_summaries/manifest`，条数 636/3465/20、`manifest.dataset_id=obs-train-8a6fb9ea427ed137`、三份 digest 与磁盘导出完全一致。
 - 保留缺口/边界：`solution_ops/investment-research` `upstream_http_503`；Tide 源库仍有 8 条 `closed_at < opened_at` 脏行（已由 collector 显式采集并在 evaluator 排除，未改源库）；Tide 完整日 aligned 已稳定，后续可继续为 `session_budget` 之外同类回填/乱序关闭事实建立统一 late-arrival 对账审计。
+
+## 25. Ability 层：谱系、spawn 执行快照与训练导出（2026-12-29）
+
+### 25.1 平台侧（paas origin/main `f3e9d8ea7f`）
+
+- `packs.ability_relations`（append-only 谱系边：`split|merge|rename|replace|deprecate`，from/to 精确到 `ability@version` + digest；重复相同边幂等返回 `unchanged=true`，不覆盖旧行）。
+- `packs.ability_spawn_executions`（每次 spawn 记录完整挂载快照）：`ability_count`、`ability_set_digest`（即 mount digest）、`abilities[{id,version,digest}]`（允许 0..N 个 ability）、`runtime`（harness/model/mode、promptDigest/promptChars/promptDelivery、mcpServers/mcpCount、pack、capabilitySetDigest、runtimeAssemblyDigest、sandboxEnforcement、tenantId/projectId、lease、attempt）、`task`（id/title/changeId/packRef/roleId）。
+- `lib/ability-runtime.js` 的 `recordAbilitySpawnExecution` 失败容错：采集失败不阻断会话，`abilityContext.executionError` 显式返回；`FACET_WORK_ABILITY_EXECUTION_SNAPSHOT=0` 可关闭。`facet/cli/work-session.mjs` 在 spawn 打开会话后写入。
+- 路由（在 `/:id` 动态路由之前）：`POST/GET /api/abilities/relations`（写需 publish/admin 组）、`GET /api/abilities/executions/:id`、`GET /api/abilities/executions?taskId=&mountId=&limit=`。
+- 本地运行态 `cloud.finddata.facet-runtime-sync` 于 `2026-12-29T01:47:08Z` 激活 release `1f57499f22d3`（包含 `f3e9d8ea7f`）；实测 `GET /api/abilities/relations?abilityId=commercial-analysis-pilot` 200 `count=4`，`GET /api/abilities/executions?taskId=local-ability-dogfood-store-20261229` 200 `count=1`。
+
+### 25.2 本机第一手 ability 数据（真实 `facet` PG）
+
+- 由真实试点 pack `pilots/ability-v1/packs/commercial-analysis/manifest.json` 派生并发布 4 个不可变版本：
+  - `commercial-analysis-pilot@0.1.0`（`deprecated=true`，7 个 skill 的试点整包）；
+  - `commercial-analysis-research@1.0.0`（info-source-dashboard + macro-cycle-analysis + industry-chain-analysis）；
+  - `commercial-analysis-company@1.0.0`（corporate-fundamental-analysis + company-valuation，声明 `market.valuation.read` 权限）；
+  - `commercial-analysis-store@1.0.0`（info-source-dashboard + store-business-checkup + business-plan-draft）。
+- 谱系 4 条（append-only）：pilot@0.1.0 `split` → research/company/store 各 1 条，加 pilot@0.1.0 `deprecate`（无 target）。
+- 真实 spawn 执行快照 2 条（`doubao-acp` / `DeepSeek V4.1 Flash`）：
+  - 单 ability：`execution_id=b54df237-4008-42a7-a40e-f9c2201ac039`，`ability_count=1`，`ability_set_digest=6adaded4003ec7a9c1ba022a10c44ce18d3f440f58d9a0d3f41442b9f6981b41`，task `local-ability-dogfood-store-20261229`，session `facet-work-local-ability-store-20261229`；
+  - 多 ability：`execution_id=83cf66b4-e522-44f3-9b2a-da1513173127`，`ability_count=2`，abilities=`commercial-analysis-company@1.0.0` + `commercial-analysis-research@1.0.0`，`ability_set_digest=0989ce7959a30c9336d8aedf70af4b04efa4033b92430acaddba9292fe27d369`，task `local-ability-dogfood-multi-20261229`。
+  - 不强制 1:1：单/多 ability 执行共用同一模型结构，训练主键为 `spawn_execution_id`，下游按 `ability_count == 1` 过滤单能力样本。
+- 本地 `facet` DB 计数：`ability_versions=4`、`ability_relations=4`、`ability_mounts=3`、`ability_spawn_executions=2`。
+
+### 25.3 bench_obs 采集与导出（本机真实运行）
+
+- 新增 collector `ability`（`COLLECTOR_VERSION=0.1.0`），声明维度 `facet.ability_versions / facet.ability_relations / facet.ability_spawn_executions`，直接读 `facet` PG 的 `packs.*`；缺表显式 `source_table_missing` gap 并 degraded，不伪造 0。版本与谱系全量采集、spawn 按 `[now-days, now]` 窗口过滤；`fact_id` 分别 `ability:version:{id}@{version}:{digest}` / `ability:relation:{id}` / `ability:spawn_execution:{execution_id}`。`scripts/bench_obs_local_collect.sh` 已增加 `collect-ability --facet-dsn "$FACET_DSN" --days 30` 定时步骤，`scripts/bench_obs.py` 新增 `collect-ability` 子命令。
+- 实测 `collect-ability --days 90`：`produced=10`（4 versions + 4 relations + 2 spawn executions），`facts_total_after=83738`；幂等重跑后 `facts_total_after` 仍 `83738`；`health=ok, gaps=[]`。
+- API 健康（gateway headers 已带）：`GET /api/v1/obs/health?tenant_id=finddata` 200，`dimension_consistent=true`、`dimension_alerts=[]`；`ability` collector `status=ok, fresh=true, facts_written=10`，维度覆盖 3/3；整体 `degraded` 仍仅来自已知 `solution_ops/investment-research upstream_http_503`。
+- 训练导出（live 验证，`--include-incomplete`）：`export-training --from 2026-12-21 --to 2026-12-29 --out /Users/chengsishi/finddata/obs-training-exports/2026-12-29-ability-live --include-incomplete` → `dataset_id=obs-train-56e15932dab6c093`，`records=762`、`decisions=3465`、`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=2`、`spawn_executions_skipped_incomplete=0`、`spawn_executions_invalid_skipped=0`；`ability_audit.spawn_executions={checked:2, valid:2, invalid:0}`、`missing_referenced_snapshot_count=0`；`ability_watermark=2026-12-29..2026-12-29`。
+  - 磁盘三份文件 sha256 与 manifest 一致：`ability_snapshots.jsonl` `7bfe3af498454dbc925b8b609396059726b5362f652ddaec24d2fd92d594d198`、`ability_lineage.jsonl` `58ac4e72d59af81256841cc746912b67dd31701ff68ec1fe5749c394e5711e7a`、`spawn_executions.jsonl` `021deb1437699a9c4a0deeea29b6f4d9c2e26b762ac34ab17ff0aecbc73674a8`。
+  - 导出记录：单 ability 执行 `ability_count=1`，`outcome.status=unavailable`（尚无 `tide.task_event` 观测，显式 unavailable 不编造）、`related_decision_ids=[]`；多 ability 执行 `ability_count=2`，abilities 顺序归一为 `commercial-analysis-company@1.0.0`、`commercial-analysis-research@1.0.0`。
+  - 默认完整日语义（不带 `--include-incomplete`）：同一范围 `dataset_id=obs-train-6feb2f6c3b972b28`，`ability_snapshots=4`、`ability_lineage=4`、`spawn_executions=0`、`spawn_executions_skipped_incomplete=2`（12-29 为当天未收口完整日，不伪造收口）；次日完整日导出会自动包含这 2 条 spawn。
+  - API `GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 200：响应包含 `ability_snapshots`(4)、`ability_lineage`(4)、`spawn_executions`(2)，`manifest.ability_join.primary_key=spawn_execution_id`、`single_ability_filter="ability_count == 1"`、`multi_ability_supported=true`、`enforced_binding="none"`。
+- 保留边界：ability 层导出跨领域、不受 `domains` 过滤影响（写进 `EXPORT_LIMITATIONS`）；快照只导出 skill 名称/内容长度/digest，不复制 skill 正文；outcome 缺观测显式 `unavailable`；能力目录演进只追加谱系边，旧执行继续指向旧 `ability@version+digest`。
