@@ -992,3 +992,35 @@ node scripts/bench-obs-dual-run.mjs --from 2026-12-18 --to 2026-12-27 \
   - `commercial-analysis-pilot@0.1.0`（已 deprecated、lineage 中被 split 成上述三个版本）：成员 0，零样本桶显式显示 total=0，没有伪造样本。
 - 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-f350e7263e353769`，`ability_version_counts` 及三个 `by_ability_version` 视图与磁盘导出一致（4 个版本键均返回，含 pilot@0.1.0 零样本桶）。
 - 保留边界：按 ability 版本矩阵不解决多能力 spawn 的职责归因，multi-ability spawn 仍按成员关系计入每个引用版本，其 tier 仅代表整次 spawn；零样本桶只说明导出时间窗内没有样本，不代表版本从未运行过或永久不可用。
+
+
+## 37. Ability 训练数据 v13：split-safe 任务分组与矩阵内单能力细分（2026-12-29）
+
+### 37.1 为什么补这一层
+
+- v12 的按版本/领域/ harness 矩阵把多能力 spawn 按成员关系计入各桶，但训练真正可归因的单元是 `ability_count == 1` 的单能力样本；仅看桶总数会把“只有多能力 spawn 的版本”误读为有可用样本，也不方便直接按版本筛出干净单能力样本。
+- 同一任务可能有多次 spawn attempt（本机真实数据里 `ability-dogfood-attempt-v9c-20261229` 有 3 次、`ability-dogfood-real-acp-v7-20261229` 有 2 次）。下游按样本随机切 train/validation/test 会把同一任务的多次尝试泄露到不同 split；需要在导出里给出确定性的分组键与显式回退规则。
+
+### 37.2 契约变化
+
+- **split-safe 分组**：`spawn_executions[]` 新增顶层 `training_group`（schema `bench-observation-training-group.v1`）：
+  - `sample_key = spawn_execution_id`
+  - 有 `task_id`（直接 execution 或显式 `tide.session_opened` 推断）时：`group_key = task:<task_id>`、`group_key_basis = task_id`、`task_group = <task_id>`、`task_group_source = execution | tide.session_opened`
+  - 无 `task_id` 时：`group_key = execution:<spawn_execution_id>`、`group_key_basis = execution_fallback`，`task_group/task_group_source = null`。**不把所有缺失任务折叠成同一个 unknown 组**；每个执行拿到唯一回退组，但该回退只防止错误合并，不证明与未关联记录独立。
+- manifest `ability_training_quality.training_groups` 汇总：`distinct_groups`、`sample_basis_counts`（按样本）、`group_basis_counts`（按组）、`multi_execution_groups`、`executions_in_multi_execution_groups`、`max_group_size`、`group_size_counts`；`training_sample_policy.split_grouping` 记录规则（下游按 `group_key` 整组划分，导出本身不分配 split）；`ability_join.training_group_field` 同步字段说明。
+- **矩阵内单能力细分**：`training_samples.by_harness / by_ability_domain / by_ability_version` 每个桶新增 `single_ability_total`、`single_ability_tier_counts`、`single_ability_outcome_scope_counts`、`single_ability_outcome_status_counts`。多能力 spawn 仍按成员关系留在桶 `total`，但**绝不进入单能力细分**；零样本预置桶的单能力字段也为零计数。`training_sample_policy.single_ability_attribution` 记录该规则。
+
+### 37.3 测试、提交与本机实测
+
+- 测试：新增 `test_training_group_fallback_and_manifest_group_summary`（同任务两次 attempt 共享 `task:` 组；无 task_id 的两次执行各自获得唯一 `execution:` 回退组、不折叠；精确断言 manifest training_groups 汇总）；扩展现有两个导出测试断言 `training_group` 字段、`tide.session_opened` 推断来源、`training_groups` 汇总、每桶单能力细分（多能力 spawn 不进单能力细分）与 policy 文本。`pytest -q tests/test_bench_obs_runtime.py tests/test_bench_obs_contracts.py` → **31 passed**。
+- 提交 `53e61af` 已推 github main 并 ff 部署到本机 8110 OBS API；重启并等待端口就绪后 health 200（degraded 为既有其他域问题）。
+- 本机 live 重新采集并导出到 `obs-training-exports/2026-12-29-ability-v13`：`dataset_id=obs-train-66294b0c3bef9d43`（新增 `training_group` 字段使 spawn digest 变化），19 spawns / 751 records；`manifest.json` size 46051 sha256 `b13dd4d127928b69320844218576671265da2f2af917fb40510999eb82651cb2`，`spawn_executions.jsonl` size 322637 sha256 `606d32173e765e462d273d56680dbbb76346ffa970176efb3438ffcbfb288752`，`ability_snapshots.jsonl`/`ability_lineage.jsonl` digest 不变。
+- live 分组分布：19 个 spawn 全部观测到 `task_id`（`sample_basis_counts={"task_id":19}`、`group_basis_counts={"task_id":16}`），16 个任务组：14 个单样本组、1 个 2 次执行组（`ability-dogfood-real-acp-v7-20261229`）、1 个 3 次执行组（`ability-dogfood-attempt-v9c-20261229`）；`multi_execution_groups=2`、`executions_in_multi_execution_groups=5`、`max_group_size=3`。live 当前无缺失 task_id 的 spawn，回退组由测试覆盖。
+- live 单能力细分实测：
+  - `commercial-analysis-research@1.0.0`：total 18，tier `complete=5/partial=11/unusable=2`；单能力 total 17，tier `complete=5/partial=11/unusable=1`，单能力 outcome `failed=7, passed=8, unavailable=2`（与 company 同挂的那次多能力 spawn 从单能力细分中排除）。
+  - `commercial-analysis-company@1.0.0`：total 1（仅多能力 spawn）、单能力 total 0，明确显示该版本没有干净单能力样本。
+  - `commercial-analysis-store@1.0.0`：total 1、单能力 total 1（unusable 1，outcome unavailable 1）。
+  - `commercial-analysis-pilot@0.1.0`：全零。
+  - harness 维度：doubao total 9 / 单能力 9，acp 4 / 4，opencode 2 / 2，codex 1 / 1，unrecorded 3 / 单能力 2（其中 1 条为多能力 spawn）。
+- 本机 8110 API 实测：`GET /api/v1/obs/export/training?from=2026-12-21&to=2026-12-29&include_incomplete=true` 返回 200，`dataset_id=obs-train-66294b0c3bef9d43`，`training_groups` 与 `training_samples.by_ability_version` 和磁盘 manifest 完全一致。
+- 保留边界：分组和 split 只是下游指导，不生成实际 split；同一 `task_id` 字符串视为同一任务，不做内容级去重；缺失 task 的回退组不代表跨任务独立；单能力细分只解决能力归因，单能力样本内部仍可能截断（见 v11 fidelity flags）。
