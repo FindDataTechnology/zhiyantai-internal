@@ -134,6 +134,7 @@ def cmd_collect_decisions(args) -> int:
             facet_dsn=facet_dsn,
             tenant_id=args.tenant,
             days=args.days,
+            memory_review_tenant=args.memory_review_tenant,
         )
     _print(result)
     return 0
@@ -384,6 +385,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dsn", default=None)
     p.add_argument("--tenant", default="finddata")
     p.add_argument("--days", type=int, default=90)
+    p.add_argument(
+        "--memory-review-tenant",
+        default="default",
+        help="FACET harness_memory_reviews tenant_id to import (local default; avoids synthetic test tenants)",
+    )
     p.set_defaults(func=cmd_collect_decisions)
 
     p = sub.add_parser("collect-solution-ops", help="collect existing solution-ops/v1 domain reports")

@@ -2,8 +2,9 @@
 
 This collector does not invent decisions: every event maps one real row from an
 existing product table (Tide wave reviews / change dispositions, FACET Collab
-attention decisions, FACET goal rounds) into a ``decision.event`` fact stored in
-bench_obs's tenant-isolated fact ledger.
+attention / work-artifact / memory reviews, FACET goal rounds / goal-loop
+decisions) into a ``decision.event`` fact stored in bench_obs's tenant-isolated
+fact ledger.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from .. import store
 from ..contracts import iso_utc
 
 COLLECTOR_ID = "decisions"
-COLLECTOR_VERSION = "0.1.0"
+COLLECTOR_VERSION = "0.2.0"
 DECISION_SCHEMA = "decision.event"
 SH_TZ = ZoneInfo("Asia/Shanghai")
 OWNER = {
@@ -35,8 +36,17 @@ DECLARED_DIMENSIONS = [
     "tide.wave_reviews",
     "tide.change_outcomes",
     "facet.collab_attention_decisions",
+    "facet.work_artifact_reviews",
+    "facet.memory_reviews",
     "facet.goal_round_outcomes",
+    "facet.goal_loop_decisions",
 ]
+
+# Local FACET source uses the "default" tenant for real UI/API work; other
+# tenant_id values in harness_memory_reviews are synthetic harness-test rows
+# (and some carry future timestamps), so the collector only imports the local
+# tenant and the [start_ms, now_ms] window.
+FACET_LOCAL_TENANT = "default"
 
 
 def _table_exists(conn, table: str) -> bool:
@@ -114,6 +124,18 @@ def _base_fact(
     }
 
 
+def _iso_ms(value: Any) -> int | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
 def _json_text(value: Any) -> str:
     if value is None:
         return ""
@@ -130,6 +152,7 @@ def collect_decisions(
     tenant_id: str = "finddata",
     days: int = 90,
     now_ms: int | None = None,
+    memory_review_tenant: str = FACET_LOCAL_TENANT,
 ) -> dict[str, Any]:
     """Ingest real decision/outcome rows from Tide and FACET into obs facts."""
     store.set_tenant(obs_conn, tenant_id)
@@ -368,6 +391,198 @@ def collect_decisions(
                 }
             )
 
+        if _table_exists(facet_conn, "work_artifact_reviews"):
+            with facet_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT review_id, tenant_id, artifact_id, revision, version,
+                           decision, actor, note, created_at
+                    FROM work_artifact_reviews
+                    WHERE created_at >= %s AND created_at <= %s
+                    ORDER BY created_at, review_id
+                    """,
+                    (start_ms, now_ms),
+                )
+                rows = cur.fetchall()
+            for row in rows:
+                at_ms = int(row["created_at"])
+                decision_value = str(row["decision"] or "unknown")
+                decision_id = f"facet.work_artifact_review:{row['review_id']}"
+                produced.append(
+                    _base_fact(
+                        tenant_id=tenant_id,
+                        decision_id=decision_id,
+                        schema_source=str(row["review_id"]),
+                        source_system="facet",
+                        source_table="facet.work_artifact_reviews",
+                        decided_at_ms=at_ms,
+                        domain="collab",
+                        decision_type="artifact_review",
+                        subject_type="work_artifact",
+                        subject_id=str(row["artifact_id"] or ""),
+                        decision=decision_value,
+                        outcome=decision_value,
+                        actor=str(row["actor"] or ""),
+                        reason=str(row["note"] or ""),
+                        context={
+                            "tenant_id": row["tenant_id"],
+                            "artifact_id": row["artifact_id"],
+                            "revision": row["revision"],
+                            "version": row["version"],
+                        },
+                        now_dt=now_dt,
+                    )
+                )
+            source_counts["facet.work_artifact_reviews"] = len(rows)
+            produced_dims.append("facet.work_artifact_reviews")
+        else:
+            gaps.append(
+                {
+                    "code": "source_table_missing",
+                    "dimension": "facet.work_artifact_reviews",
+                    "detail": "public.work_artifact_reviews is not present in facet source database",
+                }
+            )
+
+        if _table_exists(facet_conn, "harness_memory_reviews"):
+            with facet_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT review_id, tenant_id, project_id, entry_id, decision,
+                           from_status, to_status, pinned_before, pinned_after,
+                           actor, note, created_at, batch_id
+                    FROM harness_memory_reviews
+                    WHERE tenant_id = %s
+                      AND created_at >= %s AND created_at <= %s
+                    ORDER BY created_at, review_id
+                    """,
+                    (memory_review_tenant, start_ms, now_ms),
+                )
+                rows = cur.fetchall()
+            for row in rows:
+                at_ms = int(row["created_at"])
+                decision_value = str(row["decision"] or "unknown")
+                decision_id = f"facet.memory_review:{row['review_id']}"
+                produced.append(
+                    _base_fact(
+                        tenant_id=tenant_id,
+                        decision_id=decision_id,
+                        schema_source=str(row["review_id"]),
+                        source_system="facet",
+                        source_table="facet.harness_memory_reviews",
+                        decided_at_ms=at_ms,
+                        domain="collab",
+                        decision_type="memory_review",
+                        subject_type="memory_entry",
+                        subject_id=str(row["entry_id"] or ""),
+                        decision=decision_value,
+                        outcome=decision_value,
+                        actor=str(row["actor"] or ""),
+                        reason=str(row["note"] or ""),
+                        context={
+                            "tenant_id": row["tenant_id"],
+                            "project_id": row["project_id"],
+                            "from_status": row["from_status"],
+                            "to_status": row["to_status"],
+                            "pinned_before": row["pinned_before"],
+                            "pinned_after": row["pinned_after"],
+                            "batch_id": row["batch_id"],
+                        },
+                        now_dt=now_dt,
+                    )
+                )
+            source_counts["facet.memory_reviews"] = len(rows)
+            produced_dims.append("facet.memory_reviews")
+        else:
+            gaps.append(
+                {
+                    "code": "source_table_missing",
+                    "dimension": "facet.memory_reviews",
+                    "detail": "public.harness_memory_reviews is not present in facet source database",
+                }
+            )
+
+        if _table_exists(facet_conn, "goal_loops"):
+            with facet_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT goal_id, space, status, decision, completed_at, updated_at
+                    FROM goal_loops
+                    WHERE decision IS NOT NULL
+                    ORDER BY updated_at, goal_id
+                    """
+                )
+                rows = cur.fetchall()
+            emitted = 0
+            for row in rows:
+                raw_decision = row["decision"]
+                if isinstance(raw_decision, str):
+                    try:
+                        decision_obj = json.loads(raw_decision)
+                    except ValueError:
+                        decision_obj = {}
+                elif isinstance(raw_decision, dict):
+                    decision_obj = raw_decision
+                else:
+                    decision_obj = {}
+                at_ms = _iso_ms(decision_obj.get("at"))
+                if at_ms is None:
+                    fallback = row["completed_at"] or row["updated_at"]
+                    at_ms = int(fallback) if fallback is not None else None
+                if at_ms is None or at_ms < start_ms or at_ms > now_ms:
+                    continue
+                goal_id = str(row["goal_id"] or "")
+                action = str(decision_obj.get("action") or row["status"] or "unknown")
+                outcome = str(row["status"] or action)
+                reason = str(
+                    decision_obj.get("reason")
+                    or decision_obj.get("summary")
+                    or ""
+                )
+                decision_id = f"facet.goal_loop:{goal_id}:{at_ms}"
+                produced.append(
+                    _base_fact(
+                        tenant_id=tenant_id,
+                        decision_id=decision_id,
+                        schema_source=goal_id,
+                        source_system="facet",
+                        source_table="facet.goal_loops",
+                        decided_at_ms=at_ms,
+                        domain="platform",
+                        decision_type="goal_loop_decision",
+                        subject_type="goal_loop",
+                        subject_id=goal_id,
+                        decision=action,
+                        outcome=outcome,
+                        actor="",
+                        reason=reason,
+                        context={
+                            "goal_id": goal_id,
+                            "space": row["space"],
+                            "status": row["status"],
+                            "title": decision_obj.get("title"),
+                            "round_id": decision_obj.get("roundId"),
+                            "candidate_id": decision_obj.get("candidateId"),
+                            "action": action,
+                            "reason": decision_obj.get("reason"),
+                            "summary": decision_obj.get("summary"),
+                            "stats": decision_obj.get("stats") or {},
+                        },
+                        now_dt=now_dt,
+                    )
+                )
+                emitted += 1
+            source_counts["facet.goal_loop_decisions"] = emitted
+            produced_dims.append("facet.goal_loop_decisions")
+        else:
+            gaps.append(
+                {
+                    "code": "source_table_missing",
+                    "dimension": "facet.goal_loop_decisions",
+                    "detail": "public.goal_loops is not present in facet source database",
+                }
+            )
+
     for chunk in _chunks(produced):
         store.insert_facts(obs_conn, chunk)
     facts_total_after = store.count_facts(obs_conn, tenant_id)
@@ -388,6 +603,7 @@ def collect_decisions(
             "to_ms": now_ms,
             "source_counts": source_counts,
             "facts_total_after": facts_total_after,
+            "memory_review_tenant_filter": memory_review_tenant,
         },
         "collector_version": COLLECTOR_VERSION,
     }
@@ -400,6 +616,7 @@ def collect_decisions(
             "produced": len(produced),
             "source_counts": source_counts,
             "facts_total_after": facts_total_after,
+            "memory_review_tenant_filter": memory_review_tenant,
         },
         "health": {"status": health["status"], "gaps": gaps},
     }

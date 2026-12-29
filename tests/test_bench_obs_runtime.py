@@ -152,6 +152,53 @@ _SOURCE_DDL = [
         finished_at BIGINT
     )
     """,
+    """
+    CREATE TABLE work_artifact_reviews (
+        seq BIGSERIAL PRIMARY KEY,
+        review_id TEXT,
+        schema TEXT,
+        tenant_id TEXT,
+        artifact_id TEXT,
+        revision INTEGER,
+        version TEXT,
+        decision TEXT,
+        actor TEXT,
+        note TEXT,
+        created_at BIGINT
+    )
+    """,
+    """
+    CREATE TABLE harness_memory_reviews (
+        review_id TEXT PRIMARY KEY,
+        schema TEXT,
+        tenant_id TEXT,
+        project_id TEXT,
+        entry_id TEXT,
+        decision TEXT,
+        from_status TEXT,
+        to_status TEXT,
+        pinned_before BOOLEAN,
+        pinned_after BOOLEAN,
+        actor TEXT,
+        note TEXT,
+        created_at BIGINT,
+        batch_id TEXT
+    )
+    """,
+    """
+    CREATE TABLE goal_loops (
+        goal_id TEXT PRIMARY KEY,
+        schema TEXT,
+        space TEXT,
+        status TEXT,
+        contract JSONB,
+        pause_reason TEXT,
+        decision JSONB,
+        created_at BIGINT,
+        updated_at BIGINT,
+        completed_at BIGINT
+    )
+    """,
 ]
 
 
@@ -572,6 +619,68 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
                    (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 ("round-1", "goal-1", 1, "cand-1", "verified", None, decided_ms - 1000, decided_ms, decided_ms),
             )
+            cur.execute(
+                """INSERT INTO work_artifact_reviews
+                   (review_id, schema, tenant_id, artifact_id, revision, version,
+                    decision, actor, note, created_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("rv-1", "work-artifact-review/1", "default", "artifact-1", 1, "r1", "approve", "owner", "looks good", decided_ms),
+            )
+            cur.execute(
+                """INSERT INTO harness_memory_reviews
+                   (review_id, schema, tenant_id, project_id, entry_id, decision,
+                    from_status, to_status, pinned_before, pinned_after, actor, note, created_at, batch_id)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("mrev-1", "memory-review/1", "default", "proj-1", "me:1", "keep", "active", "active", False, False, "owner", "keep", decided_ms, None),
+            )
+            # Synthetic harness-test tenant row and future row: both must not be ingested.
+            cur.execute(
+                """INSERT INTO harness_memory_reviews
+                   (review_id, schema, tenant_id, project_id, entry_id, decision,
+                    from_status, to_status, pinned_before, pinned_after, actor, note, created_at, batch_id)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("mrev-test", "memory-review/1", "memreview-test", "proj-t", "me:t", "expire", "active", "expired", False, False, "test", "test", decided_ms, None),
+            )
+            cur.execute(
+                """INSERT INTO harness_memory_reviews
+                   (review_id, schema, tenant_id, project_id, entry_id, decision,
+                    from_status, to_status, pinned_before, pinned_after, actor, note, created_at, batch_id)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("mrev-future", "memory-review/1", "default", "proj-1", "me:f", "expire", "active", "expired", False, False, "owner", "future", decided_ms + 86_400_000, None),
+            )
+            cur.execute(
+                """INSERT INTO goal_loops
+                   (goal_id, schema, space, status, contract, pause_reason, decision, created_at, updated_at, completed_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    "goal-1",
+                    "goal-loop/1",
+                    "tide",
+                    "completed",
+                    Jsonb({}),
+                    None,
+                    Jsonb({
+                        "schema": "goal-loop-decision/1",
+                        "at": "2026-12-20T04:00:00Z",
+                        "action": "completed",
+                        "reason": "candidates_exhausted",
+                        "summary": "done",
+                        "title": "goal one",
+                        "roundId": "goal-1:r1",
+                        "candidateId": "cand-1",
+                        "stats": {"verifiedRounds": 1},
+                    }),
+                    decided_ms - 1000,
+                    decided_ms,
+                    decided_ms,
+                ),
+            )
+            cur.execute(
+                """INSERT INTO goal_loops
+                   (goal_id, schema, space, status, contract, pause_reason, decision, created_at, updated_at, completed_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ("goal-active", "goal-loop/1", "tide", "active", Jsonb({}), None, None, decided_ms, decided_ms, None),
+            )
         source_conn.commit()
     now_ms = decided_ms + 60_000
     result = collect_decisions(
@@ -583,28 +692,31 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
         now_ms=now_ms,
     )
     conn.commit()
-    assert result["facts"]["produced"] == 4
+    assert result["facts"]["produced"] == 7
     assert result["facts"]["source_counts"] == {
         "tide.wave_reviews": 1,
         "tide.change_outcomes": 1,
         "facet.collab_attention_decisions": 1,
+        "facet.work_artifact_reviews": 1,
+        "facet.memory_reviews": 1,
         "facet.goal_round_outcomes": 1,
+        "facet.goal_loop_decisions": 1,
     }
     assert result["health"] == {"status": "ok", "gaps": []}
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) AS n FROM obs_fact_events WHERE tenant_id='finddata' AND schema_name='decision.event'")
-        assert cur.fetchone()["n"] == 4
-    # Idempotent re-run: same 4 decisions, no duplicate facts.
+        assert cur.fetchone()["n"] == 7
+    # Idempotent re-run: same 7 decisions, no duplicate facts.
     result2 = collect_decisions(conn, tide_dsn=dsn, facet_dsn=dsn, tenant_id="finddata", days=30, now_ms=now_ms + 1000)
     conn.commit()
-    assert result2["facts"]["produced"] == 4
+    assert result2["facts"]["produced"] == 7
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) AS n FROM obs_fact_events WHERE tenant_id='finddata' AND schema_name='decision.event'")
-        assert cur.fetchone()["n"] == 4
+        assert cur.fetchone()["n"] == 7
     health = obs_query.health(conn, tenant_id="finddata")
     decisions_health = next(c for c in health["collectors"] if c["collector_id"] == "decisions")
-    assert decisions_health["dimension_coverage"]["declared_count"] == 4
-    assert decisions_health["dimension_coverage"]["produced_count"] == 4
+    assert decisions_health["dimension_coverage"]["declared_count"] == 7
+    assert decisions_health["dimension_coverage"]["produced_count"] == 7
     assert decisions_health["dimension_coverage"]["consistent"] is True
 
     dataset = obs_export.build_training_dataset(
@@ -615,29 +727,43 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
         generated_at="2026-12-21T00:00:00Z",
     )
     manifest = dataset["manifest"]
-    assert manifest["counts"]["decisions"] == 4
-    assert manifest["counts"]["decisions_by_domain"] == {"collab": 1, "platform": 1, "tide": 2}
+    assert manifest["counts"]["decisions"] == 7
+    assert manifest["counts"]["decisions_by_domain"] == {"collab": 3, "platform": 2, "tide": 2}
     assert manifest["counts"]["decisions_by_type"] == {
+        "artifact_review": 1,
         "attention_decision": 1,
         "change_disposition": 1,
+        "goal_loop_decision": 1,
         "goal_round_outcome": 1,
+        "memory_review": 1,
         "wave_review": 1,
     }
     decisions = dataset["decisions"]
-    assert len(decisions) == 4
+    assert len(decisions) == 7
     by_id = {d["decision_id"]: d for d in decisions}
     assert by_id["tide.wave_review:1"]["decision"] == "block"
     assert by_id["tide.wave_review:1"]["outcome"] == "block"
     assert by_id["tide.wave_review:1"]["bucket"] == "2026-12-20"
     assert by_id["facet.collab_attention:item-1"]["decision"] == "approve"
     assert by_id["facet.collab_attention:item-1"]["outcome"] == "approved"
+    assert by_id["facet.work_artifact_review:rv-1"]["domain"] == "collab"
+    assert by_id["facet.work_artifact_review:rv-1"]["decision_type"] == "artifact_review"
+    assert by_id["facet.memory_review:mrev-1"]["decision_type"] == "memory_review"
+    assert "facet.memory_review:mrev-test" not in by_id
+    assert "facet.memory_review:mrev-future" not in by_id
     assert by_id["facet.goal_round:round-1"]["domain"] == "platform"
+    goal_loop_decision = next(d for d in decisions if d["decision_type"] == "goal_loop_decision")
+    assert goal_loop_decision["domain"] == "platform"
+    assert goal_loop_decision["subject"] == {"type": "goal_loop", "id": "goal-1"}
+    assert goal_loop_decision["decision"] == "completed"
+    assert goal_loop_decision["outcome"] == "completed"
+    assert goal_loop_decision["reason"] == "candidates_exhausted"
     assert manifest["digest"]["decisions_jsonl"] == hashlib.sha256(
         dataset["decisions_jsonl"].encode("utf-8")
     ).hexdigest()
     assert manifest["decision_audit"] == {
-        "checked": 4,
-        "valid": 4,
+        "checked": 7,
+        "valid": 7,
         "invalid": 0,
         "invalid_by_code": {},
         "sample_invalid": [],
@@ -661,6 +787,19 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
         },
     }
     assert tide_summary["metric_record_count"] == 0
+    collab_summary = next(s for s in summaries if s["domain"] == "collab")
+    assert collab_summary["decision_count"] == 3
+    assert set(collab_summary["decision_types"]) == {
+        "artifact_review",
+        "attention_decision",
+        "memory_review",
+    }
+    platform_summary = next(s for s in summaries if s["domain"] == "platform")
+    assert platform_summary["decision_count"] == 2
+    assert set(platform_summary["decision_types"]) == {
+        "goal_loop_decision",
+        "goal_round_outcome",
+    }
     assert manifest["decision_join"]["keys"] == ["tenant_id", "domain", "bucket"]
     assert manifest["decision_join"]["cells"] == 3
     assert manifest["decision_join"]["joined_cells"] == 0
@@ -676,10 +815,10 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
     disk_manifest = json.loads(Path(written["manifest_path"]).read_text(encoding="utf-8"))
     assert disk_manifest["files"]["decisions"] == "decisions.jsonl"
     assert disk_manifest["files"]["decision_summaries"] == "decision_summaries.jsonl"
-    assert disk_manifest["counts"]["decisions"] == 4
+    assert disk_manifest["counts"]["decisions"] == 7
     assert disk_manifest["counts"]["decision_summaries"] == 3
     disk_lines = [json.loads(line) for line in Path(written["decisions_path"]).read_text(encoding="utf-8").splitlines()]
-    assert len(disk_lines) == 4
+    assert len(disk_lines) == 7
     summary_lines = [
         json.loads(line)
         for line in Path(written["decision_summaries_path"]).read_text(encoding="utf-8").splitlines()
@@ -735,14 +874,14 @@ def test_collect_decisions_and_export_decision_layer(temp_db, tmp_path):
         generated_at="2026-12-21T00:00:00Z",
     )
     audited_manifest = audited["manifest"]
-    assert audited_manifest["decision_audit"]["checked"] == 5
-    assert audited_manifest["decision_audit"]["valid"] == 4
+    assert audited_manifest["decision_audit"]["checked"] == 8
+    assert audited_manifest["decision_audit"]["valid"] == 7
     assert audited_manifest["decision_audit"]["invalid"] == 1
     assert audited_manifest["decision_audit"]["invalid_by_code"] == {"bucket_time_mismatch": 1}
     assert audited_manifest["decision_audit"]["sample_invalid"][0]["fact_id"] == "decision:bad-bucket"
-    assert audited_manifest["counts"]["decisions"] == 4
+    assert audited_manifest["counts"]["decisions"] == 7
     assert audited_manifest["counts"]["decisions_invalid_skipped"] == 1
-    assert len(audited["decisions"]) == 4
+    assert len(audited["decisions"]) == 7
     assert audited_manifest["dataset_id"] != manifest["dataset_id"]
 
 
