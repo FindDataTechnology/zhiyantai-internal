@@ -2019,6 +2019,32 @@ def test_obs_kernel_api_reads_definitions_snapshots_timeline_health(temp_db, see
 
         r = client.get(
             "/api/v1/obs/export/training",
+            params={
+                "from": "2026-12-20",
+                "to": "2026-12-20",
+                "domain": "tide",
+                "split_basis": "prompt",
+                "min_rows_per_split": 2,
+            },
+            headers=_HEADERS,
+        )
+        assert r.status_code == 200, r.text
+        v19_body = r.json()["manifest"]
+        assert v19_body["split_manifest"]["basis"] == "prompt"
+        assert v19_body["split_coverage"]["minimum_rows_per_split"] == 2
+        r = client.get(
+            "/api/v1/obs/export/training",
+            params={
+                "from": "2026-12-20",
+                "to": "2026-12-20",
+                "split_basis": "not-a-basis",
+            },
+            headers=_HEADERS,
+        )
+        assert r.status_code == 422
+
+        r = client.get(
+            "/api/v1/obs/export/training",
             params={"from": "2026-12-20", "to": "2026-12-20", "domain": "platform"},
             headers=_HEADERS,
         )
@@ -4905,7 +4931,11 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
                     "session_id": f"session-{execution_id}",
                     "harness": "acp",
                     "mode": "spawn",
-                    "runtime": {"abilityPromptRenderer": "ability-context/2"},
+                    "runtime": {
+                        "abilityPromptRenderer": "ability-context/2",
+                        "promptText": "ability-system-prompt-v16",
+                        "promptDigest": "f" * 64,
+                    },
                 },
                 created_ms,
             )
@@ -5084,6 +5114,25 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert len(rows["exec-1"]["turns"]) == 2
     assert rows["exec-1"]["split"] in ("train", "validation", "test")
     assert len(rows["exec-1"]["turns"][0]["source_fact_id"]) > 0
+    # Direct-use row format: observed system prompt + text-only messages + fidelity metadata.
+    assert rows["exec-1"]["system_prompt"] == "ability-system-prompt-v16"
+    assert rows["exec-1"]["system_prompt_source"] == "spawn_runtime.promptText"
+    assert rows["exec-1"]["system_prompt_sha256"] == hashlib.sha256(
+        "ability-system-prompt-v16".encode("utf-8")
+    ).hexdigest()
+    assert [m["role"] for m in rows["exec-1"]["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert rows["exec-1"]["messages"][1]["content"] == "q1"
+    assert rows["exec-1"]["fidelity"]["transcript_truncated"] is False
+    assert rows["exec-1"]["fidelity"]["evidence_truncated"] is False
+    assert rows["exec-1"]["fidelity"]["turns_returned"] == 2
+    assert rows["exec-1"]["fidelity"]["turns_omitted"] == 0
+    assert rows["exec-1"]["split_group_key"] == rows["exec-1"]["group_key"]
 
     # Deterministic split assignment is bucket-derived per group and recorded in rows.
     for execution_id, spawn in spawns.items():
@@ -5163,6 +5212,58 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert leakage["prompt"]["cross_split_cluster_count"] == 1
     assert leakage["prompt"]["cross_split_row_count"] == 2
 
+    # Split coverage explicitly exposes empty/short splits without making export invalid.
+    coverage = manifest["split_coverage"]
+    assert coverage["minimum_rows_per_split"] == 1
+    assert coverage["eligible_rows_total"] == len(rows)
+    assert coverage["splits"]["test"]["status"] == "empty"
+    assert "test" in coverage["empty_splits"]
+    assert any("split test has 0 eligible training rows" in w for w in coverage["warnings"])
+
+    # Leakage-aware split basis merges duplicate prompt/task_input groups into one split component.
+    leakage_aware = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        split_seed="ability-v16",
+        split_basis="prompt",
+        min_rows_per_split=1,
+        transcript_limit=2,
+    )
+    la_manifest = leakage_aware["manifest"]
+    la_rows = {r["sample_key"]: r for r in leakage_aware["training_rows"]}
+    assert la_manifest["split_manifest"]["basis"] == "prompt"
+    assert la_manifest["split_manifest"]["split_components"]["multi_group_cluster_count"] == 1
+    assert la_rows["exec-1"]["split_group_key"].startswith("leak:")
+    assert la_rows["exec-1"]["split_group_key"] == la_rows["exec-2"]["split_group_key"]
+    assert la_rows["exec-1"]["split"] == la_rows["exec-2"]["split"]
+    assert la_manifest["training_leakage"]["task_input"]["cross_split_cluster_count"] == 0
+    assert la_manifest["training_leakage"]["prompt"]["cross_split_cluster_count"] == 0
+    written_la = obs_export.write_training_dataset(leakage_aware, tmp_path / "v19-prompt-basis")
+    la_validation = obs_export.validate_training_export(written_la["out_dir"])
+    assert la_validation["valid"] is True
+    assert la_validation["failed_checks"] == []
+    la_checks = {c["name"]: c["ok"] for c in la_validation["checks"]}
+    assert la_checks["split_component_consistency"] is True
+    assert la_checks["split_coverage_reconciles"] is True
+    # task_input basis also keeps the duplicate pair together.
+    task_basis = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        split_seed="ability-v16",
+        split_basis="task_input",
+        transcript_limit=2,
+    )
+    tb_rows = {r["sample_key"]: r for r in task_basis["training_rows"]}
+    assert tb_rows["exec-1"]["split_group_key"] == tb_rows["exec-2"]["split_group_key"]
+    assert tb_rows["exec-1"]["split"] == tb_rows["exec-2"]["split"]
+    assert task_basis["manifest"]["training_leakage"]["task_input"]["cross_split_cluster_count"] == 0
+
     # Deterministic build + write + validator.
     written = obs_export.write_training_dataset(dataset, tmp_path / "v16")
     validation = obs_export.validate_training_export(written["out_dir"])
@@ -5215,6 +5316,42 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     assert tampered_leakage["valid"] is False
     assert "training_leakage_reconciles" in tampered_leakage["failed_checks"]
 
+    # Split coverage and leakage-aware split component consistency are enforced.
+    tampered_coverage_dir = tmp_path / "tampered-coverage"
+    obs_export.write_training_dataset(dataset, tampered_coverage_dir)
+    tampered_coverage_manifest = json.loads(
+        (tampered_coverage_dir / "manifest.json").read_text(encoding="utf-8")
+    )
+    tampered_coverage_manifest["split_coverage"]["splits"]["test"]["eligible_rows"] = 7
+    (tampered_coverage_dir / "manifest.json").write_text(
+        json.dumps(tampered_coverage_manifest), encoding="utf-8"
+    )
+    tampered_coverage = obs_export.validate_training_export(tampered_coverage_dir)
+    assert tampered_coverage["valid"] is False
+    assert "split_coverage_reconciles" in tampered_coverage["failed_checks"]
+
+    tampered_component_dir = tmp_path / "tampered-component"
+    obs_export.write_training_dataset(leakage_aware, tampered_component_dir)
+    spawn_lines = [
+        json.loads(line)
+        for line in (tampered_component_dir / "spawn_executions.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    for spawn in spawn_lines:
+        if spawn["spawn_execution_id"] == "exec-1":
+            spawn["training_split"]["split"] = (
+                "test" if spawn["training_split"]["split"] != "test" else "train"
+            )
+    (tampered_component_dir / "spawn_executions.jsonl").write_text(
+        "\n".join(json.dumps(s, ensure_ascii=False) for s in spawn_lines) + "\n",
+        encoding="utf-8",
+    )
+    tampered_component = obs_export.validate_training_export(tampered_component_dir)
+    assert tampered_component["valid"] is False
+    assert "split_component_consistency" in tampered_component["failed_checks"]
+
     # Legacy v16/v17 manifests without training_leakage remain valid with an explicit warning.
     legacy_dir = tmp_path / "legacy-no-leakage"
     obs_export.write_training_dataset(dataset, legacy_dir)
@@ -5229,6 +5366,163 @@ def test_training_rows_split_dedupe_comparability_and_validation(temp_db, tmp_pa
     legacy_validation = obs_export.validate_training_export(legacy_dir)
     assert legacy_validation["valid"] is True
     assert "manifest has no training_leakage block (legacy export)" in legacy_validation["warnings"]
+
+    # Incremental merge materialization + parent chain validation.
+    base_dir = tmp_path / "merge-base"
+    obs_export.write_training_dataset(dataset, base_dir)
+    base_dataset_id = manifest["dataset_id"]
+    delta = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        split_seed="ability-v16",
+        incremental_since="2026-12-20T04:30:00Z",
+        parent_dataset_id=base_dataset_id,
+        transcript_limit=2,
+    )
+    delta_dir = tmp_path / "merge-delta"
+    obs_export.write_training_dataset(delta, delta_dir)
+    merged_dir = tmp_path / "merge-out"
+    merged = obs_export.merge_training_exports(
+        base_dir, delta_dir, merged_dir, generated_at="2026-12-21T02:00:00Z"
+    )
+    assert merged["validation"]["valid"] is True
+    assert merged["validation"]["failed_checks"] == []
+    assert merged["merge_provenance"]["parent_chain_verified"] is True
+    assert merged["manifest"]["dataset_versioning"]["export_mode"] == "merged"
+    assert merged["manifest"]["dataset_versioning"]["merged_from"] == [
+        base_dataset_id,
+        delta["manifest"]["dataset_id"],
+    ]
+    assert merged["manifest"]["counts"]["spawn_executions"] == 4
+    assert merged["manifest"]["counts"]["training_rows"] == 2
+    assert merged["manifest"]["training_ready"]["eligible_count"] == 2
+    spawn_merge = merged["manifest"]["merge_provenance"]["row_merge_counts"]["spawn_executions"]
+    assert spawn_merge["added"] == 0
+    assert spawn_merge["deduped"] == 1
+    assert spawn_merge["ability_context_reconciled_rows"] == {"base": 0, "delta": 1}
+    merged_spawns = {
+        s["spawn_execution_id"]: s
+        for s in (
+            json.loads(line)
+            for line in (Path(merged["out_dir"]) / "spawn_executions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        )
+    }
+    assert merged_spawns["exec-4"]["ability_domains"] == ["legal"]
+    assert merged_spawns["exec-4"]["ability_lineage_families"] == [
+        "lineage:legal-research@1.0.0"
+    ]
+    assert merged["manifest"]["training_leakage"]["prompt"]["cross_split_cluster_count"] == 1
+    merged_again = tmp_path / "merge-out-again"
+    merged2 = obs_export.merge_training_exports(
+        base_dir, delta_dir, merged_again, generated_at="2026-12-21T02:00:00Z"
+    )
+    assert merged2["dataset_id"] == merged["dataset_id"]
+    # Parent chain mismatch is rejected unless explicitly allowed.
+    delta_bad = obs_export.build_training_dataset(
+        conn,
+        tenant_id="finddata",
+        from_date="2026-12-20",
+        to_date="2026-12-20",
+        generated_at="2026-12-21T00:00:00Z",
+        split_seed="ability-v16",
+        incremental_since="2026-12-20T04:30:00Z",
+        parent_dataset_id="obs-train-someone-else",
+        transcript_limit=2,
+    )
+    delta_bad_dir = tmp_path / "merge-delta-bad"
+    obs_export.write_training_dataset(delta_bad, delta_bad_dir)
+    with pytest.raises(ValueError, match="parent chain mismatch"):
+        obs_export.merge_training_exports(base_dir, delta_bad_dir, tmp_path / "merge-bad")
+    merged_unrelated = obs_export.merge_training_exports(
+        base_dir,
+        delta_bad_dir,
+        tmp_path / "merge-unrelated",
+        allow_unrelated=True,
+        generated_at="2026-12-21T02:00:00Z",
+    )
+    assert merged_unrelated["merge_provenance"]["parent_chain_verified"] is False
+    assert merged_unrelated["merge_provenance"]["allow_unrelated"] is True
+    assert merged_unrelated["validation"]["valid"] is True
+
+    # CLI paths: export-training v19 flags and merge-export subcommand.
+    import subprocess
+    import sys
+    repo_root = Path(__file__).resolve().parents[1]
+    cli_out = tmp_path / "cli-v19-export"
+    cli_export = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "export-training",
+            "--from",
+            "2026-12-20",
+            "--to",
+            "2026-12-20",
+            "--include-incomplete",
+            "--tenant",
+            "finddata",
+            "--generated-at",
+            "2026-12-21T00:00:00Z",
+            "--split-seed",
+            "ability-v16",
+            "--split-basis",
+            "prompt",
+            "--min-rows-per-split",
+            "2",
+            "--transcript-limit",
+            "2",
+            "--out",
+            str(cli_out),
+            "--dsn",
+            temp_db["dsn"],
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_export.returncode == 0, cli_export.stderr
+    cli_manifest = json.loads((cli_out / "manifest.json").read_text(encoding="utf-8"))
+    assert cli_manifest["split_manifest"]["basis"] == "prompt"
+    assert cli_manifest["split_coverage"]["minimum_rows_per_split"] == 2
+    assert cli_manifest["training_leakage"]["prompt"]["cross_split_cluster_count"] == 0
+    assert "2" in cli_export.stdout
+    cli_validate = obs_export.validate_training_export(cli_out)
+    assert cli_validate["valid"] is True
+    assert any("minimum 2" in w for w in cli_validate["warnings"])
+
+    cli_merged_out = tmp_path / "cli-merge-out"
+    cli_merge = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "merge-export",
+            "--base",
+            str(base_dir),
+            "--delta",
+            str(delta_dir),
+            "--out",
+            str(cli_merged_out),
+            "--generated-at",
+            "2026-12-21T02:00:00Z",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_merge.returncode == 0, cli_merge.stderr
+    cli_merged_manifest = json.loads(
+        (cli_merged_out / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert cli_merged_manifest["dataset_id"] == merged["dataset_id"]
+    assert cli_merged_manifest["merge_provenance"]["parent_chain_verified"] is True
 
     # Incremental export applies the watermark across ability layers and records lineage metadata.
     incremental = obs_export.build_training_dataset(

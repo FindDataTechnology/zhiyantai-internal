@@ -261,6 +261,8 @@ def cmd_export_training(args) -> int:
             train_ratio=args.train_ratio,
             validation_ratio=args.validation_ratio,
             test_ratio=args.test_ratio,
+            split_basis=args.split_basis,
+            min_rows_per_split=args.min_rows_per_split,
             transcript_limit=args.transcript_limit,
             evidence_limit=args.evidence_limit,
         )
@@ -289,6 +291,9 @@ def cmd_export_training(args) -> int:
             "decision_audit": dataset["manifest"].get("decision_audit"),
             "decision_join": dataset["manifest"].get("decision_join"),
             "training_ready": dataset["manifest"].get("training_ready"),
+            "split_manifest": dataset["manifest"].get("split_manifest"),
+            "split_coverage": dataset["manifest"].get("split_coverage"),
+            "training_leakage": dataset["manifest"].get("training_leakage"),
             "dataset_versioning": dataset["manifest"].get("dataset_versioning"),
             "digest": dataset["manifest"]["digest"],
         }
@@ -300,6 +305,37 @@ def cmd_validate_export(args) -> int:
     result = obs_export.validate_training_export(args.dir)
     _print(result)
     return 0 if result.get("valid") else 1
+
+
+def cmd_merge_export(args) -> int:
+    try:
+        result = obs_export.merge_training_exports(
+            args.base,
+            args.delta,
+            args.out,
+            generated_at=args.generated_at,
+            allow_unrelated=args.allow_unrelated,
+            on_conflict=args.on_conflict,
+        )
+    except ValueError as exc:
+        print(f"merge-export: {exc}", file=sys.stderr)
+        return 2
+    _print(
+        {
+            "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
+            "dataset_id": result["dataset_id"],
+            "out_dir": result["out_dir"],
+            "manifest_path": result["manifest_path"],
+            "counts": result["manifest"]["counts"],
+            "merge_provenance": result["merge_provenance"],
+            "validation": {
+                "valid": result["validation"].get("valid"),
+                "failed_checks": result["validation"].get("failed_checks"),
+                "warnings": result["validation"].get("warnings"),
+            },
+        }
+    )
+    return 0 if result["validation"].get("valid") else 1
 
 
 def cmd_health(args) -> int:
@@ -579,6 +615,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--train-ratio", type=float, default=0.8)
     p.add_argument("--validation-ratio", type=float, default=0.1)
     p.add_argument("--test-ratio", type=float, default=0.1)
+    p.add_argument(
+        "--split-basis",
+        choices=list(obs_export.SPLIT_BASIS_VALUES),
+        default="group_key",
+        help="split grouping basis: group_key (legacy), task_input or prompt (leakage-aware union components)",
+    )
+    p.add_argument(
+        "--min-rows-per-split",
+        type=int,
+        default=1,
+        help="minimum eligible training rows per split for split_coverage diagnostics (default 1)",
+    )
     p.add_argument("--transcript-limit", type=int, default=50)
     p.add_argument("--evidence-limit", type=int, default=20)
     p.add_argument("--dsn", default=None)
@@ -590,6 +638,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--dir", required=True, help="export directory containing manifest.json")
     p.set_defaults(func=cmd_validate_export)
+
+    p = sub.add_parser(
+        "merge-export",
+        help="materialize a merged training export from base + incremental delta after validating parent chain",
+    )
+    p.add_argument("--base", required=True, help="base export directory")
+    p.add_argument("--delta", required=True, help="incremental delta export directory")
+    p.add_argument("--out", required=True, help="output directory for merged export")
+    p.add_argument("--generated-at", default=None)
+    p.add_argument(
+        "--allow-unrelated",
+        action="store_true",
+        help="allow merging when delta.parent_dataset_id does not match base.dataset_id",
+    )
+    p.add_argument("--on-conflict", choices=["error", "delta"], default="error")
+    p.set_defaults(func=cmd_merge_export)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)

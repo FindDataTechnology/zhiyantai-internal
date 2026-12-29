@@ -9,7 +9,7 @@ gateway identity headers.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -192,6 +192,8 @@ def get_export_training(
     train_ratio: float = 0.8,
     validation_ratio: float = 0.1,
     test_ratio: float = 0.1,
+    split_basis: Literal["group_key", "task_input", "prompt"] = "group_key",
+    min_rows_per_split: int = Query(1, ge=0),
     transcript_limit: int = 50,
     evidence_limit: int = 20,
     tenant: str = Depends(resolve_obs_tenant),
@@ -216,6 +218,8 @@ def get_export_training(
             train_ratio=train_ratio,
             validation_ratio=validation_ratio,
             test_ratio=test_ratio,
+            split_basis=split_basis,
+            min_rows_per_split=min_rows_per_split,
             transcript_limit=transcript_limit,
             evidence_limit=evidence_limit,
         )

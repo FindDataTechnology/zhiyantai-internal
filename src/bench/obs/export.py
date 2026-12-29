@@ -43,6 +43,7 @@ CONTENT_FINGERPRINT_SCHEMA = "bench-observation-content-fingerprint.v1"
 ABILITY_ATTRIBUTION_SCHEMA = "bench-observation-ability-attribution.v1"
 ABILITY_COMPARABILITY_SCHEMA = "bench-observation-ability-comparability.v1"
 TRAINING_VALIDATION_SCHEMA = "bench-observation-training-validation.v1"
+SPLIT_COVERAGE_SCHEMA = "bench-observation-split-coverage.v1"
 TRAINING_READY_POLICY = {
     "schema_version": "training-row.v1",
     "eligible_when": [
@@ -61,13 +62,24 @@ TRAINING_READY_POLICY = {
         "evidence_truncated",
     ],
     "never_eligible_when": "observations are missing or truncated; excluded samples remain in spawn_executions with explicit exclusion_reasons and are never silently dropped or repaired",
-    "row_fields": "self-contained prompt/acceptance/response/turns/outcome/signals/ability metadata; row.sample_key == spawn_execution_id; row.split is inherited from training_group.group_key",
+    "row_fields": "self-contained prompt/acceptance/response/turns/outcome/signals/ability metadata; row.sample_key == spawn_execution_id; row.split is inherited from training_split.split (with split_group_key recorded for the configured split basis)",
+    "messages": "training_rows[].messages is a deterministic text-only role/content array derived from observed runtime.promptText (system, when present) and observed transcript turn prompt/response pairs; missing system prompt stays null and is never fabricated",
+    "tool_events": "provider-agnostic transcript tool events remain in training_rows[].turns[].tool_events; they are not converted to provider-specific tool_call schema",
+    "truncation": "eligible rows are guaranteed untruncated by v16 eligibility; training_rows[].fidelity records observed/returned/omitted counts and booleans explicitly",
 }
+SPLIT_BASIS_VALUES = ("group_key", "task_input", "prompt")
 TRAINING_SPLIT_POLICY = {
-    "schema_version": "training-split.v1",
-    "algorithm": "bucket = int(sha256(seed + ':' + group_key)[:8]) % 10000; test if bucket < round(test_ratio*10000); validation if bucket < round((test_ratio+validation_ratio)*10000); else train",
-    "grouping": "all samples sharing training_group.group_key share one split; default ratios 0.8/0.1/0.1 and seed are recorded in manifest.split_manifest",
-    "note": "deterministic assignment for reproducible exports; tiny datasets may legitimately have zero samples in a split (explicit counts), never fabricate rows",
+    "schema_version": "training-split.v2",
+    "algorithm": "bucket = int(sha256(seed + ':' + split_group_key)[:8]) % 10000; test if bucket < round(test_ratio*10000); validation if bucket < round((test_ratio+validation_ratio)*10000); else train",
+    "grouping": "all samples sharing training_group.group_key share one split; when split_basis is task_input or prompt, task groups connected by the same exact fingerprint are merged into one split component (deterministic union-find) so both task attempts and duplicate content stay in the same split; default ratios 0.8/0.1/0.1 and seed are recorded in manifest.split_manifest",
+    "basis_values": list(SPLIT_BASIS_VALUES),
+    "note": "deterministic assignment for reproducible exports; tiny datasets may legitimately have zero samples in a split (explicit counts + split_coverage warns), never fabricate rows",
+}
+SPLIT_COVERAGE_POLICY = {
+    "schema_version": "split-coverage.v1",
+    "scope": "eligible training_rows only; computed after split assignment from training_rows[].split",
+    "rule": "for each of train/validation/test report eligible row count, unique task groups, unique split components, minimum_rows_per_split threshold, status ok|empty|below_minimum and shortfall; never fabricate rows or rewrite splits",
+    "validation": "validate-export reconciles split_coverage with actual training_rows and emits explicit warnings for empty/below-minimum splits; warnings never make an export invalid by themselves",
 }
 CONTENT_DEDUPE_POLICY = {
     "fingerprint": "prompt_sha256 = sha256(raw task_input.prompt); acceptance_sha256 = sha256(canonical JSON task_input.acceptance); task_input_sha256 = sha256(canonical JSON {prompt, acceptance})",
@@ -1860,21 +1872,129 @@ def _normalize_split_ratios(
     return values["train"], values["validation"], values["test"]
 
 
+def _split_group_components(
+    spawns: list[dict[str, Any]],
+    split_basis: str,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Map task group keys to split component keys.
+
+    ``group_key`` keeps the legacy one-component-per-task-group behavior.
+    ``task_input`` / ``prompt`` additionally union task groups whose eligible
+    execution content fingerprints are identical, so the same task input or
+    prompt can never land in two different splits.
+    """
+    if split_basis not in SPLIT_BASIS_VALUES:
+        raise ValueError(
+            f"split_basis must be one of {list(SPLIT_BASIS_VALUES)}; got {split_basis!r}"
+        )
+    group_keys = sorted(
+        {
+            str(group.get("group_key"))
+            for spawn in spawns
+            for group in [spawn.get("training_group")]
+            if isinstance(group, dict) and group.get("group_key")
+        }
+    )
+    if split_basis == "group_key":
+        mapping = {key: key for key in group_keys}
+        return mapping, {
+            "basis": split_basis,
+            "cluster_count": len(mapping),
+            "multi_group_cluster_count": 0,
+            "merged_group_count": 0,
+            "clusters": [],
+            "clusters_truncated": False,
+        }
+
+    parent = {key: key for key in group_keys}
+
+    def find(key: str) -> str:
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    fp_field = "task_input_sha256" if split_basis == "task_input" else "prompt_sha256"
+    groups_by_fp: dict[str, set[str]] = {}
+    without_fp_groups: set[str] = set()
+    for spawn in spawns:
+        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+        group_key = group.get("group_key")
+        if not group_key:
+            continue
+        fingerprint = spawn.get("content_fingerprint") if isinstance(spawn.get("content_fingerprint"), dict) else {}
+        value = fingerprint.get(fp_field)
+        if value:
+            groups_by_fp.setdefault(str(value), set()).add(str(group_key))
+        else:
+            without_fp_groups.add(str(group_key))
+    for groups in groups_by_fp.values():
+        ordered = sorted(groups)
+        for other in ordered[1:]:
+            union(ordered[0], other)
+    components: dict[str, list[str]] = {}
+    for key in group_keys:
+        components.setdefault(find(key), []).append(key)
+    mapping: dict[str, str] = {}
+    clusters = []
+    for members in components.values():
+        members_sorted = sorted(members)
+        if len(members_sorted) == 1:
+            component_key = members_sorted[0]
+        else:
+            digest = hashlib.sha256("|".join(members_sorted).encode("utf-8")).hexdigest()[:16]
+            component_key = f"leak:{digest}"
+            clusters.append(
+                {
+                    "split_group_key": component_key,
+                    "group_keys": members_sorted,
+                    "group_count": len(members_sorted),
+                }
+            )
+        for key in members_sorted:
+            mapping[key] = component_key
+    clusters.sort(key=lambda c: (-c["group_count"], c["split_group_key"]))
+    multi_count = len(clusters)
+    return mapping, {
+        "basis": split_basis,
+        "fingerprint_field": fp_field,
+        "cluster_count": len(components),
+        "multi_group_cluster_count": multi_count,
+        "merged_group_count": sum(c["group_count"] for c in clusters),
+        "clusters": clusters[:50],
+        "clusters_truncated": multi_count > 50,
+        "groups_without_fingerprint": sorted(without_fp_groups),
+        "note": "union-find over task group keys: groups sharing an exact fingerprint are merged into one split component; groups without a fingerprint keep their own group key",
+    }
+
+
 def _training_split(
     spawn: dict[str, Any],
     split_seed: str,
     train_ratio: float,
     validation_ratio: float,
     test_ratio: float,
+    *,
+    split_basis: str = "group_key",
+    split_group_key: Optional[str] = None,
 ) -> dict[str, Any]:
     group = (
         spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
     )
     group_key = group.get("group_key")
+    component_key = split_group_key or group_key
     split: Optional[str] = None
     bucket: Optional[int] = None
-    if group_key:
-        bucket = _split_bucket(str(group_key), split_seed)
+    if component_key:
+        bucket = _split_bucket(str(component_key), split_seed)
         test_bp = round(test_ratio * 10000)
         validation_bp = round(validation_ratio * 10000)
         if bucket < test_bp:
@@ -1887,8 +2007,75 @@ def _training_split(
         "schema": TRAINING_SPLIT_SCHEMA,
         "split": split,
         "group_key": group_key,
+        "split_group_key": component_key,
+        "basis": split_basis,
         "seed": split_seed,
         "bucket": bucket,
+    }
+
+
+def _split_coverage_summary(
+    training_rows: list[dict[str, Any]],
+    min_rows_per_split: int,
+) -> dict[str, Any]:
+    split_names = ("train", "validation", "test")
+    counts = {name: 0 for name in split_names}
+    groups: dict[str, set[str]] = {name: set() for name in split_names}
+    components: dict[str, set[str]] = {name: set() for name in split_names}
+    unassigned_rows = 0
+    for row in training_rows:
+        split = row.get("split")
+        if split not in counts:
+            unassigned_rows += 1
+            continue
+        counts[split] += 1
+        if row.get("group_key"):
+            groups[split].add(str(row.get("group_key")))
+        component = row.get("split_group_key") or row.get("group_key")
+        if component:
+            components[split].add(str(component))
+    splits: dict[str, Any] = {}
+    empty_splits = []
+    below_minimum_splits = []
+    warnings = []
+    for name in split_names:
+        eligible_rows = counts[name]
+        if eligible_rows == 0:
+            status = "empty"
+            empty_splits.append(name)
+            below_minimum_splits.append(name)
+        elif eligible_rows < min_rows_per_split:
+            status = "below_minimum"
+            below_minimum_splits.append(name)
+        else:
+            status = "ok"
+        shortfall = max(0, min_rows_per_split - eligible_rows)
+        splits[name] = {
+            "eligible_rows": eligible_rows,
+            "unique_groups": len(groups[name]),
+            "unique_split_components": len(components[name]),
+            "minimum_rows_per_split": min_rows_per_split,
+            "status": status,
+            "shortfall": shortfall,
+        }
+        if status == "empty":
+            warnings.append(
+                f"split {name} has 0 eligible training rows (minimum {min_rows_per_split})"
+            )
+        elif status == "below_minimum":
+            warnings.append(
+                f"split {name} has {eligible_rows} eligible training rows, below minimum {min_rows_per_split}"
+            )
+    return {
+        "schema": SPLIT_COVERAGE_SCHEMA,
+        "policy": SPLIT_COVERAGE_POLICY,
+        "minimum_rows_per_split": min_rows_per_split,
+        "eligible_rows_total": len(training_rows),
+        "unassigned_rows": unassigned_rows,
+        "splits": splits,
+        "empty_splits": empty_splits,
+        "below_minimum_splits": below_minimum_splits,
+        "warnings": warnings,
     }
 
 
@@ -1932,20 +2119,74 @@ def _training_row(spawn: dict[str, Any]) -> Optional[dict[str, Any]]:
         else {}
     )
     ability = attribution.get("primary_ability")
+    runtime = spawn.get("runtime") if isinstance(spawn.get("runtime"), dict) else {}
+    raw_system_prompt = runtime.get("promptText")
+    system_prompt = (
+        raw_system_prompt
+        if isinstance(raw_system_prompt, str) and raw_system_prompt.strip()
+        else None
+    )
+    messages: list[dict[str, Any]] = []
+    if system_prompt is not None:
+        messages.append({"role": "system", "content": system_prompt})
+    for entry in entries:
+        prompt_value = entry.get("prompt")
+        if isinstance(prompt_value, str) and prompt_value != "":
+            messages.append({"role": "user", "content": prompt_value})
+        response_value = entry.get("response")
+        if isinstance(response_value, str) and response_value != "":
+            messages.append({"role": "assistant", "content": response_value})
+    transcript_preservation = (
+        transcript.get("preservation")
+        if isinstance(transcript.get("preservation"), dict)
+        else {}
+    )
+    evidence = (
+        spawn.get("execution_evidence")
+        if isinstance(spawn.get("execution_evidence"), dict)
+        else {}
+    )
+    evidence_preservation = (
+        evidence.get("preservation")
+        if isinstance(evidence.get("preservation"), dict)
+        else {}
+    )
+    fidelity = {
+        "transcript_truncated": transcript.get("truncated") is True,
+        "evidence_truncated": evidence.get("truncated") is True,
+        "turns_observed": transcript_preservation.get("entries_observed"),
+        "turns_returned": transcript_preservation.get(
+            "entries_returned", len(entries)
+        ),
+        "turns_omitted": transcript_preservation.get("entries_omitted"),
+        "evidence_items_observed": evidence_preservation.get("evidence_observed"),
+        "evidence_items_returned": evidence_preservation.get("evidence_returned"),
+        "evidence_items_omitted": evidence_preservation.get("evidence_omitted"),
+    }
     return {
         "schema": TRAINING_ROW_SCHEMA,
         "sample_key": str(sample_key),
         "group_key": group.get("group_key"),
+        "split_group_key": split.get("split_group_key") or group.get("group_key"),
         "split": split.get("split"),
         "task_id": spawn.get("task_id"),
         "bucket": spawn.get("bucket"),
         "ability": ability,
         "ability_domains": list(spawn.get("ability_domains") or []),
         "ability_lineage_families": list(spawn.get("ability_lineage_families") or []),
+        "system_prompt": system_prompt,
+        "system_prompt_source": "spawn_runtime.promptText" if system_prompt is not None else None,
+        "system_prompt_sha256": (
+            hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+            if system_prompt is not None
+            else None
+        ),
+        "messages": messages,
         "prompt": task_input.get("prompt"),
         "acceptance": task_input.get("acceptance"),
         "response": response,
         "turns": copy.deepcopy(entries),
+        "fidelity": fidelity,
         "outcome": copy.deepcopy(spawn.get("outcome")),
         "signals": copy.deepcopy(spawn.get("training_signals")),
         "training_sample": copy.deepcopy(spawn.get("training_sample")),
@@ -2223,9 +2464,13 @@ def _split_manifest(
     train_ratio: float,
     validation_ratio: float,
     test_ratio: float,
+    *,
+    split_basis: str = "group_key",
+    split_components: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     sample_counts = {"train": 0, "validation": 0, "test": 0}
     group_splits: dict[str, dict[str, Any]] = {}
+    component_groups: dict[str, dict[str, Any]] = {}
     unassigned = 0
     for spawn in spawns:
         split_info = spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
@@ -2235,19 +2480,48 @@ def _split_manifest(
             continue
         sample_counts[split] += 1
         group_key = split_info.get("group_key")
+        component_key = split_info.get("split_group_key") or group_key
         if group_key:
             entry = group_splits.setdefault(
                 str(group_key),
                 {"group_key": str(group_key), "split": split, "sample_count": 0},
             )
             entry["sample_count"] += 1
+        if component_key:
+            centry = component_groups.setdefault(
+                str(component_key),
+                {
+                    "split_group_key": str(component_key),
+                    "split": split,
+                    "sample_count": 0,
+                    "group_keys": set(),
+                },
+            )
+            centry["sample_count"] += 1
+            if group_key:
+                centry["group_keys"].add(str(group_key))
     group_counts = {"train": 0, "validation": 0, "test": 0}
     for entry in group_splits.values():
         group_counts[entry["split"]] += 1
+    component_counts = {"train": 0, "validation": 0, "test": 0}
+    components_sorted = []
+    for entry in component_groups.values():
+        component_counts[entry["split"]] += 1
+        components_sorted.append(
+            {
+                "split_group_key": entry["split_group_key"],
+                "split": entry["split"],
+                "sample_count": entry["sample_count"],
+                "group_keys": sorted(entry["group_keys"]),
+            }
+        )
+    components_sorted.sort(key=lambda c: c["split_group_key"])
     groups_sorted = sorted(group_splits.values(), key=lambda g: g["group_key"])
     return {
         "schema": "bench-observation-split-manifest.v1",
         "policy": TRAINING_SPLIT_POLICY,
+        "basis": split_basis,
+        "split_components": split_components or {},
         "seed": split_seed,
         "ratios": {
             "train": train_ratio,
@@ -2257,9 +2531,13 @@ def _split_manifest(
         "sample_counts": sample_counts,
         "group_counts": group_counts,
         "group_count": len(groups_sorted),
+        "component_counts": component_counts,
+        "component_count": len(components_sorted),
         "unassigned_samples": unassigned,
         "groups": groups_sorted[:500],
         "groups_truncated": len(groups_sorted) > 500,
+        "components": components_sorted[:500],
+        "components_truncated": len(components_sorted) > 500,
         "join_field": "spawn_executions[].training_split.split",
     }
 
@@ -2329,6 +2607,8 @@ def build_training_dataset(
     train_ratio: float = 0.8,
     validation_ratio: float = 0.1,
     test_ratio: float = 0.1,
+    split_basis: str = "group_key",
+    min_rows_per_split: int = 1,
     transcript_limit: int = _WORK_TRANSCRIPT_LIMIT,
     evidence_limit: int = _WORK_DETAIL_LIMIT,
 ) -> dict[str, Any]:
@@ -2356,6 +2636,13 @@ def build_training_dataset(
     split_seed = str(split_seed).strip() if split_seed is not None else ""
     if not split_seed:
         raise ValueError("split_seed must be non-empty")
+    split_basis = str(split_basis).strip() if split_basis is not None else ""
+    if split_basis not in SPLIT_BASIS_VALUES:
+        raise ValueError(
+            f"split_basis must be one of {list(SPLIT_BASIS_VALUES)}; got {split_basis!r}"
+        )
+    if min_rows_per_split < 0:
+        raise ValueError("min_rows_per_split must be >= 0")
     train_ratio, validation_ratio, test_ratio = _normalize_split_ratios(
         train_ratio, validation_ratio, test_ratio
     )
@@ -2929,12 +3216,20 @@ def build_training_dataset(
         spawn["content_fingerprint"] = _content_fingerprint(spawn)
         spawn["ability_attribution"] = _ability_attribution(spawn)
         spawn["training_eligibility"] = _training_eligibility(spawn)
+    split_group_map, split_components = _split_group_components(
+        spawn_executions, split_basis
+    )
+    for spawn in spawn_executions:
+        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+        group_key = group.get("group_key")
         spawn["training_split"] = _training_split(
             spawn,
             split_seed,
             train_ratio,
             validation_ratio,
             test_ratio,
+            split_basis=split_basis,
+            split_group_key=split_group_map.get(str(group_key)) if group_key else None,
         )
     spawn_executions.sort(
         key=lambda r: (r["bucket"], r["created_at"], r["spawn_execution_id"])
@@ -2946,6 +3241,7 @@ def build_training_dataset(
         if row is not None
     ]
     training_rows_jsonl, training_rows_digest = _jsonl_digest(training_rows)
+    split_coverage = _split_coverage_summary(training_rows, min_rows_per_split)
 
     missing_snapshot_keys: set[tuple[str, str, str]] = set()
     for spawn in spawn_executions:
@@ -3698,6 +3994,8 @@ def build_training_dataset(
             "train_ratio": train_ratio,
             "validation_ratio": validation_ratio,
             "test_ratio": test_ratio,
+            "split_basis": split_basis,
+            "min_rows_per_split": min_rows_per_split,
             "transcript_limit": transcript_limit,
             "evidence_limit": evidence_limit,
             "digest": digest,
@@ -3733,6 +4031,8 @@ def build_training_dataset(
             "train_ratio": train_ratio,
             "validation_ratio": validation_ratio,
             "test_ratio": test_ratio,
+            "split_basis": split_basis,
+            "min_rows_per_split": min_rows_per_split,
             "transcript_limit": transcript_limit,
             "evidence_limit": evidence_limit,
         },
@@ -3869,6 +4169,7 @@ def build_training_dataset(
             "training_sample_schema": TRAINING_SAMPLE_SCHEMA,
             "training_row_schema": TRAINING_ROW_SCHEMA,
             "training_leakage_schema": TRAINING_LEAKAGE_SCHEMA,
+            "split_coverage_schema": SPLIT_COVERAGE_SCHEMA,
             "export_contract": "v16",
             "compatibility_policy": "additive fields only within the same schema string; breaking changes require a new schema string; consumers must ignore unknown fields and validate manifest/digests via validate-export",
         },
@@ -3896,7 +4197,10 @@ def build_training_dataset(
             train_ratio,
             validation_ratio,
             test_ratio,
+            split_basis=split_basis,
+            split_components=split_components,
         ),
+        "split_coverage": split_coverage,
         "ability_attribution": {
             "schema": "bench-observation-ability-attribution-summary.v1",
             "schema_version": ABILITY_ATTRIBUTION_SCHEMA,
@@ -4231,6 +4535,11 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
                 group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
                 if row.get("split") != split_info.get("split") or row.get("group_key") != group.get("group_key"):
                     bad_joins.append({"sample_key": sid, "reason": "split_or_group_mismatch"})
+                elif (
+                    row.get("split_group_key") is not None
+                    or split_info.get("split_group_key") is not None
+                ) and row.get("split_group_key") != split_info.get("split_group_key"):
+                    bad_joins.append({"sample_key": sid, "reason": "split_group_key_mismatch"})
         add("training_rows_join_consistency", not bad_joins, bad_joins[:10])
         ready_block = manifest.get("training_ready") if isinstance(manifest.get("training_ready"), dict) else {}
         if ready_block:
@@ -4239,9 +4548,19 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
 
     # Split consistency: every sample in one group_key must share a split; counts must reconcile.
     group_split: dict[str, str] = {}
+    component_split: dict[str, str] = {}
+    component_conflicts = []
+    missing_split_components = []
     split_sample_counts = {"train": 0, "validation": 0, "test": 0}
     split_group_keys: dict[str, set[str]] = {"train": set(), "validation": set(), "test": set()}
     split_conflicts = []
+    split_manifest = manifest.get("split_manifest") if isinstance(manifest.get("split_manifest"), dict) else {}
+    split_basis = str(split_manifest.get("basis") or "group_key")
+    uses_split_components = any(
+        isinstance(spawn.get("training_split"), dict)
+        and spawn.get("training_split", {}).get("split_group_key") is not None
+        for spawn in spawns
+    )
     for spawn in spawns:
         group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
         split_info = spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
@@ -4256,8 +4575,18 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
                 split_conflicts.append({"group_key": gk, "splits": [group_split[str(gk)], sp]})
             else:
                 group_split[str(gk)] = sp
+        if uses_split_components or split_basis != "group_key":
+            ck = split_info.get("split_group_key")
+            if not ck:
+                missing_split_components.append(str(spawn.get("spawn_execution_id")))
+            else:
+                if str(ck) in component_split and component_split[str(ck)] != sp:
+                    component_conflicts.append({"split_group_key": ck, "splits": [component_split[str(ck)], sp]})
+                else:
+                    component_split[str(ck)] = sp
     add("split_group_consistency", not split_conflicts, split_conflicts[:10])
-    split_manifest = manifest.get("split_manifest") if isinstance(manifest.get("split_manifest"), dict) else {}
+    if uses_split_components or split_basis != "group_key":
+        add("split_component_consistency", not component_conflicts and not missing_split_components, {"conflicts": component_conflicts[:10], "missing": missing_split_components[:10]})
     if split_manifest:
         add("split_sample_counts", split_manifest.get("sample_counts") == split_sample_counts, {"actual": split_sample_counts, "manifest": split_manifest.get("sample_counts")})
         expected_group_counts = {k: len(v) for k, v in split_group_keys.items()}
@@ -4349,6 +4678,25 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
             add("training_leakage_reconciles", False, "training_rows unavailable")
     elif rows is not None:
         warnings.append("manifest has no training_leakage block (legacy export)")
+
+    # Split coverage diagnostics reconciliation (warnings only, never invalid by emptiness).
+    coverage = manifest.get("split_coverage")
+    if isinstance(coverage, dict):
+        if rows is not None:
+            try:
+                min_rows = int(coverage.get("minimum_rows_per_split"))
+                if min_rows < 0:
+                    raise ValueError("min_rows_per_split must be >= 0")
+                expected_coverage = _split_coverage_summary(rows, min_rows)
+                add("split_coverage_reconciles", coverage == expected_coverage)
+                for warning in expected_coverage.get("warnings") or []:
+                    warnings.append(str(warning))
+            except (TypeError, ValueError) as exc:
+                add("split_coverage_reconciles", False, str(exc))
+        else:
+            add("split_coverage_reconciles", False, "training_rows unavailable")
+    elif rows is not None:
+        warnings.append("manifest has no split_coverage block (legacy export)")
     add("manifest_schema_present", isinstance(manifest.get("schema"), str) and bool(manifest.get("schema")), manifest.get("schema"))
     add("contract_version_present", isinstance(manifest.get("contract_version"), dict) and bool(manifest.get("contract_version", {}).get("export_contract")))
     failed = [c["name"] for c in checks if not c["ok"]]
@@ -4363,6 +4711,618 @@ def validate_training_export(export_dir: str | Path) -> dict[str, Any]:
         "warnings": warnings,
     }
 
+MERGE_FILE_SPECS = (
+    ("records", "records", ("record_id",)),
+    ("decisions", "decisions", ("decision_id",)),
+    ("ability_snapshots", "ability_snapshots", ("ability_id", "version", "digest")),
+    ("ability_lineage", "ability_lineage", ("relation_id",)),
+    ("spawn_executions", "spawn_executions", ("spawn_execution_id",)),
+    ("training_rows", "training_rows", ("sample_key",)),
+)
+MERGE_SUMMARY_KEYS = ("tenant_id", "domain", "bucket")
+
+
+def _merge_record_key(record: dict[str, Any], fields: tuple[str, ...]) -> str:
+    parts = []
+    for field in fields:
+        value = record.get(field)
+        if value in (None, ""):
+            raise ValueError(f"merge row missing key field {field!r}: {record.get('schema')}")
+        parts.append(str(value))
+    return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+
+
+def _merge_jsonl_rows(
+    base_rows: list[dict[str, Any]],
+    delta_rows: list[dict[str, Any]],
+    *,
+    file_key: str,
+    key_fields: tuple[str, ...],
+    on_conflict: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for record in base_rows:
+        merged[_merge_record_key(record, key_fields)] = record
+    added = 0
+    deduped = 0
+    replaced = 0
+    for record in delta_rows:
+        key = _merge_record_key(record, key_fields)
+        if key not in merged:
+            merged[key] = record
+            added += 1
+            continue
+        if merged[key] == record:
+            deduped += 1
+            continue
+        if on_conflict == "delta":
+            merged[key] = record
+            replaced += 1
+            continue
+        raise ValueError(
+            f"merge conflict in {file_key} for key {key}: content differs "
+            "(use on_conflict='delta' to replace explicitly)"
+        )
+    ordered = [merged[key] for key in sorted(merged)]
+    return ordered, {
+        "base_rows": len(base_rows),
+        "delta_rows": len(delta_rows),
+        "added": added,
+        "deduped": deduped,
+        "replaced": replaced,
+        "merged_rows": len(ordered),
+    }
+
+
+def merge_training_exports(
+    base_dir: str | Path,
+    delta_dir: str | Path,
+    out_dir: str | Path,
+    *,
+    generated_at: Optional[str] = None,
+    allow_unrelated: bool = False,
+    on_conflict: str = "error",
+) -> dict[str, Any]:
+    """Materialize a merged training dataset from a base and incremental delta.
+
+    Both source exports are validated first. The delta must explicitly declare
+    ``dataset_versioning.parent_dataset_id == base.dataset_id`` unless
+    ``allow_unrelated=True``. Rows are merged by the documented row keys,
+    decision summaries are recomputed from merged records/decisions, and the
+    merged manifest's validated blocks (counts/digests/training readiness/split
+    assignment/leakage/coverage) are recomputed deterministically. Blocks that
+    cannot be recomputed without re-querying source facts are omitted and
+    listed explicitly in ``merge_provenance.omitted_manifest_blocks``.
+    """
+    if on_conflict not in ("error", "delta"):
+        raise ValueError("on_conflict must be 'error' or 'delta'")
+    base_path = Path(base_dir)
+    delta_path = Path(delta_dir)
+    base_validation = validate_training_export(base_path)
+    delta_validation = validate_training_export(delta_path)
+    if not base_validation.get("valid"):
+        raise ValueError(f"base export invalid: {base_validation.get('failed_checks')}")
+    if not delta_validation.get("valid"):
+        raise ValueError(f"delta export invalid: {delta_validation.get('failed_checks')}")
+    base_manifest = json.loads((base_path / "manifest.json").read_text(encoding="utf-8"))
+    delta_manifest = json.loads((delta_path / "manifest.json").read_text(encoding="utf-8"))
+    base_id = str(base_manifest.get("dataset_id") or "")
+    delta_id = str(delta_manifest.get("dataset_id") or "")
+    delta_versioning = (
+        delta_manifest.get("dataset_versioning")
+        if isinstance(delta_manifest.get("dataset_versioning"), dict)
+        else {}
+    )
+    base_versioning = (
+        base_manifest.get("dataset_versioning")
+        if isinstance(base_manifest.get("dataset_versioning"), dict)
+        else {}
+    )
+    delta_parent = delta_versioning.get("parent_dataset_id")
+    parent_chain_verified = bool(delta_parent and str(delta_parent) == base_id)
+    if not parent_chain_verified and not allow_unrelated:
+        raise ValueError(
+            "parent chain mismatch: delta dataset_versioning.parent_dataset_id="
+            f"{delta_parent!r} != base dataset_id={base_id!r} "
+            "(pass allow_unrelated=True to merge anyway)"
+        )
+    base_split = base_manifest.get("split_manifest") if isinstance(base_manifest.get("split_manifest"), dict) else {}
+    delta_split = delta_manifest.get("split_manifest") if isinstance(delta_manifest.get("split_manifest"), dict) else {}
+    base_config = {
+        "seed": base_split.get("seed"),
+        "ratios": base_split.get("ratios"),
+        "basis": base_split.get("basis", "group_key"),
+    }
+    delta_config = {
+        "seed": delta_split.get("seed"),
+        "ratios": delta_split.get("ratios"),
+        "basis": delta_split.get("basis", "group_key"),
+    }
+    if base_split and delta_split and base_config != delta_config:
+        raise ValueError(
+            f"split_config_mismatch: base={base_config} delta={delta_config}"
+        )
+    base_tenant = base_manifest.get("tenant_id")
+    delta_tenant = delta_manifest.get("tenant_id")
+    if base_tenant and delta_tenant and base_tenant != delta_tenant:
+        raise ValueError(f"tenant_mismatch: base={base_tenant} delta={delta_tenant}")
+    tenant_id = str(base_tenant or delta_tenant or "finddata")
+
+    def _file_path(root: Path, manifest: dict[str, Any], file_key: str) -> Path:
+        files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        name = files.get(file_key) or f"{file_key}.jsonl"
+        return root / str(name)
+
+    spec_by_key = {spec[0]: spec for spec in MERGE_FILE_SPECS}
+
+    def _read_pair(file_key: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        _, manifest_file_key, _ = spec_by_key[file_key]
+        return (
+            _read_jsonl_records(_file_path(base_path, base_manifest, manifest_file_key)),
+            _read_jsonl_records(_file_path(delta_path, delta_manifest, manifest_file_key)),
+        )
+
+    merged_rows_by_file: dict[str, list[dict[str, Any]]] = {}
+    merge_counts: dict[str, Any] = {}
+    for file_key in ("records", "decisions", "ability_snapshots", "ability_lineage"):
+        _, _, keys = spec_by_key[file_key]
+        base_rows, delta_rows = _read_pair(file_key)
+        merged_rows, stats = _merge_jsonl_rows(
+            base_rows,
+            delta_rows,
+            file_key=file_key,
+            key_fields=keys,
+            on_conflict=on_conflict,
+        )
+        merged_rows_by_file[file_key] = merged_rows
+        merge_counts[file_key] = stats
+
+    records = merged_rows_by_file["records"]
+    decisions = merged_rows_by_file["decisions"]
+    decision_summaries = _build_decision_summaries(
+        decisions, records, tenant_id=tenant_id
+    )
+    ability_snapshots = merged_rows_by_file["ability_snapshots"]
+    ability_lineage = merged_rows_by_file["ability_lineage"]
+
+    # Incremental deltas may not include older ability snapshots/lineage rows, so
+    # their spawn-derived ability_domains/ability_lineage_families can carry a
+    # transient missing_snapshot/unrooted context. Reconcile both sides against
+    # the merged snapshot + lineage set before conflict checks.
+    snapshot_index: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for snapshot in ability_snapshots:
+        if not isinstance(snapshot, dict):
+            continue
+        key = (
+            str(snapshot.get("ability_id") or ""),
+            str(snapshot.get("version") or ""),
+            str(snapshot.get("digest") or ""),
+        )
+        snapshot_index[key] = snapshot
+    base_spawns, delta_spawns = _read_pair("spawn_executions")
+    version_keys: set[str] = set()
+    for snapshot in ability_snapshots:
+        if isinstance(snapshot, dict):
+            version_key = _ability_version_key_from_ref(snapshot)
+            if version_key:
+                version_keys.add(version_key)
+    for spawn in base_spawns + delta_spawns:
+        if not isinstance(spawn, dict):
+            continue
+        for ability in spawn.get("abilities") if isinstance(spawn.get("abilities"), list) else []:
+            version_key = _ability_version_key_from_ref(ability)
+            if version_key:
+                version_keys.add(version_key)
+    lineage_family_index, _ = _ability_lineage_family_index(version_keys, ability_lineage)
+
+    def _reconcile_spawn_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        reconciled: list[dict[str, Any]] = []
+        changed = 0
+        for row in rows:
+            updated = dict(row)
+            domains = _ability_domains(updated, snapshot_index)
+            families = _ability_lineage_families(updated, lineage_family_index)
+            if (
+                updated.get("ability_domains") != domains
+                or updated.get("ability_lineage_families") != families
+            ):
+                changed += 1
+            updated["ability_domains"] = domains
+            updated["ability_lineage_families"] = families
+            reconciled.append(updated)
+        return reconciled, changed
+
+    base_spawns, base_reconciled = _reconcile_spawn_rows(base_spawns)
+    delta_spawns, delta_reconciled = _reconcile_spawn_rows(delta_spawns)
+    _, _, spawn_keys = spec_by_key["spawn_executions"]
+    spawn_executions, spawn_stats = _merge_jsonl_rows(
+        base_spawns,
+        delta_spawns,
+        file_key="spawn_executions",
+        key_fields=spawn_keys,
+        on_conflict=on_conflict,
+    )
+    spawn_stats["ability_context_reconciled_rows"] = {
+        "base": base_reconciled,
+        "delta": delta_reconciled,
+    }
+    merged_rows_by_file["spawn_executions"] = spawn_executions
+    merge_counts["spawn_executions"] = spawn_stats
+
+    base_training_rows, delta_training_rows = _read_pair("training_rows")
+    merged_spawn_by_key = {
+        str(spawn.get("spawn_execution_id")): spawn
+        for spawn in spawn_executions
+        if spawn.get("spawn_execution_id") not in (None, "")
+    }
+
+    def _reconcile_training_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        reconciled: list[dict[str, Any]] = []
+        changed = 0
+        for row in rows:
+            updated = dict(row)
+            spawn = merged_spawn_by_key.get(str(updated.get("sample_key") or ""))
+            if isinstance(spawn, dict):
+                domains = list(spawn.get("ability_domains") or [])
+                families = list(spawn.get("ability_lineage_families") or [])
+                if (
+                    updated.get("ability_domains") != domains
+                    or updated.get("ability_lineage_families") != families
+                ):
+                    changed += 1
+                updated["ability_domains"] = domains
+                updated["ability_lineage_families"] = families
+            reconciled.append(updated)
+        return reconciled, changed
+
+    base_training_rows, base_rows_reconciled = _reconcile_training_rows(base_training_rows)
+    delta_training_rows, delta_rows_reconciled = _reconcile_training_rows(delta_training_rows)
+    _, _, row_keys = spec_by_key["training_rows"]
+    training_rows, row_stats = _merge_jsonl_rows(
+        base_training_rows,
+        delta_training_rows,
+        file_key="training_rows",
+        key_fields=row_keys,
+        on_conflict=on_conflict,
+    )
+    row_stats["ability_context_reconciled_rows"] = {
+        "base": base_rows_reconciled,
+        "delta": delta_rows_reconciled,
+    }
+    merged_rows_by_file["training_rows"] = training_rows
+    merge_counts["training_rows"] = row_stats
+    merged_rows_by_file["decision_summaries"] = decision_summaries
+    merge_counts["decision_summaries"] = {
+        "base_rows": (
+            base_manifest.get("counts", {}).get("decision_summaries", 0)
+            if isinstance(base_manifest.get("counts"), dict)
+            else 0
+        ),
+        "delta_rows": (
+            delta_manifest.get("counts", {}).get("decision_summaries", 0)
+            if isinstance(delta_manifest.get("counts"), dict)
+            else 0
+        ),
+        "added": len(decision_summaries),
+        "deduped": 0,
+        "replaced": 0,
+        "merged_rows": len(decision_summaries),
+        "recomputed_from_merged_records_and_decisions": True,
+    }
+
+    jsonl_by_file: dict[str, str] = {}
+    digest_by_file: dict[str, str] = {}
+    for key, rows in merged_rows_by_file.items():
+        text, sha = _jsonl_digest(rows)
+        jsonl_by_file[key] = text
+        digest_by_file[f"{key}_jsonl"] = sha
+
+    # Recompute validated training readiness / split / diagnostics blocks.
+    exclusion_counts: dict[str, int] = {}
+    tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    single_tier_counts = {"complete": 0, "partial": 0, "unusable": 0}
+    flag_counts = {flag: 0 for flag in TRAINING_SAMPLE_FLAGS}
+    attribution_scope_counts = {
+        "single_ability_attributable": 0,
+        "multi_ability_unattributed": 0,
+    }
+    for spawn in spawn_executions:
+        eligibility = spawn.get("training_eligibility") if isinstance(spawn.get("training_eligibility"), dict) else {}
+        for reason in eligibility.get("exclusion_reasons") or []:
+            exclusion_counts[str(reason)] = exclusion_counts.get(str(reason), 0) + 1
+        attribution = spawn.get("ability_attribution") if isinstance(spawn.get("ability_attribution"), dict) else {}
+        scope = attribution.get("scope")
+        if scope == "single_ability":
+            attribution_scope_counts["single_ability_attributable"] += 1
+        else:
+            attribution_scope_counts["multi_ability_unattributed"] += 1
+        sample = spawn.get("training_sample") if isinstance(spawn.get("training_sample"), dict) else {}
+        tier = str(sample.get("tier") or "unusable")
+        if tier not in tier_counts:
+            tier = "unusable"
+        tier_counts[tier] += 1
+        if sample.get("single_ability") is True:
+            single_tier_counts[tier] += 1
+        for flag in sample.get("flags") if isinstance(sample.get("flags"), list) else []:
+            if flag in flag_counts:
+                flag_counts[flag] += 1
+    rows_by_split = {"train": 0, "validation": 0, "test": 0}
+    rows_by_ability_version: dict[str, int] = {}
+    for row in training_rows:
+        split = row.get("split")
+        if split in rows_by_split:
+            rows_by_split[split] += 1
+        ability = row.get("ability") if isinstance(row.get("ability"), dict) else {}
+        if ability.get("ability_id") and ability.get("version"):
+            key = f"{ability['ability_id']}@{ability['version']}"
+            rows_by_ability_version[key] = rows_by_ability_version.get(key, 0) + 1
+    base_ready = base_manifest.get("training_ready") if isinstance(base_manifest.get("training_ready"), dict) else {}
+    training_ready = {
+        "schema": base_ready.get("schema") or "bench-observation-training-ready.v1",
+        "policy": TRAINING_READY_POLICY,
+        "eligible_count": len(training_rows),
+        "excluded_count": sum(
+            1
+            for spawn in spawn_executions
+            if not (
+                isinstance(spawn.get("training_eligibility"), dict)
+                and spawn["training_eligibility"].get("eligible") is True
+            )
+        ),
+        "exclusion_reason_counts": dict(sorted(exclusion_counts.items())),
+        "rows_count": len(training_rows),
+        "rows_by_split": rows_by_split,
+        "rows_by_ability_version": dict(sorted(rows_by_ability_version.items())),
+        "join_key": "sample_key == spawn_execution_id",
+        "spawn_eligibility_field": "spawn_executions[].training_eligibility",
+        "row_schema": TRAINING_ROW_SCHEMA,
+        "rows_file": "training_rows.jsonl",
+        "rows_digest": digest_by_file["training_rows_jsonl"],
+        "note": "merged export: training_rows.jsonl contains the union of eligible rows from base and delta by sample_key",
+    }
+    seed = base_split.get("seed") or "bench-obs-default-v1"
+    ratios = base_split.get("ratios") if isinstance(base_split.get("ratios"), dict) else {}
+    train_ratio = float(ratios.get("train", 0.8))
+    validation_ratio = float(ratios.get("validation", 0.1))
+    test_ratio = float(ratios.get("test", 0.1))
+    basis = str(base_config.get("basis") or "group_key")
+    split_manifest = _split_manifest(
+        spawn_executions,
+        seed,
+        train_ratio,
+        validation_ratio,
+        test_ratio,
+        split_basis=basis,
+        split_components=base_split.get("split_components") if isinstance(base_split.get("split_components"), dict) else {},
+    )
+    base_coverage = base_manifest.get("split_coverage") if isinstance(base_manifest.get("split_coverage"), dict) else {}
+    delta_coverage = delta_manifest.get("split_coverage") if isinstance(delta_manifest.get("split_coverage"), dict) else {}
+    min_rows = int(
+        base_coverage.get("minimum_rows_per_split", delta_coverage.get("minimum_rows_per_split", 1))
+    )
+    split_coverage = _split_coverage_summary(training_rows, min_rows)
+
+    merged_counts = dict(base_manifest.get("counts") or {})
+    for file_key, rows in merged_rows_by_file.items():
+        merged_counts[file_key] = len(rows)
+    merged_counts.update(
+        {
+            "records": len(records),
+            "decisions": len(decisions),
+            "decision_summaries": len(decision_summaries),
+            "ability_snapshots": len(ability_snapshots),
+            "spawn_executions": len(spawn_executions),
+            "ability_lineage": len(ability_lineage),
+            "training_rows": len(training_rows),
+        }
+    )
+    # Recompute simple record/decision breakdowns from merged rows.
+    by_domain: dict[str, int] = {}
+    by_ability: dict[str, int] = {}
+    by_quality: dict[str, int] = {}
+    by_metric: dict[str, int] = {}
+    gap_counts: dict[str, int] = {}
+    complete_records = 0
+    incomplete_records = 0
+    for rec in records:
+        by_domain[rec.get("domain")] = by_domain.get(rec.get("domain"), 0) + 1
+        ability = rec.get("ability")
+        by_ability[ability] = by_ability.get(ability, 0) + 1
+        quality = (rec.get("label") or {}).get("quality_status")
+        by_quality[quality] = by_quality.get(quality, 0) + 1
+        metric = (rec.get("metric") or {}).get("definition_id")
+        by_metric[metric] = by_metric.get(metric, 0) + 1
+        if (rec.get("time") or {}).get("bucket_complete"):
+            complete_records += 1
+        else:
+            incomplete_records += 1
+        for gap in (rec.get("label") or {}).get("quality_gaps") or []:
+            gap_counts[str(gap)] = gap_counts.get(str(gap), 0) + 1
+    decisions_by_domain: dict[str, int] = {}
+    decisions_by_type: dict[str, int] = {}
+    for decision in decisions:
+        domain = str(decision.get("domain") or "unknown")
+        decisions_by_domain[domain] = decisions_by_domain.get(domain, 0) + 1
+        dtype = str(decision.get("decision_type") or "unknown")
+        decisions_by_type[dtype] = decisions_by_type.get(dtype, 0) + 1
+    merged_counts.update(
+        {
+            "by_domain": dict(sorted(by_domain.items())),
+            "by_ability": dict(sorted(by_ability.items())),
+            "by_quality_status": dict(sorted(by_quality.items())),
+            "by_metric": dict(sorted(by_metric.items())),
+            "quality_gaps": dict(sorted(gap_counts.items())),
+            "complete_records": complete_records,
+            "incomplete_records": incomplete_records,
+            "decisions_by_domain": dict(sorted(decisions_by_domain.items())),
+            "decisions_by_type": dict(sorted(decisions_by_type.items())),
+        }
+    )
+    for skipped_key in (
+        "skipped_by_quality",
+        "skipped_by_domain",
+        "skipped_incomplete",
+        "decisions_skipped_incomplete",
+        "decisions_skipped_since",
+        "decisions_invalid_skipped",
+        "ability_snapshots_skipped_since",
+        "ability_lineage_skipped_since",
+        "spawn_executions_skipped_incomplete",
+        "spawn_executions_skipped_since",
+        "spawn_executions_invalid_skipped",
+    ):
+        base_value = (base_manifest.get("counts") or {}).get(skipped_key)
+        if isinstance(base_value, int):
+            delta_value = (delta_manifest.get("counts") or {}).get(skipped_key)
+            merged_counts[skipped_key] = base_value + (delta_value if isinstance(delta_value, int) else 0)
+
+    generated_dt = _parse_iso(generated_at) if generated_at else datetime.now(timezone.utc)
+    if generated_dt.tzinfo is None:
+        generated_dt = generated_dt.replace(tzinfo=timezone.utc)
+    merge_seed_payload = {
+        "base_dataset_id": base_id,
+        "delta_dataset_id": delta_id,
+        "base_digest": base_manifest.get("digest"),
+        "delta_digest": delta_manifest.get("digest"),
+        "merged_digests": digest_by_file,
+        "split_seed": seed,
+        "split_basis": basis,
+        "ratios": {"train": train_ratio, "validation": validation_ratio, "test": test_ratio},
+        "min_rows_per_split": min_rows,
+    }
+    merged_dataset_id = "obs-train-" + hashlib.sha256(
+        json.dumps(merge_seed_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    merged_manifest = copy.deepcopy(base_manifest)
+    for stale_key in (
+        "ability_summary",
+        "ability_version_comparability",
+        "truncation_preservation",
+        "decision_audit",
+        "ability_audit",
+        "decision_join",
+        "ability_join",
+        "catalogs",
+    ):
+        merged_manifest.pop(stale_key, None)
+    merged_manifest.update(
+        {
+            "schema": TRAINING_MANIFEST_SCHEMA,
+            "dataset_id": merged_dataset_id,
+            "generated_at": iso_utc(generated_dt),
+            "tenant_id": tenant_id,
+            "counts": merged_counts,
+            "files": {
+                "records": "records.jsonl",
+                "decisions": "decisions.jsonl",
+                "decision_summaries": "decision_summaries.jsonl",
+                "ability_snapshots": "ability_snapshots.jsonl",
+                "spawn_executions": "spawn_executions.jsonl",
+                "ability_lineage": "ability_lineage.jsonl",
+                "training_rows": "training_rows.jsonl",
+                "manifest": "manifest.json",
+            },
+            "digest": {
+                "algorithm": "sha256",
+                **digest_by_file,
+            },
+            "training_ready": training_ready,
+            "split_manifest": split_manifest,
+            "split_coverage": split_coverage,
+            "content_dedupe": _content_dedupe_summary(spawn_executions),
+            "training_leakage": _training_leakage_summary(training_rows),
+            "ability_attribution": {
+                "schema": "bench-observation-ability-attribution-summary.v1",
+                "schema_version": ABILITY_ATTRIBUTION_SCHEMA,
+                "scope_counts": attribution_scope_counts,
+                "multi_ability_policy": "multi-ability spawns are execution-level only; they are excluded from training_rows and never attributed to a single ability without per-ability observations",
+                "field": "spawn_executions[].ability_attribution",
+            },
+            "ability_training_quality": {
+                "merge_note": "merged export recomputes only validator-checked training sample counts; full per-harness/domain/version matrices remain on the source dataset manifests",
+                "training_sample_policy": TRAINING_SAMPLE_POLICY,
+                "training_samples": {
+                    "tier_counts": dict(sorted(tier_counts.items())),
+                    "single_ability_tier_counts": dict(sorted(single_tier_counts.items())),
+                    "flag_counts": dict(sorted(flag_counts.items())),
+                },
+            },
+            "dataset_versioning": {
+                **base_versioning,
+                "export_mode": "merged",
+                "merged_from": [base_id, delta_id],
+                "parent_dataset_id": delta_parent,
+                "merge_policy": {
+                    "row_keys": {**INCREMENTAL_EXPORT_POLICY["row_keys"], "decision_summaries": "(tenant_id, domain, bucket) recomputed from merged decisions+records"},
+                    "conflict_policy": on_conflict,
+                    "parent_chain_verified": parent_chain_verified,
+                },
+            },
+            "merge_provenance": {
+                "schema": "bench-observation-training-merge.v1",
+                "base_dataset_id": base_id,
+                "delta_dataset_id": delta_id,
+                "delta_export_mode": delta_versioning.get("export_mode"),
+                "delta_parent_dataset_id": delta_parent,
+                "parent_chain_verified": parent_chain_verified,
+                "allow_unrelated": bool(allow_unrelated),
+                "split_config_verified": bool(not base_split or not delta_split or base_config == delta_config),
+                "conflict_policy": on_conflict,
+                "row_merge_counts": merge_counts,
+                "decision_summaries_recomputed": True,
+                "recomputed_manifest_blocks": [
+                    "counts",
+                    "digest",
+                    "training_ready",
+                    "split_manifest",
+                    "split_coverage",
+                    "content_dedupe",
+                    "training_leakage",
+                    "ability_attribution.scope_counts",
+                    "ability_training_quality.training_samples (tier/single-tier/flag counts only)",
+                ],
+                "omitted_manifest_blocks": [
+                    "ability_summary",
+                    "ability_version_comparability",
+                    "truncation_preservation",
+                    "decision_audit",
+                    "ability_audit",
+                    "decision_join",
+                    "ability_join",
+                    "catalogs",
+                    "ability_training_quality per-harness/domain/version matrices",
+                ],
+                "omitted_blocks_note": "not recomputable without re-querying source facts; inspect the source base/delta manifests or re-run export-training over the full date range when full aggregate matrices are required",
+            },
+        }
+    )
+    dataset = {
+        "manifest": merged_manifest,
+        "records": records,
+        "jsonl": jsonl_by_file["records"],
+        "decisions": decisions,
+        "decisions_jsonl": jsonl_by_file["decisions"],
+        "decision_summaries": decision_summaries,
+        "decision_summaries_jsonl": jsonl_by_file["decision_summaries"],
+        "ability_snapshots": ability_snapshots,
+        "ability_snapshots_jsonl": jsonl_by_file["ability_snapshots"],
+        "spawn_executions": spawn_executions,
+        "spawn_executions_jsonl": jsonl_by_file["spawn_executions"],
+        "ability_lineage": ability_lineage,
+        "ability_lineage_jsonl": jsonl_by_file["ability_lineage"],
+        "training_rows": training_rows,
+        "training_rows_jsonl": jsonl_by_file["training_rows"],
+    }
+    written = write_training_dataset(dataset, out_dir)
+    validation = validate_training_export(written["out_dir"])
+    return {
+        **written,
+        "manifest": merged_manifest,
+        "merge_provenance": merged_manifest["merge_provenance"],
+        "validation": validation,
+    }
+
+
 __all__ = [
     "DEFAULT_QUALITY_STATUSES",
     "DOMAIN_ABILITIES",
@@ -4375,7 +5335,9 @@ __all__ = [
     "TRAINING_RECORD_SCHEMA",
     "TRAINING_ROW_SCHEMA",
     "TRAINING_VALIDATION_SCHEMA",
+    "SPLIT_COVERAGE_SCHEMA",
     "build_training_dataset",
     "write_training_dataset",
     "validate_training_export",
+    "merge_training_exports",
 ]
