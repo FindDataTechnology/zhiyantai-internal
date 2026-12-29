@@ -32,7 +32,7 @@ from ..evaluators.tide import (
 )
 
 COLLECTOR_ID = "tide"
-COLLECTOR_VERSION = "0.1.0"
+COLLECTOR_VERSION = "0.2.0"
 CATALOG_ID = "tide-observation"
 
 OWNER = {"domain_id": "tide", "workspace_id": "tide-exec", "owner": "tide-team"}
@@ -285,17 +285,42 @@ def collect_tide(
     with source_conn.cursor() as cur:
         cur.execute(
             """
-            SELECT session_id, task_id, closed_at, close_reason
+            SELECT session_id, task_id, opened_at, closed_at, close_reason
             FROM session_budget
-            WHERE closed_at IS NOT NULL AND closed_at > %s AND closed_at < %s
+            WHERE closed_at IS NOT NULL
+              AND ((closed_at > %s AND closed_at < %s) OR closed_at < opened_at)
             ORDER BY closed_at, session_id
             """,
             (last_closed, until_ms),
         )
         closed_rows = cur.fetchall()
+    # Corrupt source rows with closed_at < opened_at are fetched every run so
+    # a late-inserted bad row can never look like an open session; skip ones
+    # whose invalid-bounds close fact was already recorded.
+    invalid_ids = {
+        f"tide.session_closed:{row['session_id']}:{int(row['closed_at'])}"
+        for row in closed_rows
+        if int(row["closed_at"]) < int(row["opened_at"])
+    }
+    if invalid_ids:
+        with obs_conn.cursor() as cur:
+            cur.execute(
+                "SELECT fact_id FROM obs_fact_events WHERE tenant_id = %s AND fact_id = ANY(%s)",
+                (tenant_id, sorted(invalid_ids)),
+            )
+            existing_invalid_ids = {row["fact_id"] for row in cur.fetchall()}
+        closed_rows = [
+            row
+            for row in closed_rows
+            if f"tide.session_closed:{row['session_id']}:{int(row['closed_at'])}" not in existing_invalid_ids
+        ]
     max_closed = last_closed
+    invalid_bounds_closed = 0
     for row in closed_rows:
         closed_ms = int(row["closed_at"])
+        opened_ms = int(row["opened_at"])
+        if closed_ms < opened_ms:
+            invalid_bounds_closed += 1
         sid = str(row["session_id"])
         task_id = str(row["task_id"] or "")
         fact = _base_fact(
@@ -319,6 +344,7 @@ def collect_tide(
         counts["session_closed"] += 1
         max_closed = max(max_closed, closed_ms)
     source_counts["sessions_closed"] = len(closed_rows)
+    source_counts["sessions_closed_invalid_bounds"] = invalid_bounds_closed
     if max_closed > last_closed:
         store.set_checkpoint(
             obs_conn,

@@ -465,6 +465,61 @@ def test_done_cards_aligned_equals_done_cards_for_complete_days(temp_db):
                 assert len(rows) == 1 and rows[0]["value"] == 1.0
 
 
+def test_collect_tide_reconciles_late_invalid_session_bounds(temp_db):
+    day = date(2026, 12, 20)
+    start = day_start_ms(day)
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO task_events (task_id, attempt, kind, detail, at) VALUES (%s,%s,%s,%s,%s)",
+                ("task-valid", 1, "task.transition", Jsonb({"from": "running", "to": "done"}), start + 10 * 3_600_000),
+            )
+            cur.execute(
+                "INSERT INTO session_budget (session_id, task_id, opened_at, closed_at, close_reason) VALUES (%s,%s,%s,%s,%s)",
+                ("s-valid", "task-valid", start + 3_600_000, start + 2 * 3_600_000, "settle"),
+            )
+        conn.commit()
+    with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as obs_conn:
+        with psycopg.connect(temp_db["dsn"], row_factory=dict_row) as source_conn:
+            obs_catalog.publish_seed_catalog(obs_conn)
+            first = collect_tide(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=1,
+                end_date=day.isoformat(),
+                now_ms=start + DAY_MS + 9 * 3_600_000,
+            )
+            assert first["facts"]["source_rows_seen"]["sessions_closed"] == 1
+            assert first["facts"]["source_rows_seen"]["sessions_closed_invalid_bounds"] == 0
+            # A corrupt session inserted after the closed watermark advanced
+            # must still be reconciled, not left looking like an open session.
+            with source_conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO session_budget (session_id, task_id, opened_at, closed_at, close_reason) VALUES (%s,%s,%s,%s,%s)",
+                    ("s-corrupt", "task-valid", start + 4 * 3_600_000, 200, "settle"),
+                )
+            source_conn.commit()
+            second = collect_tide(
+                obs_conn,
+                source_conn,
+                tenant_id="finddata",
+                days=1,
+                end_date=day.isoformat(),
+                now_ms=start + DAY_MS + 11 * 3_600_000,
+            )
+            assert second["facts"]["source_rows_seen"]["sessions_closed_invalid_bounds"] == 1
+            assert second["snapshots"]["inserted"] == 0
+            rows = obs_query.list_snapshots(
+                obs_conn,
+                definition_id="tide.harness_minutes",
+                from_date=day.isoformat(),
+                to_date=day.isoformat(),
+                tenant_id="finddata",
+            )
+            assert len(rows) == 1 and rows[0]["value"] == 60
+
+
 def test_collect_facet_metrics_reuses_platform_catalog_and_merges_catalogs(temp_db, tmp_path):
     platform_catalog = (
         Path(__file__).resolve().parents[1]
