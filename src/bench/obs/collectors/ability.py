@@ -15,6 +15,7 @@ missing table is reported as an explicit gap and marks the run degraded.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -322,7 +323,8 @@ def collect_ability(
                 cur.execute(
                     """
                     SELECT id, mount_id, agent_id, task_id, session_id, harness, model, mode,
-                           ability_count, ability_set_digest, abilities, runtime, task, created_at
+                           ability_count, ability_set_digest, abilities, runtime, task, created_at,
+                           outcome, duration_ms, tokens, cost_usd, turn_count, finished_at, error
                     FROM packs.ability_spawn_executions
                     ORDER BY created_at, id
                     """
@@ -366,7 +368,26 @@ def collect_ability(
                 runtime = _parse_json(row["runtime"])
                 task = _parse_json(row["task"])
                 bucket = datetime.fromtimestamp(created_ms / 1000.0, tz=timezone.utc).astimezone(SH_TZ).date().isoformat()
-                fact_id = f"ability:spawn_execution:{execution_id}"
+                outcome = row.get("outcome")
+                duration_ms = row.get("duration_ms")
+                tokens = row.get("tokens")
+                cost_usd = row.get("cost_usd")
+                turn_count = row.get("turn_count")
+                finished_at = row.get("finished_at")
+                error = row.get("error")
+                # The source row is mutable at the outcome boundary (snapshot
+                # at spawn, outcome/cost later). Keep the spawn-time fact stable
+                # and emit a distinct revision fact once outcome metrics exist,
+                # so ON CONFLICT DO NOTHING never freezes an outcome-less row.
+                outcome_signature = ""
+                if outcome is not None or finished_at is not None or error is not None:
+                    raw_sig = json.dumps(
+                        [outcome, duration_ms, tokens, cost_usd, turn_count, finished_at, error],
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    outcome_signature = ":" + hashlib.sha1(raw_sig.encode("utf-8")).hexdigest()[:12]
+                fact_id = f"ability:spawn_execution:{execution_id}{outcome_signature}"
                 produced.append(
                     _base_fact(
                         tenant_id=tenant_id,
@@ -382,6 +403,7 @@ def collect_ability(
                             "harness": str(row["harness"] or "unknown"),
                             "mode": str(row["mode"] or "spawn"),
                             "ability_count": int(row["ability_count"] or 0),
+                            "outcome": str(outcome) if outcome is not None else "pending",
                         },
                         payload={
                             "execution_id": execution_id,
@@ -397,6 +419,13 @@ def collect_ability(
                             "abilities": abilities,
                             "runtime": runtime if isinstance(runtime, dict) else {},
                             "task": task if isinstance(task, dict) else None,
+                            "outcome": outcome,
+                            "duration_ms": duration_ms,
+                            "tokens": tokens,
+                            "cost_usd": cost_usd,
+                            "turn_count": turn_count,
+                            "finished_at": finished_at,
+                            "error": error,
                             "created_at_ms": created_ms,
                             "bucket": bucket,
                         },

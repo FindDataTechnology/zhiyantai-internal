@@ -9,6 +9,8 @@ gateway identity headers.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 import psycopg
@@ -17,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from src.bench.obs import export as obs_export
 from src.bench.obs import query as obs_query
 from src.bench.obs import store
+from src.bench.obs import training_loop as obs_training_loop
 from src.bench.obs.contracts import API_SCHEMA
 from src.web import obs_tenant
 from src.web.auth.deps import User, get_current_user, require_scope
@@ -236,3 +239,83 @@ def get_export_training(
         "ability_lineage": dataset["ability_lineage"],
         "training_rows": dataset["training_rows"],
     }
+
+
+# ---------------------------------------------------------------------------
+# Training-loop read-only surface (`/api/v1/obs/training-loop*`)
+#
+# These endpoints never touch the bench_obs database and never write files:
+# they read BENCH_OBS_TRAINING_LOOP_ROOT on every request, build the same
+# deterministic index the `index-training-loop` CLI produces and derive the
+# views from that index document only.
+# ---------------------------------------------------------------------------
+
+TRAINING_LOOP_ROOT_ENV = "BENCH_OBS_TRAINING_LOOP_ROOT"
+
+
+def _training_loop_root() -> Path:
+    raw = os.environ.get(TRAINING_LOOP_ROOT_ENV)
+    if raw is None or not str(raw).strip():
+        raise obs_training_loop.TrainingLoopError(
+            "TRAINING_LOOP_ROOT_UNCONFIGURED",
+            f"{TRAINING_LOOP_ROOT_ENV} is not configured",
+        )
+    path = Path(raw).expanduser().resolve()
+    if not path.is_dir():
+        raise obs_training_loop.TrainingLoopError(
+            "TRAINING_LOOP_ROOT_NOT_FOUND",
+            f"training loop root is not a directory: {path}",
+        )
+    return path
+
+
+def _training_loop_index() -> dict[str, Any]:
+    return obs_training_loop.build_training_loop_index(_training_loop_root())
+
+
+def _raise_training_loop_http(exc: obs_training_loop.TrainingLoopError) -> None:
+    if exc.code in ("TRAINING_LOOP_ROOT_UNCONFIGURED", "TRAINING_LOOP_ROOT_NOT_FOUND"):
+        status_code = 503
+    elif exc.code in ("TRAINING_LOOP_RUN_NOT_FOUND", "TRAINING_LOOP_ACTIVE_ADAPTER_NOT_FOUND"):
+        status_code = 404
+    else:
+        status_code = 500
+    raise HTTPException(
+        status_code=status_code,
+        detail={"code": exc.code, "message": str(exc)},
+    ) from exc
+
+
+@router.get("/training-loop")
+def get_training_loop() -> dict[str, Any]:
+    try:
+        return _training_loop_index()
+    except obs_training_loop.TrainingLoopError as exc:
+        _raise_training_loop_http(exc)
+
+
+@router.get("/training-loop/adapters/active")
+def get_training_loop_active_adapter() -> dict[str, Any]:
+    try:
+        index = _training_loop_index()
+        return obs_training_loop.training_loop_active_adapter(index)
+    except obs_training_loop.TrainingLoopError as exc:
+        _raise_training_loop_http(exc)
+
+
+@router.get("/training-loop/adapters")
+def get_training_loop_adapters() -> dict[str, Any]:
+    try:
+        index = _training_loop_index()
+        return obs_training_loop.training_loop_adapters(index)
+    except obs_training_loop.TrainingLoopError as exc:
+        _raise_training_loop_http(exc)
+
+
+@router.get("/training-loop/runs/{run_id}")
+def get_training_loop_run(run_id: str) -> dict[str, Any]:
+    try:
+        index = _training_loop_index()
+        return obs_training_loop.training_loop_run_detail(index, run_id)
+    except obs_training_loop.TrainingLoopError as exc:
+        _raise_training_loop_http(exc)

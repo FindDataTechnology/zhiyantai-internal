@@ -12,4 +12,5 @@ __all__ = [
     "collectors",
     "evaluators",
     "query",
+    "decision_model",
 ]

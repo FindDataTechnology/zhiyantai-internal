@@ -1,0 +1,13 @@
+{
+  "base_model": "local/cpu-tfidf-logreg-tool-router",
+  "base_model_revision": "v1",
+  "tokenizer": "unicode-word-char-ngram",
+  "tokenizer_revision": "v1",
+  "adapter_format": "cpu-logreg-json-v1",
+  "seed": 42,
+  "hyperparameters": {
+    "epochs": 600,
+    "lr": 0.8,
+    "l2": 0.001
+  }
+}

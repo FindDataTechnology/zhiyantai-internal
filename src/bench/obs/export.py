@@ -3842,6 +3842,7 @@ def build_training_dataset(
     ability_lineage_jsonl, ability_lineage_digest = _jsonl_digest(ability_lineage)
 
     spawn_executions: list[dict[str, Any]] = []
+    spawn_records_by_execution: dict[str, tuple[tuple[int, str, str], dict[str, Any]]] = {}
     spawn_skipped_incomplete = 0
     spawn_skipped_since = 0
     ability_audit_checked = 0
@@ -3882,13 +3883,16 @@ def build_training_dataset(
                 normalized_abilities.append(
                     {"ability_id": str(aid), "version": str(ver), "digest": str(dig)}
                 )
-        if not normalized_abilities:
-            codes.append("abilities_empty")
         try:
             declared_count = int(payload.get("ability_count"))
         except (TypeError, ValueError):
             declared_count = None
             codes.append("ability_count_invalid")
+        # Ordinary work sessions intentionally spawn with zero mounted
+        # abilities; abilities=[] is only invalid when the declared count
+        # disagrees with that zero.
+        if not normalized_abilities and declared_count != 0:
+            codes.append("abilities_empty")
         if declared_count is not None and declared_count != len(normalized_abilities):
             codes.append("ability_count_mismatch")
         execution_id = str(payload.get("execution_id") or "")
@@ -3918,51 +3922,82 @@ def build_training_dataset(
         if not bucket_complete and not include_incomplete:
             spawn_skipped_incomplete += 1
             continue
-        if max_records is not None and len(spawn_executions) >= max_records:
+        if max_records is not None and len(spawn_records_by_execution) >= max_records:
             break
         created_at = iso_utc(datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc))
         task_id = payload.get("task_id")
         session_id = payload.get("session_id")
         runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
         task = payload.get("task") if isinstance(payload.get("task"), dict) else None
-        spawn_executions.append(
-            {
-                "schema": SPAWN_EXECUTION_RECORD_SCHEMA,
-                "spawn_execution_id": execution_id,
-                "tenant_id": tenant_id,
-                "bucket": bucket,
-                "created_at": created_at,
-                "created_at_ms": int(created_ms),
-                "mount_id": mount_id,
-                "task_id": str(task_id) if task_id not in (None, "") else None,
-                "session_id": str(session_id) if session_id not in (None, "") else None,
-                "agent_id": payload.get("agent_id"),
-                "harness": payload.get("harness"),
-                "model": payload.get("model"),
-                "mode": payload.get("mode") or "spawn",
-                "ability_count": len(normalized_abilities),
-                "ability_set_digest": ability_set_digest,
-                "abilities": normalized_abilities,
-                "runtime": runtime,
-                "task": task,
-                "outcome": {
-                    "status": "unavailable",
-                    "gate_verdict": None,
-                    "done": False,
-                    "done_at": None,
-                    "gate_settled_at": None,
-                    "source": "tide.task_event",
-                    "observed_events": 0,
-                },
-                "related_decision_ids": [],
-                "provenance": {
-                    "fact_id": row["fact_id"],
-                    "event_id": row["event_id"],
-                    "source": row.get("source") or {},
-                    "evidence_refs": row.get("evidence_refs") or [],
-                },
-            }
+        observed_execution = {
+            "outcome": payload.get("outcome"),
+            "duration_ms": payload.get("duration_ms"),
+            "tokens": payload.get("tokens"),
+            "cost_usd": payload.get("cost_usd"),
+            "turn_count": payload.get("turn_count"),
+            "finished_at": payload.get("finished_at"),
+            "error": payload.get("error"),
+        }
+        spawn_record = {
+            "schema": SPAWN_EXECUTION_RECORD_SCHEMA,
+            "spawn_execution_id": execution_id,
+            "tenant_id": tenant_id,
+            "bucket": bucket,
+            "created_at": created_at,
+            "created_at_ms": int(created_ms),
+            "mount_id": mount_id,
+            "task_id": str(task_id) if task_id not in (None, "") else None,
+            "session_id": str(session_id) if session_id not in (None, "") else None,
+            "agent_id": payload.get("agent_id"),
+            "harness": payload.get("harness"),
+            "model": payload.get("model"),
+            "mode": payload.get("mode") or "spawn",
+            "ability_count": len(normalized_abilities),
+            "ability_set_digest": ability_set_digest,
+            "abilities": normalized_abilities,
+            "runtime": runtime,
+            "task": task,
+            "observed_execution": observed_execution,
+            "outcome": {
+                "status": "unavailable",
+                "gate_verdict": None,
+                "done": False,
+                "done_at": None,
+                "gate_settled_at": None,
+                "source": "tide.task_event",
+                "observed_events": 0,
+            },
+            "related_decision_ids": [],
+            "provenance": {
+                "fact_id": row["fact_id"],
+                "event_id": row["event_id"],
+                "source": row.get("source") or {},
+                "evidence_refs": row.get("evidence_refs") or [],
+            },
+        }
+        # Spawn facts can arrive in two revisions: spawn-time (no outcome)
+        # and outcome-time (after the turn finishes). Keep the latest observed
+        # snapshot per execution while staying deterministic across equal rows.
+        has_observation = (
+            observed_execution["outcome"] is not None
+            or observed_execution["finished_at"] is not None
+            or observed_execution["error"] is not None
         )
+        rank = (
+            1 if has_observation else 0,
+            str(row.get("recorded_at") or ""),
+            str(row.get("fact_id") or ""),
+        )
+        previous = spawn_records_by_execution.get(execution_id)
+        if previous is None or rank >= previous[0]:
+            spawn_records_by_execution[execution_id] = (rank, spawn_record)
+
+    spawn_executions = list(
+        sorted(
+            (record for _, record in spawn_records_by_execution.values()),
+            key=lambda r: (r["bucket"], r["created_at"], r["spawn_execution_id"]),
+        )
+    )
 
     missing_session_task_ids = {
         s["session_id"] for s in spawn_executions if s.get("session_id") and not s.get("task_id")
@@ -4056,6 +4091,33 @@ def build_training_dataset(
             spawn["outcome"] = work_outcomes[task_id]
         elif task_id and task_id in tide_outcomes:
             spawn["outcome"] = tide_outcomes[task_id]
+        else:
+            observation = (
+                spawn.get("observed_execution")
+                if isinstance(spawn.get("observed_execution"), dict)
+                else {}
+            )
+            observed = str(observation.get("outcome") or "").strip().lower()
+            if observed in ("success", "failed", "cancelled", "unknown"):
+                status = {
+                    # `success` means the harness turn completed, not that the
+                    # task passed its gate; keep it distinct so only Tide gate
+                    # verdicts / work verdicts produce passed/failed labels.
+                    "success": "done",
+                    "failed": "failed",
+                    "cancelled": "cancelled",
+                    "unknown": "unavailable",
+                }[observed]
+                spawn["outcome"] = {
+                    "status": status,
+                    "gate_verdict": None,
+                    "done": status == "passed",
+                    "done_at": observation.get("finished_at"),
+                    "gate_settled_at": None,
+                    "source": "facet.ability_spawn_executions",
+                    "observed_events": 1,
+                    "error": observation.get("error"),
+                }
         if attempt_detail is not None:
             spawn["execution_evidence"] = attempt_detail
         else:
@@ -6209,6 +6271,15 @@ TRAINING_PACKAGE_SCHEMA = "bench-observation-training-package.v1"
 TRAINING_PACKAGE_VALIDATION_SCHEMA = "bench-observation-training-package-validation.v1"
 TRAINING_PACKAGE_SPLITS = ("train", "validation", "test")
 TRAINING_READINESS_SCHEMA = "bench-observation-training-readiness.v1"
+TRAINING_READINESS_LABELED_OUTCOME_STATUSES = frozenset({"passed", "failed"})
+TRAINING_READINESS_UNATTRIBUTED_ABILITY_KEY = "<unattributed>"
+TRAINING_READINESS_SPLIT_NAMES = ("train", "validation", "test")
+TRAINING_READINESS_REASON_PRIORITY = (
+    "split_manifest_missing",
+    "unsupported_split_basis",
+    "missing_group_key",
+    "mismatch",
+)
 TRAINING_READINESS_PRESETS = {
     "sft-ready": {
         "min_eligible_rows": 1,
@@ -6228,6 +6299,18 @@ TRAINING_READINESS_PRESETS = {
         "require_fidelity_complete": True,
         "require_ability_metadata": True,
     },
+    "production": {
+        "min_eligible_rows": 100,
+        "min_rows_per_split": 10,
+        "max_cross_split_leakage_clusters": 0,
+        "max_normalized_cross_split_leakage_clusters": 0,
+        "require_messages": True,
+        "require_fidelity_complete": True,
+        "require_ability_metadata": True,
+        "min_samples_per_ability": 20,
+        "min_labeled_outcomes_per_ability": 10,
+        "min_outcome_coverage_ratio": 0.8,
+    },
 }
 TRAINING_READINESS_POLICY = {
     "schema_version": "training-readiness.v1",
@@ -6235,8 +6318,9 @@ TRAINING_READINESS_POLICY = {
     "presets": {
         "sft-ready": "min_eligible_rows=1, per-split minimum from manifest (fallback 1), exact and normalized leakage 0, require messages/fidelity/ability metadata",
         "strict": "min_eligible_rows=10, per-split minimum 2, exact and normalized leakage 0, require messages/fidelity/ability metadata; explicit CLI/function arguments override preset defaults",
+        "production": "min_eligible_rows=100, per-split minimum 10, exact and normalized leakage 0, require messages/fidelity/ability metadata, min_samples_per_ability=20, min_labeled_outcomes_per_ability=10, min_outcome_coverage_ratio=0.8; explicit CLI/function arguments override preset defaults",
     },
-    "blockers": "export valid; eligible rows >= min_eligible_rows; every split has >= min_rows_per_split eligible rows; exact cross-split leakage clusters <= max_cross_split_leakage_clusters; normalized cross-split leakage clusters <= max_normalized_cross_split_leakage_clusters (defaults to exact threshold); optional policy can require well-formed messages, complete fidelity and ability metadata",
+    "blockers": "export valid; eligible rows >= min_eligible_rows; every split has >= min_rows_per_split eligible rows; exact cross-split leakage clusters <= max_cross_split_leakage_clusters; normalized cross-split leakage clusters <= max_normalized_cross_split_leakage_clusters (defaults to exact threshold); optional policy can require well-formed messages, complete fidelity and ability metadata; split_assignment_recomputes (production), samples_per_ability_minimum, labeled_outcomes_per_ability_minimum and outcome_coverage_below_min when their thresholds are configured",
     "non_blockers": "validation warnings remain visible; optional signal absence (tokens/cost/latency) is informational only and never blocks training readiness",
     "status": "blocked if any blocker fails; ready_with_warnings if no blocker fails but validation warnings remain; ready otherwise",
     "exit_codes": "CLI assess-export: 0 ready|ready_with_warnings, 1 blocked, 2 usage/argument error",
@@ -6255,7 +6339,7 @@ TRAINING_PACKAGE_POLICY = {
     "requirements": "source export must pass validate-export; every training row must carry split in {train,validation,test} and non-empty messages with string role/content; rows are never dropped, duplicated or rebalanced",
     "validation": "validate-package reconciles manifest schema/package_id, file presence/size/sha256/row counts, unique sample_key and split membership, sft and agentic projection equivalence, leakage/normalized-leakage/coverage/fidelity/length-profile summaries",
     "leakage_policy": "leakage, normalized leakage and empty/below-minimum split diagnostics are carried into package_manifest.json and dataset_card.md as warnings; packaging never silently removes leaking rows",
-    "readiness_policy": "package-export records a compact sft-ready readiness assessment in package_manifest.readiness; --require-ready refuses to build unless the source export passes the gate",
+    "readiness_policy": "package-export records a compact readiness assessment for the selected --readiness-preset (default sft-ready) in package_manifest.readiness; --require-ready refuses to build unless the source export passes that gate",
 }
 
 
@@ -6814,14 +6898,16 @@ def _package_dataset_card(
 
 
 def _compact_readiness_report(report: dict[str, Any]) -> dict[str, Any]:
+    policy = report.get("policy") or {}
     return {
         "schema": report.get("schema"),
-        "policy": copy.deepcopy(report.get("policy") or {}),
+        "policy": copy.deepcopy(policy),
         "status": report.get("status"),
         "ready": bool(report.get("ready")),
         "blocked": bool(report.get("blocked")),
         "failed_blockers": list(report.get("failed_blockers") or []),
         "warnings_count": len(report.get("warnings") or []),
+        "thresholds": copy.deepcopy(policy.get("thresholds") or {}),
     }
 
 
@@ -6830,6 +6916,7 @@ def build_training_package(
     out_dir: str | Path,
     *,
     require_ready: bool = False,
+    readiness_preset: str = "sft-ready",
 ) -> dict[str, Any]:
     """Materialize a consumer-ready package (split JSONL + SFT messages + card) from a validated export."""
     source_path = Path(export_dir)
@@ -6839,7 +6926,7 @@ def build_training_package(
     validation = validate_training_export(source_path)
     if not validation.get("valid"):
         raise ValueError(f"source export invalid: {validation.get('failed_checks')}")
-    readiness_full = assess_training_readiness(source_path)
+    readiness_full = assess_training_readiness(source_path, preset=readiness_preset)
     if require_ready and not readiness_full.get("ready"):
         raise ValueError(
             "source export not training-ready: "
@@ -7407,6 +7494,406 @@ def validate_training_package(package_dir: str | Path) -> dict[str, Any]:
     }
 
 
+def _readiness_ability_identity(ability: Any) -> tuple[str, Optional[str], Optional[str]]:
+    """Resolve a deterministic ability key for label-coverage diagnostics."""
+    ability_id: Optional[str] = None
+    version: Optional[str] = None
+    if isinstance(ability, dict):
+        raw_id = ability.get("ability_id")
+        raw_version = ability.get("version")
+        if isinstance(raw_id, str) and raw_id.strip():
+            ability_id = raw_id
+        if isinstance(raw_version, str) and raw_version.strip():
+            version = raw_version
+    if ability_id is not None and version is not None:
+        key = f"{ability_id}@{version}"
+    elif ability_id is not None:
+        key = ability_id
+    else:
+        key = TRAINING_READINESS_UNATTRIBUTED_ABILITY_KEY
+    return key, ability_id, version
+
+
+def _readiness_outcome_raw_status(row: dict[str, Any]) -> Optional[str]:
+    """Return row.outcome.status verbatim when it is a non-empty string; never infer."""
+    outcome = row.get("outcome")
+    if not isinstance(outcome, dict):
+        return None
+    status = outcome.get("status")
+    if isinstance(status, str) and status.strip():
+        return status
+    return None
+
+
+def _build_label_coverage(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Exact label-coverage diagnostics over raw training_rows outcome.status values."""
+    rows_total = len(rows)
+    rows_with_labeled_outcome = 0
+    rows_unavailable_outcome = 0
+    rows_missing_outcome = 0
+    outcome_status_counts: dict[str, int] = {}
+    by_ability: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key, ability_id, version = _readiness_ability_identity(row.get("ability"))
+        raw_status = _readiness_outcome_raw_status(row)
+        status_key = raw_status if raw_status is not None else "missing"
+        outcome_status_counts[status_key] = outcome_status_counts.get(status_key, 0) + 1
+        bucket = by_ability.get(key)
+        if bucket is None:
+            bucket = {
+                "ability_id": ability_id,
+                "version": version,
+                "sample_count": 0,
+                "labeled_outcomes": 0,
+                "unavailable_outcomes": 0,
+                "missing_outcomes": 0,
+            }
+            by_ability[key] = bucket
+        bucket["sample_count"] += 1
+        if raw_status in TRAINING_READINESS_LABELED_OUTCOME_STATUSES:
+            rows_with_labeled_outcome += 1
+            bucket["labeled_outcomes"] += 1
+        elif raw_status is None:
+            rows_missing_outcome += 1
+            bucket["missing_outcomes"] += 1
+        else:
+            rows_unavailable_outcome += 1
+            bucket["unavailable_outcomes"] += 1
+    sorted_by_ability: dict[str, Any] = {}
+    for key in sorted(by_ability):
+        entry = by_ability[key]
+        sample_count = entry["sample_count"]
+        sorted_by_ability[key] = {
+            "ability_id": entry["ability_id"],
+            "version": entry["version"],
+            "sample_count": sample_count,
+            "labeled_outcomes": entry["labeled_outcomes"],
+            "unavailable_outcomes": entry["unavailable_outcomes"],
+            "missing_outcomes": entry["missing_outcomes"],
+            "outcome_coverage_ratio": (
+                entry["labeled_outcomes"] / sample_count if sample_count else None
+            ),
+        }
+    return {
+        "rows_total": rows_total,
+        "rows_with_labeled_outcome": rows_with_labeled_outcome,
+        "rows_unavailable_outcome": rows_unavailable_outcome,
+        "rows_missing_outcome": rows_missing_outcome,
+        "outcome_coverage_ratio": (
+            rows_with_labeled_outcome / rows_total if rows_total else None
+        ),
+        "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
+        "by_ability": sorted_by_ability,
+    }
+
+
+def _readiness_leakage_summary(
+    leakage: dict[str, Any], normalized_leakage: dict[str, Any]
+) -> dict[str, Any]:
+    """Flatten exact and normalized leakage summaries into the 8-key readiness view."""
+    task_leakage = leakage.get("task_input") if isinstance(leakage.get("task_input"), dict) else {}
+    prompt_leakage = leakage.get("prompt") if isinstance(leakage.get("prompt"), dict) else {}
+    normalized_task_leakage = (
+        normalized_leakage.get("task_input")
+        if isinstance(normalized_leakage.get("task_input"), dict)
+        else {}
+    )
+    normalized_prompt_leakage = (
+        normalized_leakage.get("prompt")
+        if isinstance(normalized_leakage.get("prompt"), dict)
+        else {}
+    )
+    return {
+        "task_input_cross_split_clusters": int(task_leakage.get("cross_split_cluster_count") or 0),
+        "task_input_cross_split_rows": int(task_leakage.get("cross_split_row_count") or 0),
+        "prompt_cross_split_clusters": int(prompt_leakage.get("cross_split_cluster_count") or 0),
+        "prompt_cross_split_rows": int(prompt_leakage.get("cross_split_row_count") or 0),
+        "normalized_task_input_cross_split_clusters": int(
+            normalized_task_leakage.get("cross_split_cluster_count") or 0
+        ),
+        "normalized_task_input_cross_split_rows": int(
+            normalized_task_leakage.get("cross_split_row_count") or 0
+        ),
+        "normalized_prompt_cross_split_clusters": int(
+            normalized_prompt_leakage.get("cross_split_cluster_count") or 0
+        ),
+        "normalized_prompt_cross_split_rows": int(
+            normalized_prompt_leakage.get("cross_split_row_count") or 0
+        ),
+    }
+
+
+def _valid_split_ratios(raw: Any) -> Optional[dict[str, float]]:
+    if not isinstance(raw, dict):
+        return None
+    ratios: dict[str, float] = {}
+    for name in TRAINING_READINESS_SPLIT_NAMES:
+        value = raw.get(name)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        if value != value or value < 0 or value > 1:
+            return None
+        ratios[name] = float(value)
+    if abs(sum(ratios.values()) - 1.0) > 1e-6:
+        return None
+    return ratios
+
+
+def _resolve_split_config(manifest: dict[str, Any]) -> dict[str, Any]:
+    split_manifest = (
+        manifest.get("split_manifest") if isinstance(manifest.get("split_manifest"), dict) else {}
+    )
+    filters = manifest.get("filters") if isinstance(manifest.get("filters"), dict) else {}
+
+    def pick_text(primary_key: str, fallback_key: str) -> tuple[Optional[str], Optional[str]]:
+        primary = split_manifest.get(primary_key)
+        if isinstance(primary, str) and primary.strip():
+            return primary, "manifest.split_manifest"
+        fallback = filters.get(fallback_key)
+        if isinstance(fallback, str) and fallback.strip():
+            return fallback, "manifest.filters"
+        return None, None
+
+    seed, seed_source = pick_text("seed", "split_seed")
+    basis, basis_source = pick_text("basis", "split_basis")
+    ratios = _valid_split_ratios(split_manifest.get("ratios"))
+    ratios_source: Optional[str] = "manifest.split_manifest" if ratios is not None else None
+    if ratios is None and filters:
+        ratios = _valid_split_ratios(
+            {
+                "train": filters.get("train_ratio"),
+                "validation": filters.get("validation_ratio"),
+                "test": filters.get("test_ratio"),
+            }
+        )
+        if ratios is not None:
+            ratios_source = "manifest.filters"
+    sources = (seed_source, basis_source, ratios_source)
+    if seed_source is not None and all(item == "manifest.split_manifest" for item in sources):
+        source = "manifest.split_manifest"
+    elif seed_source is not None and all(item == "manifest.filters" for item in sources):
+        source = "manifest.filters"
+    elif any(item is not None for item in sources):
+        source = "mixed"
+    else:
+        source = "missing"
+    return {"seed": seed, "basis": basis, "ratios": ratios, "source": source}
+
+
+def _recompute_split_for_component(
+    component_key: str,
+    seed: str,
+    ratios: dict[str, float],
+    basis: str,
+) -> str:
+    split_info = _training_split(
+        {"training_group": {"group_key": component_key}},
+        seed,
+        ratios["train"],
+        ratios["validation"],
+        ratios["test"],
+        split_basis=basis,
+        split_group_key=component_key,
+    )
+    return str(split_info["split"])
+
+
+def _build_split_audit(
+    manifest: dict[str, Any],
+    rows: list[dict[str, Any]],
+    spawns: list[dict[str, Any]],
+    leakage_block: dict[str, Any],
+) -> dict[str, Any]:
+    """Deterministically recompute split components/assignments from full spawns; read-only."""
+    config = _resolve_split_config(manifest)
+    seed = config["seed"]
+    basis = config["basis"]
+    ratios = config["ratios"]
+
+    declared_spawn_by_split = {name: 0 for name in TRAINING_READINESS_SPLIT_NAMES}
+    declared_row_by_split = {name: 0 for name in TRAINING_READINESS_SPLIT_NAMES}
+    recomputed_spawn_by_split = {name: 0 for name in TRAINING_READINESS_SPLIT_NAMES}
+    recomputed_row_by_split = {name: 0 for name in TRAINING_READINESS_SPLIT_NAMES}
+
+    def spawn_parts(spawn: dict[str, Any]) -> tuple[Optional[str], Any, Any, Any]:
+        group = spawn.get("training_group") if isinstance(spawn.get("training_group"), dict) else {}
+        raw_group_key = group.get("group_key")
+        group_key = (
+            raw_group_key
+            if isinstance(raw_group_key, str) and raw_group_key.strip()
+            else None
+        )
+        split_info = (
+            spawn.get("training_split") if isinstance(spawn.get("training_split"), dict) else {}
+        )
+        return group_key, split_info.get("split"), split_info.get("split_group_key"), spawn.get("spawn_execution_id")
+
+    def row_parts(row: dict[str, Any]) -> tuple[Optional[str], Any, Any, Any]:
+        raw_group_key = row.get("group_key")
+        group_key = (
+            raw_group_key
+            if isinstance(raw_group_key, str) and raw_group_key.strip()
+            else None
+        )
+        return group_key, row.get("split"), row.get("split_group_key"), row.get("sample_key")
+
+    for spawn in spawns:
+        _group_key, declared_split, _declared_component, _sid = spawn_parts(spawn)
+        if declared_split in declared_spawn_by_split:
+            declared_spawn_by_split[declared_split] += 1
+    for row in rows:
+        _group_key, declared_split, _declared_component, _sid = row_parts(row)
+        if declared_split in declared_row_by_split:
+            declared_row_by_split[declared_split] += 1
+
+    mismatches: list[dict[str, Any]] = []
+    spawn_mismatch_count = 0
+    row_mismatch_count = 0
+    missing_group_key_flag = False
+    reason: Optional[str] = None
+
+    if seed is None or basis is None or ratios is None:
+        reason = "split_manifest_missing"
+    elif basis not in SPLIT_BASIS_VALUES:
+        reason = "unsupported_split_basis"
+    else:
+        component_map, _meta = _split_group_components(spawns, basis)
+
+        def check_object(
+            kind: str,
+            group_key: Optional[str],
+            declared_split: Any,
+            declared_component: Any,
+            raw_sample_key: Any,
+        ) -> bool:
+            nonlocal missing_group_key_flag
+            sample_key = (
+                str(raw_sample_key) if raw_sample_key not in (None, "") else None
+            )
+            component = component_map.get(str(group_key)) if group_key is not None else None
+            recomputed_split = (
+                _recompute_split_for_component(component, seed, ratios, basis)
+                if component is not None
+                else None
+            )
+            if recomputed_split in recomputed_spawn_by_split and kind == "spawn":
+                recomputed_spawn_by_split[recomputed_split] += 1
+            if recomputed_split in recomputed_row_by_split and kind == "row":
+                recomputed_row_by_split[recomputed_split] += 1
+            if group_key is None or component is None:
+                missing_group_key_flag = True
+            is_mismatch = (
+                declared_split != recomputed_split
+                or declared_component != component
+            )
+            if is_mismatch:
+                mismatches.append(
+                    {
+                        "kind": kind,
+                        "sample_key": sample_key,
+                        "group_key": group_key,
+                        "declared_split": declared_split,
+                        "recomputed_split": recomputed_split,
+                        "declared_split_group_key": declared_component,
+                        "recomputed_split_group_key": component,
+                    }
+                )
+            return is_mismatch
+
+        for spawn in spawns:
+            group_key, declared_split, declared_component, sid = spawn_parts(spawn)
+            if check_object("spawn", group_key, declared_split, declared_component, sid):
+                spawn_mismatch_count += 1
+        for row in rows:
+            group_key, declared_split, declared_component, sid = row_parts(row)
+            if check_object("row", group_key, declared_split, declared_component, sid):
+                row_mismatch_count += 1
+        if missing_group_key_flag:
+            reason = "missing_group_key"
+        elif spawn_mismatch_count + row_mismatch_count > 0:
+            reason = "mismatch"
+
+    mismatch_count = spawn_mismatch_count + row_mismatch_count
+    mismatches.sort(
+        key=lambda item: (
+            str(item.get("sample_key") or ""),
+            str(item.get("kind") or ""),
+            str(item.get("group_key") or ""),
+        )
+    )
+    return {
+        "split_seed": seed,
+        "split_basis": basis,
+        "ratios": ratios,
+        "source": config["source"],
+        "spawns_checked": len(spawns),
+        "rows_checked": len(rows),
+        "declared_spawn_by_split": declared_spawn_by_split,
+        "recomputed_spawn_by_split": recomputed_spawn_by_split,
+        "declared_row_by_split": declared_row_by_split,
+        "recomputed_row_by_split": recomputed_row_by_split,
+        "spawn_mismatch_count": spawn_mismatch_count,
+        "row_mismatch_count": row_mismatch_count,
+        "mismatch_count": mismatch_count,
+        "mismatches": mismatches[:20],
+        "recomputes": reason is None,
+        "reason": reason,
+        "leakage": copy.deepcopy(leakage_block),
+    }
+
+
+def _ability_threshold_detail(
+    label_coverage: dict[str, Any],
+    minimum: Optional[int],
+    source: Optional[str],
+    *,
+    field: str,
+) -> dict[str, Any]:
+    by_ability = label_coverage.get("by_ability") if isinstance(label_coverage.get("by_ability"), dict) else {}
+    abilities: list[dict[str, Any]] = []
+    failing_abilities: list[dict[str, Any]] = []
+    for key in sorted(by_ability):
+        entry = by_ability[key]
+        value = int(entry.get(field) or 0)
+        if minimum is None:
+            shortfall = 0
+            passed = True
+        else:
+            shortfall = max(0, minimum - value)
+            passed = value >= minimum
+        item: dict[str, Any] = {
+            "ability": key,
+            "ability_id": entry.get("ability_id"),
+            "version": entry.get("version"),
+            "sample_count": entry.get("sample_count"),
+        }
+        if field != "sample_count":
+            item["labeled_outcomes"] = entry.get("labeled_outcomes")
+        item["minimum"] = minimum
+        item["shortfall"] = shortfall
+        item["passed"] = passed
+        abilities.append(item)
+        if not passed:
+            failing: dict[str, Any] = {
+                "ability": key,
+                "ability_id": entry.get("ability_id"),
+                "version": entry.get("version"),
+                "sample_count": entry.get("sample_count"),
+            }
+            if field != "sample_count":
+                failing["labeled_outcomes"] = entry.get("labeled_outcomes")
+            failing["minimum"] = minimum
+            failing["shortfall"] = shortfall
+            failing_abilities.append(failing)
+    return {
+        "minimum": minimum,
+        "source": source,
+        "ability_count": len(abilities),
+        "abilities": abilities,
+        "failing_abilities": failing_abilities,
+    }
+
+
 def assess_training_readiness(
     export_dir: str | Path,
     *,
@@ -7418,6 +7905,9 @@ def assess_training_readiness(
     require_messages: Optional[bool] = None,
     require_fidelity_complete: Optional[bool] = None,
     require_ability_metadata: Optional[bool] = None,
+    min_samples_per_ability: Optional[int] = None,
+    min_labeled_outcomes_per_ability: Optional[int] = None,
+    min_outcome_coverage_ratio: Optional[float] = None,
 ) -> dict[str, Any]:
     """Assess whether a training export meets configurable training readiness gates.
 
@@ -7430,7 +7920,11 @@ def assess_training_readiness(
             f"preset must be one of {sorted(TRAINING_READINESS_PRESETS)}; got {preset!r}"
         )
     preset_defaults = TRAINING_READINESS_PRESETS[preset]
+    explicit_min_eligible_rows = min_eligible_rows is not None
     explicit_min_rows_per_split = min_rows_per_split
+    explicit_min_samples_per_ability = min_samples_per_ability is not None
+    explicit_min_labeled_outcomes_per_ability = min_labeled_outcomes_per_ability is not None
+    explicit_min_outcome_coverage_ratio = min_outcome_coverage_ratio is not None
     if min_eligible_rows is None:
         min_eligible_rows = preset_defaults["min_eligible_rows"]
     if min_rows_per_split is None:
@@ -7447,6 +7941,14 @@ def assess_training_readiness(
         require_fidelity_complete = preset_defaults["require_fidelity_complete"]
     if require_ability_metadata is None:
         require_ability_metadata = preset_defaults["require_ability_metadata"]
+    if min_samples_per_ability is None:
+        min_samples_per_ability = preset_defaults.get("min_samples_per_ability")
+    if min_labeled_outcomes_per_ability is None:
+        min_labeled_outcomes_per_ability = preset_defaults.get(
+            "min_labeled_outcomes_per_ability"
+        )
+    if min_outcome_coverage_ratio is None:
+        min_outcome_coverage_ratio = preset_defaults.get("min_outcome_coverage_ratio")
     for name, value in (
         ("min_eligible_rows", min_eligible_rows),
         ("max_cross_split_leakage_clusters", max_cross_split_leakage_clusters),
@@ -7463,6 +7965,22 @@ def assess_training_readiness(
         or min_rows_per_split < 0
     ):
         raise ValueError("min_rows_per_split must be None or a non-negative integer")
+    for name, value in (
+        ("min_samples_per_ability", min_samples_per_ability),
+        ("min_labeled_outcomes_per_ability", min_labeled_outcomes_per_ability),
+    ):
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or value < 0
+        ):
+            raise ValueError(f"{name} must be None or a non-negative integer")
+    if min_outcome_coverage_ratio is not None and (
+        not isinstance(min_outcome_coverage_ratio, (int, float))
+        or isinstance(min_outcome_coverage_ratio, bool)
+        or not (0 <= min_outcome_coverage_ratio <= 1)
+    ):
+        raise ValueError(
+            "min_outcome_coverage_ratio must be None or a number between 0 and 1"
+        )
 
     directory = Path(export_dir)
     validation = validate_training_export(directory)
@@ -7493,6 +8011,17 @@ def assess_training_readiness(
     else:
         rows_error = manifest_error or "manifest.json missing"
 
+    spawns: list[dict[str, Any]] = []
+    if manifest:
+        spawn_files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        spawns_name = spawn_files.get("spawn_executions") or "spawn_executions.jsonl"
+        spawns_path = directory / str(spawns_name)
+        if spawns_path.exists():
+            try:
+                spawns = _read_jsonl_records(spawns_path)
+            except ValueError:
+                spawns = []
+
     split_names = ("train", "validation", "test")
     split_counts: dict[str, int] = {split: 0 for split in split_names}
     unknown_split_rows = 0
@@ -7522,6 +8051,48 @@ def assess_training_readiness(
         effective_min_rows_per_split = 1
         min_rows_source = "default"
 
+    threshold_sources = {
+        "eligible_rows_minimum": (
+            "policy_override" if explicit_min_eligible_rows else f"preset:{preset}"
+        ),
+        "split_minimum_rows": min_rows_source,
+        "samples_per_ability_minimum": (
+            "policy_override"
+            if explicit_min_samples_per_ability
+            else (
+                f"preset:{preset}"
+                if preset_defaults.get("min_samples_per_ability") is not None
+                else None
+            )
+        ),
+        "labeled_outcomes_per_ability_minimum": (
+            "policy_override"
+            if explicit_min_labeled_outcomes_per_ability
+            else (
+                f"preset:{preset}"
+                if preset_defaults.get("min_labeled_outcomes_per_ability") is not None
+                else None
+            )
+        ),
+        "outcome_coverage_ratio_minimum": (
+            "policy_override"
+            if explicit_min_outcome_coverage_ratio
+            else (
+                f"preset:{preset}"
+                if preset_defaults.get("min_outcome_coverage_ratio") is not None
+                else None
+            )
+        ),
+    }
+    thresholds = {
+        "eligible_rows_minimum": min_eligible_rows,
+        "split_minimum_rows": effective_min_rows_per_split,
+        "samples_per_ability_minimum": min_samples_per_ability,
+        "labeled_outcomes_per_ability_minimum": min_labeled_outcomes_per_ability,
+        "outcome_coverage_ratio_minimum": min_outcome_coverage_ratio,
+        "sources": threshold_sources,
+    }
+
     leakage = _training_leakage_summary(rows)
     task_leakage = leakage.get("task_input") if isinstance(leakage.get("task_input"), dict) else {}
     prompt_leakage = leakage.get("prompt") if isinstance(leakage.get("prompt"), dict) else {}
@@ -7544,6 +8115,9 @@ def assess_training_readiness(
     normalized_prompt_clusters = int(
         normalized_prompt_leakage.get("cross_split_cluster_count") or 0
     )
+    leakage_block = _readiness_leakage_summary(leakage, normalized_leakage)
+    label_coverage = _build_label_coverage(rows)
+    split_audit = _build_split_audit(manifest, rows, spawns, leakage_block)
     fidelity_summary = _training_row_fidelity_summary(rows)
     fidelity_complete = (
         fidelity_summary["rows_with_fidelity"] == len(rows)
@@ -7696,6 +8270,25 @@ def assess_training_readiness(
         },
     )
     add_check(
+        "split_assignment_recomputes",
+        "split",
+        bool(split_audit.get("recomputes")),
+        {
+            "recomputes": split_audit.get("recomputes"),
+            "reason": split_audit.get("reason"),
+            "split_seed": split_audit.get("split_seed"),
+            "split_basis": split_audit.get("split_basis"),
+            "ratios": copy.deepcopy(split_audit.get("ratios")),
+            "spawns_checked": split_audit.get("spawns_checked"),
+            "rows_checked": split_audit.get("rows_checked"),
+            "spawn_mismatch_count": split_audit.get("spawn_mismatch_count"),
+            "row_mismatch_count": split_audit.get("row_mismatch_count"),
+            "mismatch_count": split_audit.get("mismatch_count"),
+            "mismatches": copy.deepcopy(split_audit.get("mismatches") or []),
+        },
+        blocker=(preset == "production"),
+    )
+    add_check(
         "messages_well_formed",
         "messages",
         not missing_message_keys,
@@ -7731,6 +8324,67 @@ def assess_training_readiness(
             "by_ability_version": dict(sorted(ability_version_counts.items())),
         },
         blocker=bool(require_ability_metadata),
+    )
+    samples_per_ability_detail = _ability_threshold_detail(
+        label_coverage,
+        min_samples_per_ability,
+        threshold_sources["samples_per_ability_minimum"],
+        field="sample_count",
+    )
+    add_check(
+        "samples_per_ability_minimum",
+        "ability",
+        (
+            True
+            if min_samples_per_ability is None
+            else all(item["passed"] for item in samples_per_ability_detail["abilities"])
+        ),
+        samples_per_ability_detail,
+        blocker=(min_samples_per_ability is not None),
+    )
+    labeled_outcomes_per_ability_detail = _ability_threshold_detail(
+        label_coverage,
+        min_labeled_outcomes_per_ability,
+        threshold_sources["labeled_outcomes_per_ability_minimum"],
+        field="labeled_outcomes",
+    )
+    add_check(
+        "labeled_outcomes_per_ability_minimum",
+        "ability",
+        (
+            True
+            if min_labeled_outcomes_per_ability is None
+            else all(
+                item["passed"]
+                for item in labeled_outcomes_per_ability_detail["abilities"]
+            )
+        ),
+        labeled_outcomes_per_ability_detail,
+        blocker=(min_labeled_outcomes_per_ability is not None),
+    )
+    coverage_ratio = label_coverage.get("outcome_coverage_ratio")
+    if min_outcome_coverage_ratio is None:
+        coverage_passed = True
+    else:
+        coverage_passed = bool(
+            label_coverage["rows_total"] > 0
+            and coverage_ratio is not None
+            and coverage_ratio >= min_outcome_coverage_ratio
+        )
+    add_check(
+        "outcome_coverage_below_min",
+        "outcome",
+        coverage_passed,
+        {
+            "minimum": min_outcome_coverage_ratio,
+            "source": threshold_sources["outcome_coverage_ratio_minimum"],
+            "ratio": coverage_ratio,
+            "rows_total": label_coverage["rows_total"],
+            "rows_with_labeled_outcome": label_coverage["rows_with_labeled_outcome"],
+            "rows_unavailable_outcome": label_coverage["rows_unavailable_outcome"],
+            "rows_missing_outcome": label_coverage["rows_missing_outcome"],
+        },
+        blocker=(min_outcome_coverage_ratio is not None),
     )
     add_check(
         "optional_signals_observation",
@@ -7769,6 +8423,10 @@ def assess_training_readiness(
         "messages_well_formed": "re-export with a contract that emits well-formed training_rows[].messages; legacy rows cannot be SFT-packed without them",
         "fidelity_complete": "re-export with sufficient transcript/evidence limits or keep truncated observations excluded; omitted counts are never hidden",
         "ability_metadata_complete": "ensure training rows carry complete ability_id/version metadata (snapshot + lineage) before training",
+        "split_assignment_recomputes": "re-export with the recorded split seed/basis so every spawn/row split recomputes; readiness never rewrites splits",
+        "samples_per_ability_minimum": "collect more eligible rows per ability key; do not pad or duplicate samples",
+        "labeled_outcomes_per_ability_minimum": "collect more rows with observed passed/failed outcomes per ability; unavailable/missing outcomes are never estimated or converted",
+        "outcome_coverage_below_min": "increase outcome coverage with observed passed/failed outcomes; unavailable/missing outcomes are never backfilled",
     }
     for blocker in failed_blockers:
         text = recommendation_map.get(blocker)
@@ -7790,6 +8448,12 @@ def assess_training_readiness(
             "require_fidelity_complete": bool(require_fidelity_complete),
             "require_ability_metadata": bool(require_ability_metadata),
             "tokens_cost_latency": "optional informational signals; never blockers",
+            "min_samples_per_ability": min_samples_per_ability,
+            "min_labeled_outcomes_per_ability": min_labeled_outcomes_per_ability,
+            "min_outcome_coverage_ratio": min_outcome_coverage_ratio,
+            "split_seed": split_audit.get("split_seed"),
+            "split_basis": split_audit.get("split_basis"),
+            "thresholds": copy.deepcopy(thresholds),
         },
         "export_dir": str(directory),
         "dataset_id": manifest.get("dataset_id"),
@@ -7812,20 +8476,7 @@ def assess_training_readiness(
             "distinct_ability_versions": len(ability_version_counts),
             "by_ability_version": dict(sorted(ability_version_counts.items())),
             "outcome_status_counts": dict(sorted(outcome_status_counts.items())),
-            "leakage": {
-                "task_input_cross_split_clusters": task_clusters,
-                "task_input_cross_split_rows": int(task_leakage.get("cross_split_row_count") or 0),
-                "prompt_cross_split_clusters": prompt_clusters,
-                "prompt_cross_split_rows": int(prompt_leakage.get("cross_split_row_count") or 0),
-                "normalized_task_input_cross_split_clusters": normalized_task_clusters,
-                "normalized_task_input_cross_split_rows": int(
-                    normalized_task_leakage.get("cross_split_row_count") or 0
-                ),
-                "normalized_prompt_cross_split_clusters": normalized_prompt_clusters,
-                "normalized_prompt_cross_split_rows": int(
-                    normalized_prompt_leakage.get("cross_split_row_count") or 0
-                ),
-            },
+            "leakage": copy.deepcopy(leakage_block),
             "fidelity": fidelity_summary,
             "signals": {
                 "rows_with_tokens": rows_with_tokens,
@@ -7833,6 +8484,8 @@ def assess_training_readiness(
                 "rows_with_latency_ms": rows_with_latency,
             },
         },
+        "label_coverage": label_coverage,
+        "split_audit": split_audit,
         "errors": [error for error in (manifest_error, rows_error) if error],
         "recommendations": recommendations,
     }

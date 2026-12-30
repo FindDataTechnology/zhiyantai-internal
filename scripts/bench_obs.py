@@ -30,6 +30,9 @@ from src.bench.obs import export as obs_export  # noqa: E402
 from src.bench.obs import query as obs_query  # noqa: E402
 from src.bench.obs import store  # noqa: E402
 from src.bench.obs import training_loop as obs_loop  # noqa: E402
+from src.bench.obs import training_pipeline as obs_pipeline  # noqa: E402
+from src.bench.obs import decision_model as obs_decision  # noqa: E402
+from src.bench.obs import work_runs as obs_work_runs  # noqa: E402
 from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
     DEFAULT_SNAPSHOT_PATH,
     collect_facet_metrics,
@@ -268,6 +271,14 @@ def cmd_export_training(args) -> int:
             evidence_limit=args.evidence_limit,
         )
     written = obs_export.write_training_dataset(dataset, args.out)
+    with store.connect(args.dsn or None) as conn:
+        work_runs_export = obs_work_runs.export_work_runs(
+            conn,
+            Path(args.out) / "work_runs.jsonl",
+            tenant_id=args.tenant,
+            from_date=args.from_date,
+            to_date=args.to_date,
+        )
     _print(
         {
             "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
@@ -296,9 +307,25 @@ def cmd_export_training(args) -> int:
             "split_coverage": dataset["manifest"].get("split_coverage"),
             "training_leakage": dataset["manifest"].get("training_leakage"),
             "dataset_versioning": dataset["manifest"].get("dataset_versioning"),
+            "work_runs_path": work_runs_export["path"],
+            "work_runs": work_runs_export["rows"],
+            "work_runs_summary": work_runs_export,
             "digest": dataset["manifest"]["digest"],
         }
     )
+    return 0
+
+
+def cmd_export_work_runs(args) -> int:
+    with store.connect(args.dsn or None) as conn:
+        result = obs_work_runs.export_work_runs(
+            conn,
+            args.out,
+            tenant_id=args.tenant,
+            from_date=args.from_date,
+            to_date=args.to_date,
+        )
+    _print(result)
     return 0
 
 
@@ -371,7 +398,10 @@ def cmd_diff_export(args) -> int:
 def cmd_package_export(args) -> int:
     try:
         result = obs_export.build_training_package(
-            args.dir, args.out, require_ready=bool(getattr(args, "require_ready", False))
+            args.dir,
+            args.out,
+            require_ready=bool(getattr(args, "require_ready", False)),
+            readiness_preset=getattr(args, "readiness_preset", "sft-ready"),
         )
     except ValueError as exc:
         print(f"package-export: {exc}", file=sys.stderr)
@@ -424,6 +454,9 @@ def cmd_assess_export(args) -> int:
             require_ability_metadata=False
             if args.allow_missing_ability_metadata
             else None,
+            min_samples_per_ability=args.min_samples_per_ability,
+            min_labeled_outcomes_per_ability=args.min_labeled_outcomes_per_ability,
+            min_outcome_coverage_ratio=args.min_outcome_coverage_ratio,
         )
     except ValueError as exc:
         print(f"assess-export: {exc}", file=sys.stderr)
@@ -555,6 +588,23 @@ def cmd_build_eval_report(args) -> int:
     return 0
 
 
+def cmd_run_eval(args) -> int:
+    try:
+        result = obs_loop.run_eval(
+            args.run,
+            args.eval_set,
+            args.evaluator_command,
+            args.evaluator_label,
+            args.out,
+            timeout=args.timeout,
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"run-eval: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
 def cmd_export_eval_set(args) -> int:
     try:
         result = obs_loop.export_eval_set(args.package, args.out)
@@ -569,6 +619,16 @@ def cmd_validate_eval_set(args) -> int:
     result = obs_loop.validate_eval_set(args.package, args.eval_set)
     _print(result)
     return 0 if result.get("valid") else 1
+
+
+def cmd_aggregate_eval_reports(args) -> int:
+    try:
+        result = obs_loop.aggregate_eval_reports(args.run, args.eval_set, args.reports, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"aggregate-eval-reports: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
 
 
 def cmd_apply_eval_gate(args) -> int:
@@ -626,6 +686,180 @@ def cmd_resolve_active_adapter(args) -> int:
         )
         return _loop_exit_code(exc)
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
+def cmd_index_training_loop(args) -> int:
+    try:
+        _document, text = obs_loop.write_training_loop_index(args.root, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(
+            f"index-training-loop: {json.dumps(exc.as_dict(), ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return _loop_exit_code(exc)
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_run_training_pipeline(args) -> int:
+    try:
+        manifest, unchanged = obs_pipeline.run_training_pipeline(
+            package_dir=args.package,
+            config_path=args.config,
+            eval_set_dir=args.eval_set,
+            trainer_command=args.trainer_command,
+            evaluator_command=args.evaluator_command,
+            gate_path=args.gate,
+            registry_dir=args.registry,
+            out_dir=args.out,
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(
+            f"run-training-pipeline: {json.dumps(exc.as_dict(), ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return obs_pipeline.pipeline_exit_code(exc)
+    _print({**manifest, "unchanged": unchanged})
+    status = manifest.get("status")
+    if status == "failed":
+        error = manifest.get("error") or {}
+        print(
+            f"run-training-pipeline: {json.dumps(error, ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return 1
+    if status == "gate_blocked":
+        gate_id = manifest.get("gate_id")
+        reasons = []
+        gate_dir = (manifest.get("stages") or {}).get("gate") or {}
+        if gate_dir.get("dir"):
+            try:
+                gate_doc = json.loads(
+                    (Path(gate_dir["dir"]) / "gate_result.json").read_text(encoding="utf-8")
+                )
+                if isinstance(gate_doc, dict):
+                    if gate_doc.get("gate_id"):
+                        gate_id = gate_doc.get("gate_id")
+                    if isinstance(gate_doc.get("reasons"), list):
+                        reasons = gate_doc.get("reasons")
+            except Exception:
+                pass
+        payload = {
+            "code": "GATE_BLOCKED",
+            "message": "adapter gate did not pass",
+            "details": {"gate_id": gate_id, "reasons": reasons},
+        }
+        print(
+            f"run-training-pipeline: {json.dumps(payload, ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def cmd_scan_decision_points(args) -> int:
+    try:
+        result = obs_decision.scan_decision_points(
+            args.export,
+            split_seed=args.split_seed,
+            out=args.out,
+        )
+    except obs_decision.DecisionModelError as exc:
+        print(f"scan-decision-points: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_build_decision_dataset(args) -> int:
+    try:
+        result = obs_decision.build_decision_dataset(
+            args.export,
+            args.point,
+            args.out,
+            split_seed=args.split_seed,
+        )
+    except obs_decision.DecisionModelError as exc:
+        print(f"build-decision-dataset: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_train_decision_model(args) -> int:
+    try:
+        result = obs_decision.train_decision_model(
+            args.dataset,
+            args.out,
+            epochs=args.epochs,
+            lr=args.lr,
+            l2=args.l2,
+            seed=args.seed,
+            confidence_threshold=args.confidence_threshold,
+            pilot=args.pilot,
+        )
+    except obs_decision.DecisionModelError as exc:
+        print(f"train-decision-model: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 3 if exc.code in ("DATASET_NOT_READY", "PILOT_DATA_INSUFFICIENT") else 1
+    _print(result)
+    return 0
+
+
+def _parse_thresholds(raw: str | None) -> list[float] | None:
+    if not raw:
+        return None
+    return [float(x.strip()) for x in raw.split(",") if x.strip()]
+
+
+def cmd_evaluate_decision_model(args) -> int:
+    try:
+        result = obs_decision.evaluate_decision_model(
+            args.dataset,
+            args.model,
+            args.out,
+            thresholds=_parse_thresholds(args.thresholds),
+            target_selective_accuracy=args.target_selective_accuracy,
+        )
+    except obs_decision.DecisionModelError as exc:
+        print(f"evaluate-decision-model: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_predict_decision(args) -> int:
+    try:
+        input_obj = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        result = obs_decision.predict_decision(args.model, input_obj)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"predict-decision: {json.dumps({'code': 'INPUT_INVALID', 'message': str(exc)}, ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    except obs_decision.DecisionModelError as exc:
+        print(f"predict-decision: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_run_decision_pipeline(args) -> int:
+    try:
+        result = obs_decision.run_decision_pipeline(
+            args.export,
+            args.point,
+            args.out,
+            split_seed=args.split_seed,
+            epochs=args.epochs,
+            lr=args.lr,
+            l2=args.l2,
+            seed=args.seed,
+            target_selective_accuracy=args.target_selective_accuracy,
+            pilot=args.pilot,
+        )
+    except obs_decision.DecisionModelError as exc:
+        print(f"run-decision-pipeline: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 3 if exc.code in ("DATASET_NOT_READY", "PILOT_DATA_INSUFFICIENT") else 1
+    _print(result)
     return 0
 
 
@@ -882,6 +1116,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_export_training)
 
     p = sub.add_parser(
+        "export-work-runs",
+        help="project collected FACET work run facts into work_runs.jsonl for decision-model training",
+    )
+    p.add_argument("--out", required=True, help="output JSONL path (e.g. <export_dir>/work_runs.jsonl)")
+    p.add_argument("--from", dest="from_date", default=None, help="inclusive YYYY-MM-DD bucket lower bound")
+    p.add_argument("--to", dest="to_date", default=None, help="inclusive YYYY-MM-DD bucket upper bound")
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--dsn", default=None)
+    p.set_defaults(func=cmd_export_work_runs)
+
+    p = sub.add_parser(
         "validate-export",
         help="validate an exported training dataset directory against manifest digests/counts/joins",
     )
@@ -897,7 +1142,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--require-ready",
         action="store_true",
-        help="refuse to package unless the source export passes the default sft-ready readiness gate",
+        help="refuse to package unless the source export passes the selected readiness gate",
+    )
+    p.add_argument(
+        "--readiness-preset",
+        choices=sorted(obs_export.TRAINING_READINESS_PRESETS),
+        default="sft-ready",
+        help="readiness gate preset recorded in package_manifest.readiness (default: sft-ready)",
     )
     p.set_defaults(func=cmd_package_export)
 
@@ -939,6 +1190,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--allow-missing-ability-metadata", action="store_true", default=None
     )
+    p.add_argument("--min-samples-per-ability", type=int, default=None)
+    p.add_argument("--min-labeled-outcomes-per-ability", type=int, default=None)
+    p.add_argument("--min-outcome-coverage-ratio", type=float, default=None)
     p.set_defaults(func=cmd_assess_export)
 
     p = sub.add_parser(
@@ -1020,6 +1274,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_build_eval_report)
 
     p = sub.add_parser(
+        "run-eval",
+        help="run an external evaluator command against a training run/adapter and a frozen held-out eval set, then record eval_run.json and the bound eval report",
+    )
+    p.add_argument("--run", required=True, help="training run directory containing training_run.json")
+    p.add_argument("--eval-set", required=True, help="frozen eval set directory (eval_set_manifest.json + eval_set.jsonl)")
+    p.add_argument("--evaluator-command", required=True, help="external evaluator command; receives BENCH_OBS_* env vars")
+    p.add_argument("--evaluator-label", required=True, help="human-readable evaluator label recorded in eval_run.json")
+    p.add_argument("--out", required=True, help="output directory for eval_results.jsonl, eval_run.json and eval_report.json")
+    p.add_argument("--timeout", type=float, default=None, help="evaluator timeout seconds")
+    p.set_defaults(func=cmd_run_eval)
+
+    p = sub.add_parser(
         "export-eval-set",
         help="deterministically export a frozen held-out eval set from a validate-package-valid ready training package test split",
     )
@@ -1034,6 +1300,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--package", required=True, help="training package directory")
     p.add_argument("--eval-set", required=True, help="frozen eval set directory (eval_set_manifest.json + eval_set.jsonl)")
     p.set_defaults(func=cmd_validate_eval_set)
+
+    p = sub.add_parser(
+        "aggregate-eval-reports",
+        help="aggregate multiple eval reports bound to the same run/adapter/frozen eval set into a deterministic eval suite",
+    )
+    p.add_argument("--run", required=True, help="training run directory containing training_run.json")
+    p.add_argument("--eval-set", required=True, help="frozen eval set directory (eval_set_manifest.json + eval_set.jsonl)")
+    p.add_argument(
+        "--reports",
+        required=True,
+        nargs="+",
+        metavar="REPORT",
+        help="eval report JSON files bound to the same run/adapter/frozen eval set",
+    )
+    p.add_argument("--out", required=True, help="output directory for eval_suite.json")
+    p.set_defaults(func=cmd_aggregate_eval_reports)
 
     p = sub.add_parser(
         "apply-eval-gate",
@@ -1077,6 +1359,104 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--registry", required=True, help="adapter registry directory")
     p.add_argument("--out", required=True, help="output path for active_adapter.json")
     p.set_defaults(func=cmd_resolve_active_adapter)
+
+    p = sub.add_parser(
+        "index-training-loop",
+        help="build a deterministic read-only index of a training loop root (jobs/runs/eval sets/eval runs/reports/gates/registry)",
+    )
+    p.add_argument("--root", required=True, help="training loop root directory to index recursively")
+    p.add_argument(
+        "--out",
+        required=True,
+        help="output path: a .json file path, or a directory receiving training_loop_index.json",
+    )
+    p.set_defaults(func=cmd_index_training_loop)
+
+    p = sub.add_parser(
+        "run-training-pipeline",
+        help="run the end-to-end training loop pipeline (prepare/train/eval set/eval/gate)",
+    )
+    p.add_argument("--package", required=True, help="ready training package directory")
+    p.add_argument("--config", required=True, help="training config JSON file")
+    p.add_argument(
+        "--eval-set",
+        required=True,
+        help="frozen eval set directory (exported when missing, validated when present)",
+    )
+    p.add_argument("--trainer-command", required=True, help="external trainer command string")
+    p.add_argument("--evaluator-command", required=True, help="external evaluator command string")
+    p.add_argument("--gate", required=True, help="gate config JSON file")
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--out", required=True, help="pipeline output directory")
+    p.set_defaults(func=cmd_run_training_pipeline)
+
+    p = sub.add_parser(
+        "scan-decision-points",
+        help="inventory built-in decision points on a bench_obs export and report data readiness",
+    )
+    p.add_argument("--export", required=True, help="observation export directory containing decisions.jsonl / spawn_executions.jsonl")
+    p.add_argument("--split-seed", default="decision-model-v1")
+    p.add_argument("--out", default=None, help="optional path to write the decision-point catalog JSON")
+    p.set_defaults(func=cmd_scan_decision_points)
+
+    p = sub.add_parser(
+        "build-decision-dataset",
+        help="build a deterministic, leakage-aware decision dataset from real observation export records",
+    )
+    p.add_argument("--export", required=True, help="observation export directory")
+    p.add_argument("--point", required=True, help="decision point id (see scan-decision-points)")
+    p.add_argument("--out", required=True, help="output directory for decision_samples.jsonl + manifest.json")
+    p.add_argument("--split-seed", default="decision-model-v1")
+    p.set_defaults(func=cmd_build_decision_dataset)
+
+    p = sub.add_parser(
+        "train-decision-model",
+        help="train a pure-CPU calibrated binary decision model from a ready decision dataset",
+    )
+    p.add_argument("--dataset", required=True, help="decision dataset directory containing manifest.json")
+    p.add_argument("--out", required=True, help="output directory for decision_model.json / model_card.md / training_report.json")
+    p.add_argument("--epochs", type=int, default=600)
+    p.add_argument("--lr", type=float, default=0.8)
+    p.add_argument("--l2", type=float, default=0.001)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--confidence-threshold", type=float, default=0.9)
+    p.add_argument("--pilot", action="store_true", help="allow an explicitly-labelled small-sample pilot model with grouped CV (never production-ready)")
+    p.set_defaults(func=cmd_train_decision_model)
+
+    p = sub.add_parser(
+        "evaluate-decision-model",
+        help="evaluate a trained decision model on the held-out test split (metrics, calibration, coverage, latency)",
+    )
+    p.add_argument("--dataset", required=True, help="decision dataset directory")
+    p.add_argument("--model", required=True, help="trained decision model directory")
+    p.add_argument("--out", required=True, help="output directory for decision_eval_report.json + predictions.jsonl")
+    p.add_argument("--thresholds", default=None, help="comma-separated confidence thresholds, e.g. 0.5,0.8,0.9,0.95")
+    p.add_argument("--target-selective-accuracy", type=float, default=0.95)
+    p.set_defaults(func=cmd_evaluate_decision_model)
+
+    p = sub.add_parser(
+        "predict-decision",
+        help="run one calibration-aware decision inference with explicit accepted/fallback flags",
+    )
+    p.add_argument("--model", required=True, help="trained decision model directory")
+    p.add_argument("--input", required=True, help="JSON file with {text, features} or {input:{text,features}}")
+    p.set_defaults(func=cmd_predict_decision)
+
+    p = sub.add_parser(
+        "run-decision-pipeline",
+        help="build decision dataset, train CPU decision model and evaluate held-out performance in one command",
+    )
+    p.add_argument("--export", required=True, help="observation export directory")
+    p.add_argument("--point", required=True, help="decision point id")
+    p.add_argument("--out", required=True, help="output pipeline directory")
+    p.add_argument("--split-seed", default="decision-model-v1")
+    p.add_argument("--epochs", type=int, default=600)
+    p.add_argument("--lr", type=float, default=0.8)
+    p.add_argument("--l2", type=float, default=0.001)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--target-selective-accuracy", type=float, default=0.95)
+    p.add_argument("--pilot", action="store_true", help="allow an explicitly-labelled small-sample pilot pipeline with grouped CV (never production-ready)")
+    p.set_defaults(func=cmd_run_decision_pipeline)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)
