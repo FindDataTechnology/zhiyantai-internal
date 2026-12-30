@@ -54,6 +54,17 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
             "task.wave_forced_closed",
         ],
     },
+    "tide.sprint_packet": {
+        "version": 1,
+        "required_payload": [
+            "sprint_id",
+            "packet_id",
+            "task_id",
+            "status",
+            "outcome_status",
+            "bucket",
+        ],
+    },
     "tide.session_opened": {
         "version": 1,
         "required_payload": ["session_id", "task_id", "opened_at_ms"],

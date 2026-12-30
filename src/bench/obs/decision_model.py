@@ -38,6 +38,7 @@ FEATURE_VERSION = "word+cjk-char+bigram+structured-v2"
 DEFAULT_SPLIT_SEED = "decision-model-v1"
 DEFAULT_THRESHOLDS = (0.5, 0.7, 0.8, 0.9, 0.95, 0.99)
 DEFAULT_CONFIDENCE_THRESHOLD = 0.9
+MAX_CALIBRATION_ROWS_PER_GROUP = 20
 DEFAULT_TARGET_SELECTIVE_ACCURACY = 0.95
 
 MIN_LABELED_SAMPLES = 200
@@ -52,7 +53,7 @@ PILOT_CV_FOLDS = 5
 PILOT_INNER_FOLDS = 3
 # Synthetic end-to-end smoke tasks are retained in raw exports for audit but must
 # never become training samples or inflate decision-point readiness.
-NON_PRODUCTION_TASK_PREFIXES = ("spawn-obs-smoke-", "smoke-chat-obs-")
+NON_PRODUCTION_TASK_PREFIXES = ("spawn-obs-smoke-", "smoke-chat-obs-", "probe-acp-")
 
 DECISION_POINTS: dict[str, dict[str, Any]] = {
     "execution.gate_review": {
@@ -314,6 +315,81 @@ def _spawn_text(record: dict[str, Any]) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def _sprint_packet_sample(record: dict[str, Any], point: dict[str, Any]) -> dict[str, Any] | None:
+    """Decision sample for a Tide sprint packet dispatch (pre-dispatch fields only)."""
+    outcome = record.get("outcome") or {}
+    status = outcome.get("status")
+    labels = point["labels"]
+    if status not in labels:
+        return None
+    sprint_id = str(record.get("sprint_id") or "")
+    packet_id = str(record.get("packet_id") or "")
+    if not sprint_id or not packet_id:
+        return None
+    task_id = str(record.get("task_id") or f"sprint:{sprint_id}:{packet_id}")
+    if _is_non_production_task(task_id):
+        return None
+    title = str(record.get("title") or "")
+    objective = str(record.get("objective") or "")
+    scope = [str(x) for x in (record.get("scope") or []) if x is not None]
+    acceptance_ids = [str(x) for x in (record.get("acceptance_ids") or []) if x is not None]
+    parts = [
+        title,
+        task_id,
+        objective,
+        str(record.get("group") or ""),
+        str(record.get("story_id") or ""),
+        str(record.get("change_id") or ""),
+        str(record.get("blueprint") or ""),
+        str(record.get("candidate_id") or ""),
+        " ".join(scope),
+        " ".join(acceptance_ids),
+        str(record.get("packet_source") or ""),
+        str(record.get("sprint_mode") or ""),
+    ]
+    sample_key = f"sprint_packet:{sprint_id}:{packet_id}"
+    return {
+        "schema": DECISION_SAMPLE_SCHEMA,
+        "sample_key": sample_key,
+        "decision_point": point["decision_point"],
+        "decision_type": "tide_sprint_packet_spawn",
+        "source": {
+            "file": "tide_sprint_packets.jsonl",
+            "record_kind": "tide_sprint_packet",
+            "record_id": sample_key,
+            "bucket": record.get("bucket"),
+        },
+        "group_key": f"task:{task_id}",
+        "candidates": list(labels),
+        "label": status,
+        "label_index": labels.index(status),
+        "positive_label": point["positive_label"],
+        "input": {
+            "text": "\n".join(p for p in parts if p),
+            "features": {
+                "source_kind": "tide_sprint_packet",
+                "ability_count": 0,
+                "ability_ids": [],
+                "harness": "doubao",
+                "model": None,
+                "mode": record.get("sprint_mode"),
+                "packet_source": record.get("packet_source"),
+                "group": record.get("group"),
+                "acceptance_count": len(acceptance_ids),
+                "scope_count": len(scope),
+                "has_change": bool(record.get("change_id")),
+                "has_story": bool(record.get("story_id")),
+                "has_blueprint": bool(record.get("blueprint")),
+            },
+        },
+        "observed": {
+            "decision": status,
+            "outcome": outcome,
+            "gate_verdict": "pass" if status == "passed" else "fail",
+        },
+    }
+
+
 def _spawn_sample(record: dict[str, Any], point: dict[str, Any], team_only: bool = False) -> dict[str, Any] | None:
     if team_only and int(record.get("ability_count") or 0) < 2:
         return None
@@ -535,6 +611,14 @@ def _collect_point(export_dir: Path, point_id: str) -> tuple[int, list[dict[str,
             sample = _spawn_sample(record, point, team_only=team_only)
             if sample and sample["sample_key"] not in samples:
                 samples[sample["sample_key"]] = sample
+        if point_id == "spawn.outcome_prediction":
+            sprint_path = export_dir / "tide_sprint_packets.jsonl"
+            if sprint_path.exists():
+                for record in _read_jsonl(sprint_path):
+                    raw += 1
+                    sample = _sprint_packet_sample(record, point)
+                    if sample and sample["sample_key"] not in samples:
+                        samples[sample["sample_key"]] = sample
     ordered = [samples[k] for k in sorted(samples)]
     return raw, ordered
 
@@ -1339,7 +1423,34 @@ ground truth. Production readiness still requires >= {manifest['decision_point_s
     }
 
 
+def _cap_validation_for_calibration(
+    val_rows: list[dict[str, Any]], max_per_group: int = MAX_CALIBRATION_ROWS_PER_GROUP
+) -> list[dict[str, Any]]:
+    """Prevent a single high-frequency task from dominating Platt calibration.
+
+    Validation rows are grouped by decision group (task); each group contributes
+    at most ``max_per_group`` evenly-spaced rows to calibration.  Model fitting
+    still uses the full training split; calibration only uses this bounded
+    validation subset so repeated identical recurring runs cannot drown out the
+    rest of the validation distribution.
+    """
+    by_group: dict[str, list[dict[str, Any]]] = {}
+    for row in val_rows:
+        by_group.setdefault(str(row.get("group_key") or row.get("sample_key")), []).append(row)
+    capped: list[dict[str, Any]] = []
+    for group_rows in by_group.values():
+        if len(group_rows) <= max_per_group:
+            capped.extend(group_rows)
+            continue
+        n = len(group_rows)
+        idxs = sorted({round(i * (n - 1) / (max_per_group - 1)) for i in range(max_per_group)})
+        capped.extend(group_rows[i] for i in idxs)
+    capped.sort(key=lambda r: str(r.get("sample_key") or ""))
+    return capped
+
+
 def train_decision_model(
+
     dataset_dir: str | Path,
     out_dir: str | Path,
     *,
@@ -1424,8 +1535,9 @@ def train_decision_model(
             initial_loss = _round(loss / n)
         final_loss = _round(loss / n)
 
+    calibration_rows = _cap_validation_for_calibration(val_rows)
     val_logits: list[tuple[float, int]] = []
-    for sample in val_rows:
+    for sample in calibration_rows:
         vec = _vectorize_sample(sample, vocab_index)
         z = bias + sum(weights[i] * v for i, v in vec.items())
         y = 1 if _label_to_index(sample, labels) == positive_index else 0
@@ -1456,6 +1568,8 @@ def train_decision_model(
             "hyperparameters": {"epochs": int(epochs), "lr": lr, "l2": l2},
             "rows": len(train_rows),
             "validation_rows": len(val_rows),
+            "calibration_rows": len(calibration_rows),
+            "calibration_rows_per_group_cap": MAX_CALIBRATION_ROWS_PER_GROUP,
             "vocab_size": len(vocab),
             "initial_loss": initial_loss,
             "final_loss": final_loss,

@@ -169,3 +169,32 @@ uv run python scripts/bench_obs.py predict-decision \
 - 真实样本仍在增长；Tide sprint 桥接让后续内部 Tide 会话自动获得任务关联与终态标签，但当前总量离 200 条/每类 20 条的门禁仍有距离。
 - `team.composition` 成功样本仍缺（当前唯一已标注样本为失败样本，失败原因是 ACP initialize code 3）；不伪造通过样本。
 - `work.run_outcome` 未找到超过基线的配置，不能用于替代验收；继续积累非重复真实任务及 settlement/evidence 信号后再重训。
+
+## 2026-12-30 续二：team 成功样本、Tide sprint 真实派发样本与 work 校准修正
+
+### 完成事项
+
+- **team.composition 成功样本**：排查后确认此前失败为 ACP 启动超时/初始化失败（Doubao ACP 冷启动约 49s，默认 30s 超时会报错；work 路径需留足启动时间）。以 `ACP_STARTUP_TIMEOUT_MS=120000` 重跑真实双能力任务 `team-composition-legal-review-20261230c`（`legal-research@^1.2.0` + `contract-review@^1.0.0`），执行成功并通过验收；导出后 `team.composition` 为 raw 3 / labeled 2（failed 1 / passed 1），首次具备成功与失败两类真实样本。
+- **Tide sprint packet 真实派发样本接入 spawn 决策点**：`collectors/tide.py` 增加 `tide.sprint_packet` 事实（仅采集派发前字段：title/objective/scope/acceptance_ids/story/change/group/blueprint/source/mode，不采集 summary/gateResults/retry/commit 等结果字段；`integrated -> passed`，`failed/verify_failed/blocked -> failed`）。新增 `sprint_packets.py` 导出 `tide_sprint_packets.jsonl`（815 条终态：passed 746 / failed 69），`decision_model` 将它与 `spawn_executions.jsonl` 合并训练，但来源与 sample_key 独立可审计。
+- **spawn.outcome_prediction 数据门禁通过**：v28 导出为 raw 875 / labeled 859（failed 93 / passed 766），达到 200 条且每类 ≥20；`spawn` 决策模型 v4 held-out test 136 条 accuracy 0.875 vs 多数类基线 0.860，仅正确识别 2/19 条 failed（failed 类召回 10.5%），质量仍不足以替代人工/生产验收。
+- **work.run_outcome 校准修正**：验证集被单个高频重复任务 `steward-tide-watch`（214 条同特征、pass/fail 混合）主导，使 Platt 校准失真。新增 `_cap_validation_for_calibration`：按 group 最多取 20 条均匀样本用于校准（不改变训练拟合与完整验证集评估）。重训 v4 后 held-out test 30 条 accuracy 0.700 vs 多数类基线 0.667（tp 20 / fp 9 / tn 1 / fn 0；fail 类召回 1/10=10%）；首次超过多数类基线，但 fail 识别率仍低，只能作为实验性基线，不能替代验收。
+
+### 最新数据（导出 `2026-12-30-ability-v28-sprint-obs`）
+
+| 决策点 | raw | labeled | 分布 | 数据门禁 |
+|---|---:|---:|---|---|
+| spawn.outcome_prediction | 875 | 859 | failed 93 / passed 766 | 通过 |
+| team.composition | 3 | 2 | failed 1 / passed 1 | 未通过：总量与每类样本仍不足 |
+| work.run_outcome | 394 | 390 | fail 136 / pass 254 | 通过 |
+| execution.gate_review | 5308 | 5308 | block 3969 / pass 1339 | 通过 |
+
+### 产物
+
+- 观测导出：`/Users/chengsishi/finddata/obs-training-exports/2026-12-30-ability-v28-sprint-obs/`
+- spawn 模型 v4：`/Users/chengsishi/finddata/obs-training-exports/2026-12-30-decision-model-spawn-v4/`
+- work 模型 v4：`/Users/chengsishi/finddata/obs-training-exports/2026-12-30-decision-model-work-run-v4/`
+
+### 边界
+
+- `team.composition` 已有真实成功样本，但总量仍离 200 条/每类 20 条门禁很远，不伪造样本。
+- spawn/work 两个分类器虽超过多数类基线，但 failed/fail 召回都只有约 10%，尚不适合作为替代性决策依据；建议只用于低置信时的辅助预算/回退，继续积累真实任务后再迭代。

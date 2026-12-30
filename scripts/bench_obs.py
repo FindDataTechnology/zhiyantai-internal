@@ -30,7 +30,7 @@ from src.bench.obs import export as obs_export  # noqa: E402
 from src.bench.obs import query as obs_query  # noqa: E402
 from src.bench.obs import store  # noqa: E402
 from src.bench.obs import training_loop as obs_loop  # noqa: E402
-from src.bench.obs import training_pipeline as obs_pipeline  # noqa: E402
+from src.bench.obs import sprint_packets, training_pipeline as obs_pipeline  # noqa: E402
 from src.bench.obs import decision_model as obs_decision  # noqa: E402
 from src.bench.obs import work_runs as obs_work_runs  # noqa: E402
 from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
@@ -279,6 +279,14 @@ def cmd_export_training(args) -> int:
             from_date=args.from_date,
             to_date=args.to_date,
         )
+    with store.connect(args.dsn or None) as conn:
+        sprint_packets_export = sprint_packets.export_sprint_packets(
+            conn,
+            Path(args.out) / "tide_sprint_packets.jsonl",
+            tenant_id=args.tenant,
+            from_date=args.from_date,
+            to_date=args.to_date,
+        )
     _print(
         {
             "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
@@ -310,6 +318,9 @@ def cmd_export_training(args) -> int:
             "work_runs_path": work_runs_export["path"],
             "work_runs": work_runs_export["rows"],
             "work_runs_summary": work_runs_export,
+            "tide_sprint_packets_path": sprint_packets_export["path"],
+            "tide_sprint_packets": sprint_packets_export["rows"],
+            "tide_sprint_packets_summary": sprint_packets_export,
             "digest": dataset["manifest"]["digest"],
         }
     )

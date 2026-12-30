@@ -635,6 +635,53 @@ def collect_tide(
             )
             counts["sprint_gate_settled"] += 1
             sprint_terminal += 1
+            scope = packet.get("scope")
+            if isinstance(scope, dict):
+                scope = scope.get("files") or scope.get("paths") or list(scope.keys())
+            if not isinstance(scope, list):
+                scope = []
+            acceptance = packet.get("acceptance")
+            acceptance_ids = []
+            if isinstance(acceptance, list):
+                for acc in acceptance:
+                    if isinstance(acc, dict):
+                        aid = acc.get("id") or acc.get("name")
+                        if aid:
+                            acceptance_ids.append(str(aid))
+            produced.append(
+                _base_fact(
+                    tenant_id=tenant_id,
+                    schema_name="tide.sprint_packet",
+                    fact_id=f"tide.sprint_packet:{sprint_id}:{packet_id}:{status}",
+                    event_id=f"facet.sprint_packet:{sprint_id}:{packet_id}:{status}",
+                    occurred_ms=settled_int,
+                    payload={
+                        "sprint_id": sprint_id,
+                        "packet_id": packet_id,
+                        "task_id": task_id,
+                        "status": status,
+                        "outcome_status": "passed" if verdict == "pass" else "failed",
+                        "bucket": datetime.fromtimestamp(settled_int / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d"),
+                        "title": str(packet.get("title") or ""),
+                        "objective": str(packet.get("objective") or ""),
+                        "scope": [str(x) for x in scope][:40],
+                        "acceptance_ids": acceptance_ids[:40],
+                        "change_id": packet.get("changeId"),
+                        "story_id": packet.get("storyId"),
+                        "group": packet.get("group"),
+                        "candidate_id": packet.get("candidateId"),
+                        "blueprint": packet.get("blueprint"),
+                        "packet_source": packet.get("source"),
+                        "sprint_mode": sprint_obj.get("mode"),
+                        "source": "facet.sprint",
+                    },
+                    subject_kind="task",
+                    subject_key=f"task:{task_id}",
+                    source_table="facet.sprint_file",
+                    record_key=f"{sprint_id}:{packet_id}:{status}",
+                )
+            )
+            counts["sprint_packet"] += 1
     source_counts["sprint_packets"] = sprint_packets_seen
     source_counts["sprint_packets_terminal"] = sprint_terminal
 

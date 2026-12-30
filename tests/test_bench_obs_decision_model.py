@@ -294,3 +294,47 @@ def test_work_features_include_schedule_and_manifest_without_outcome_fields(tmp_
     assert features["budget_present"] is True and features["workbench"] == "shell"
     assert features["ability_refs_count"] == 2 and features["acceptance_ids"] == ["ran"]
     assert "verdict" not in features and "state" not in features
+
+
+def test_sprint_packet_samples_feed_spawn_decision_point(tmp_path):
+    export = tmp_path / "sprint_export"
+    export.mkdir()
+    _write_jsonl(export / "decisions.jsonl", [])
+    _write_jsonl(export / "spawn_executions.jsonl", [])
+    _write_jsonl(export / "tide_sprint_packets.jsonl", [
+        {"sprint_id": "s1", "packet_id": "pkt-001", "task_id": "sprint:s1:pkt-001",
+         "bucket": "2026-12-30", "title": "实现功能 A", "objective": "让功能 A 通过验收",
+         "scope": ["src/a.js"], "acceptance_ids": ["A1"], "group": "g1", "story_id": "us-a",
+         "change_id": None, "candidate_id": "story:g1:us-a", "blueprint": "g1",
+         "packet_source": "blueprint_story", "sprint_mode": "sprint",
+         "outcome": {"status": "passed", "source": "facet.sprint"}},
+        {"sprint_id": "s1", "packet_id": "pkt-002", "task_id": "sprint:s1:pkt-002",
+         "bucket": "2026-12-30", "title": "实现功能 B", "objective": "让功能 B 通过验收",
+         "scope": ["src/b.js"], "acceptance_ids": ["A1"], "group": "g2", "story_id": "us-b",
+         "change_id": None, "candidate_id": "story:g2:us-b", "blueprint": "g2",
+         "packet_source": "blueprint_story", "sprint_mode": "sprint",
+         "outcome": {"status": "failed", "source": "facet.sprint"}},
+    ])
+    cat = dm.scan_decision_points(export)
+    by_id = {p["decision_point"]: p for p in cat["points"]}
+    spawn = by_id["spawn.outcome_prediction"]
+    assert spawn["raw_source_records"] == 2
+    assert spawn["labeled_samples"] == 2
+    assert spawn["label_distribution"] == {"failed": 1, "passed": 1}
+    manifest = dm.build_decision_dataset(export, "spawn.outcome_prediction", tmp_path / "ds")
+    samples = [json.loads(l) for l in (tmp_path / "ds" / "decision_samples.jsonl").read_text().splitlines() if l.strip()]
+    assert len(samples) == 2
+    for sample in samples:
+        assert sample["source"]["file"] == "tide_sprint_packets.jsonl"
+        assert "outcome" not in sample["input"]["features"]
+        assert "passed" not in sample["input"]["text"].lower()
+        assert "failed" not in sample["input"]["text"].lower()
+
+
+def test_calibration_cap_prevents_repeated_task_dominating():
+    rows = [{"sample_key": f"k{i:03d}", "group_key": "task:steward"} for i in range(50)]
+    rows += [{"sample_key": "a1", "group_key": "task:a"}, {"sample_key": "b1", "group_key": "task:b"}]
+    capped = dm._cap_validation_for_calibration(rows)
+    assert sum(1 for row in capped if row["group_key"] == "task:steward") == 20
+    assert any(row["group_key"] == "task:a" for row in capped)
+    assert any(row["group_key"] == "task:b" for row in capped)
