@@ -9,7 +9,7 @@ gateway identity headers.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -186,6 +186,16 @@ def get_export_training(
     generated_at: Optional[str] = None,
     since_computed_at: Optional[str] = None,
     max_records: Optional[int] = Query(None, ge=0),
+    incremental_since: Optional[str] = None,
+    parent_dataset_id: Optional[str] = None,
+    split_seed: str = "bench-obs-default-v1",
+    train_ratio: float = 0.8,
+    validation_ratio: float = 0.1,
+    test_ratio: float = 0.1,
+    split_basis: Literal["group_key", "task_input", "prompt"] = "group_key",
+    min_rows_per_split: int = Query(1, ge=0),
+    transcript_limit: int = 50,
+    evidence_limit: int = 20,
     tenant: str = Depends(resolve_obs_tenant),
     db=Depends(get_obs_db),
 ) -> dict[str, Any]:
@@ -202,6 +212,16 @@ def get_export_training(
             generated_at=generated_at,
             since_computed_at=since_computed_at,
             max_records=max_records,
+            incremental_since=incremental_since,
+            parent_dataset_id=parent_dataset_id,
+            split_seed=split_seed,
+            train_ratio=train_ratio,
+            validation_ratio=validation_ratio,
+            test_ratio=test_ratio,
+            split_basis=split_basis,
+            min_rows_per_split=min_rows_per_split,
+            transcript_limit=transcript_limit,
+            evidence_limit=evidence_limit,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -211,4 +231,8 @@ def get_export_training(
         "records": dataset["records"],
         "decisions": dataset["decisions"],
         "decision_summaries": dataset["decision_summaries"],
+        "ability_snapshots": dataset["ability_snapshots"],
+        "spawn_executions": dataset["spawn_executions"],
+        "ability_lineage": dataset["ability_lineage"],
+        "training_rows": dataset["training_rows"],
     }

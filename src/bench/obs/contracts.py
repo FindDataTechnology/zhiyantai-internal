@@ -115,6 +115,47 @@ FACT_SCHEMAS: dict[str, dict[str, Any]] = {
             "outcome",
         ],
     },
+    "ability.snapshot": {
+        "version": 1,
+        "required_payload": [
+            "ability_id",
+            "version",
+            "digest",
+            "published_at_ms",
+            "bucket",
+            "manifest",
+        ],
+    },
+    "ability.relation": {
+        "version": 1,
+        "required_payload": [
+            "relation_id",
+            "relation",
+            "from",
+            "created_at_ms",
+            "bucket",
+        ],
+    },
+    "ability.spawn_execution": {
+        "version": 1,
+        "required_payload": [
+            "execution_id",
+            "mount_id",
+            "ability_count",
+            "ability_set_digest",
+            "abilities",
+            "created_at_ms",
+            "bucket",
+        ],
+    },
+    "facet.work_record": {
+        "version": 1,
+        "required_payload": ["record_seq", "kind", "task_id", "at_ms", "record"],
+    },
+    "facet.work_task": {
+        "version": 1,
+        "required_payload": ["task_id", "space", "state", "updated_at_ms", "task"],
+    },
 }
 
 _REQUIRED_DEFINITION_FIELDS = [

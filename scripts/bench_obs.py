@@ -29,12 +29,15 @@ from src.bench.obs import catalog as obs_catalog  # noqa: E402
 from src.bench.obs import export as obs_export  # noqa: E402
 from src.bench.obs import query as obs_query  # noqa: E402
 from src.bench.obs import store  # noqa: E402
+from src.bench.obs import training_loop as obs_loop  # noqa: E402
 from src.bench.obs.collectors.facet_metrics import (  # noqa: E402
     DEFAULT_SNAPSHOT_PATH,
     collect_facet_metrics,
 )
 from src.bench.obs.collectors.collab import collect_collab  # noqa: E402
 from src.bench.obs.collectors.decisions import collect_decisions  # noqa: E402
+from src.bench.obs.collectors.ability import collect_ability  # noqa: E402
+from src.bench.obs.collectors.work import collect_work  # noqa: E402
 from src.bench.obs.collectors.solution_ops import collect_solution_ops  # noqa: E402
 from src.bench.obs.collectors.pack_agent import collect_pack_agent  # noqa: E402
 from src.bench.obs.collectors.tide import collect_tide, rebuild_snapshots  # noqa: E402
@@ -42,6 +45,7 @@ from src.bench.obs.contracts import validate_catalog  # noqa: E402
 
 DEFAULT_TIDE_DSN = "postgresql://chengsishi@127.0.0.1:5432/tide"
 DEFAULT_FACET_DSN = "postgresql://chengsishi@127.0.0.1:5432/facet"
+DEFAULT_WORK_DSN = "postgresql://chengsishi@127.0.0.1:5432/facet_work?schema=fleet"
 
 
 def _print(payload) -> None:
@@ -140,6 +144,42 @@ def cmd_collect_decisions(args) -> int:
     return 0
 
 
+def cmd_collect_ability(args) -> int:
+    facet_dsn = (
+        args.facet_dsn
+        or os.environ.get("FACET_DSN")
+        or os.environ.get("FACET_DATABASE_URL")
+        or DEFAULT_FACET_DSN
+    )
+    with store.connect(args.dsn or None) as obs_conn:
+        result = collect_ability(
+            obs_conn,
+            facet_dsn=facet_dsn,
+            tenant_id=args.tenant,
+            days=args.days,
+        )
+    _print(result)
+    return 0
+
+
+def cmd_collect_work(args) -> int:
+    work_dsn = (
+        args.work_dsn
+        or os.environ.get("FACET_WORK_DSN")
+        or os.environ.get("FACET_WORK_STORE_URL")
+        or DEFAULT_WORK_DSN
+    )
+    with store.connect(args.dsn or None) as obs_conn:
+        result = collect_work(
+            obs_conn,
+            work_dsn=work_dsn,
+            tenant_id=args.tenant,
+            days=args.days,
+        )
+    _print(result)
+    return 0
+
+
 def cmd_collect_solution_ops(args) -> int:
     with store.connect(args.dsn or None) as obs_conn:
         result = collect_solution_ops(
@@ -216,6 +256,16 @@ def cmd_export_training(args) -> int:
             generated_at=args.generated_at,
             since_computed_at=args.since_computed_at,
             max_records=args.max_records,
+            incremental_since=args.incremental_since,
+            parent_dataset_id=args.parent_dataset_id,
+            split_seed=args.split_seed,
+            train_ratio=args.train_ratio,
+            validation_ratio=args.validation_ratio,
+            test_ratio=args.test_ratio,
+            split_basis=args.split_basis,
+            min_rows_per_split=args.min_rows_per_split,
+            transcript_limit=args.transcript_limit,
+            evidence_limit=args.evidence_limit,
         )
     written = obs_export.write_training_dataset(dataset, args.out)
     _print(
@@ -227,15 +277,182 @@ def cmd_export_training(args) -> int:
             "records_path": written["records_path"],
             "decisions_path": written.get("decisions_path"),
             "decision_summaries_path": written.get("decision_summaries_path"),
+            "ability_snapshots_path": written.get("ability_snapshots_path"),
+            "spawn_executions_path": written.get("spawn_executions_path"),
+            "ability_lineage_path": written.get("ability_lineage_path"),
+            "training_rows_path": written.get("training_rows_path"),
             "manifest_path": written["manifest_path"],
             "counts": dataset["manifest"]["counts"],
             "watermark": dataset["manifest"]["watermark"],
             "decisions_watermark": dataset["manifest"].get("decisions_watermark"),
+            "ability_watermark": dataset["manifest"].get("ability_watermark"),
+            "ability_audit": dataset["manifest"].get("ability_audit"),
+            "ability_summary": dataset["manifest"].get("ability_summary"),
+            "ability_join": dataset["manifest"].get("ability_join"),
             "decision_audit": dataset["manifest"].get("decision_audit"),
             "decision_join": dataset["manifest"].get("decision_join"),
+            "training_ready": dataset["manifest"].get("training_ready"),
+            "split_manifest": dataset["manifest"].get("split_manifest"),
+            "split_coverage": dataset["manifest"].get("split_coverage"),
+            "training_leakage": dataset["manifest"].get("training_leakage"),
+            "dataset_versioning": dataset["manifest"].get("dataset_versioning"),
             "digest": dataset["manifest"]["digest"],
         }
     )
+    return 0
+
+
+def cmd_validate_export(args) -> int:
+    result = obs_export.validate_training_export(args.dir)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
+def cmd_merge_export(args) -> int:
+    try:
+        result = obs_export.merge_training_exports(
+            args.base,
+            args.delta,
+            args.out,
+            generated_at=args.generated_at,
+            allow_unrelated=args.allow_unrelated,
+            on_conflict=args.on_conflict,
+        )
+    except ValueError as exc:
+        print(f"merge-export: {exc}", file=sys.stderr)
+        return 2
+    _print(
+        {
+            "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
+            "dataset_id": result["dataset_id"],
+            "out_dir": result["out_dir"],
+            "manifest_path": result["manifest_path"],
+            "counts": result["manifest"]["counts"],
+            "merge_provenance": result["merge_provenance"],
+            "validation": {
+                "valid": result["validation"].get("valid"),
+                "failed_checks": result["validation"].get("failed_checks"),
+                "warnings": result["validation"].get("warnings"),
+            },
+        }
+    )
+    return 0 if result["validation"].get("valid") else 1
+
+
+def cmd_diff_export(args) -> int:
+    try:
+        result = obs_export.diff_training_exports(args.left, args.right)
+    except ValueError as exc:
+        print(f"diff-export: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _print(result)
+    validation = result.get("validation", {})
+    if not (
+        validation.get("left", {}).get("valid")
+        and validation.get("right", {}).get("valid")
+    ):
+        return 1
+    if args.fail_on_regression and result.get("regressions"):
+        print(
+            f"diff-export: {len(result['regressions'])} regression(s) found",
+            file=sys.stderr,
+        )
+        return 3
+    return 0
+
+
+def cmd_package_export(args) -> int:
+    try:
+        result = obs_export.build_training_package(
+            args.dir, args.out, require_ready=bool(getattr(args, "require_ready", False))
+        )
+    except ValueError as exc:
+        print(f"package-export: {exc}", file=sys.stderr)
+        return 2
+    _print(
+        {
+            "schema": obs_export.TRAINING_PACKAGE_SCHEMA,
+            "package_id": result["package_id"],
+            "out_dir": result["out_dir"],
+            "package_manifest_path": result["package_manifest_path"],
+            "source": result["manifest"]["source"],
+            "counts": result["manifest"]["counts"],
+            "split_coverage": result["manifest"]["split_coverage"],
+            "training_leakage": result["manifest"]["training_leakage"],
+            "normalized_leakage": result["manifest"].get("normalized_leakage"),
+            "length_profile": (result["manifest"].get("length_profile") or {}).get(
+                "summary"
+            ),
+            "agentic_projection": result["manifest"].get("agentic_projection"),
+            "readiness": result["manifest"].get("readiness"),
+            "fidelity": result["manifest"]["fidelity"],
+            "files": result["manifest"]["files"],
+            "validation": {
+                "valid": result["validation"].get("valid"),
+                "failed_checks": result["validation"].get("failed_checks"),
+                "warnings": result["validation"].get("warnings"),
+            },
+        }
+    )
+    return 0 if result["validation"].get("valid") else 1
+
+
+def cmd_validate_package(args) -> int:
+    result = obs_export.validate_training_package(args.dir)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
+def cmd_assess_export(args) -> int:
+    try:
+        result = obs_export.assess_training_readiness(
+            args.dir,
+            preset=args.preset,
+            min_eligible_rows=args.min_eligible_rows,
+            min_rows_per_split=args.min_rows_per_split,
+            max_cross_split_leakage_clusters=args.max_cross_split_leakage_clusters,
+            max_normalized_cross_split_leakage_clusters=args.max_normalized_cross_split_leakage_clusters,
+            require_messages=False if args.allow_missing_messages else None,
+            require_fidelity_complete=False if args.allow_truncated else None,
+            require_ability_metadata=False
+            if args.allow_missing_ability_metadata
+            else None,
+        )
+    except ValueError as exc:
+        print(f"assess-export: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _print(result)
+    return 0 if result.get("ready") else 1
+
+
+def cmd_index_exports(args) -> int:
+    try:
+        result = obs_export.build_training_artifact_index(args.root)
+    except ValueError as exc:
+        print(f"index-exports: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _print(result)
     return 0
 
 
@@ -278,6 +495,137 @@ def cmd_coverage(args) -> int:
             file=sys.stderr,
         )
         return 3
+    return 0
+
+
+def _loop_exit_code(exc: obs_loop.TrainingLoopError) -> int:
+    usage_codes = {
+        "USAGE",
+        "CONFIG_INVALID",
+        "GATE_CONFIG_INVALID",
+        "EVAL_SET_INVALID",
+        "EVAL_RESULTS_INVALID",
+        "EVAL_REPORT_INVALID",
+    }
+    return 2 if exc.code in usage_codes else 1
+
+
+def cmd_prepare_training_job(args) -> int:
+    try:
+        config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        result = obs_loop.build_training_job(args.package, config, args.out)
+    except FileNotFoundError as exc:
+        print(f"prepare-training-job: {exc}", file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as exc:
+        print(f"prepare-training-job: invalid config JSON: {exc}", file=sys.stderr)
+        return 2
+    except obs_loop.TrainingLoopError as exc:
+        print(f"prepare-training-job: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_run_training_job(args) -> int:
+    try:
+        result = obs_loop.run_training_job(
+            args.job,
+            package_dir=args.package,
+            adapter_dir=args.adapter_dir,
+            trainer_command=args.trainer_command,
+            out_dir=args.out,
+            timeout=args.timeout,
+            trainer_label=args.trainer_label,
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"run-training-job: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_build_eval_report(args) -> int:
+    try:
+        result = obs_loop.build_eval_report(args.run, args.eval_set, args.results, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"build-eval-report: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_export_eval_set(args) -> int:
+    try:
+        result = obs_loop.export_eval_set(args.package, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"export-eval-set: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_validate_eval_set(args) -> int:
+    result = obs_loop.validate_eval_set(args.package, args.eval_set)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
+def cmd_apply_eval_gate(args) -> int:
+    try:
+        result = obs_loop.apply_adapter_gate(
+            args.registry,
+            args.run,
+            args.report,
+            args.gate,
+            baseline_report_path=args.baseline_report,
+            out_path=args.out,
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"apply-eval-gate: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0 if result.get("passed") else 1
+
+
+def cmd_rollback_adapter(args) -> int:
+    try:
+        result = obs_loop.rollback_adapter(
+            args.registry, to_adapter_id=args.to, reason=args.reason
+        )
+    except obs_loop.TrainingLoopError as exc:
+        print(f"rollback-adapter: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0
+
+
+def cmd_adapter_status(args) -> int:
+    try:
+        result = obs_loop.registry_status(args.registry)
+    except obs_loop.TrainingLoopError as exc:
+        print(f"adapter-status: {json.dumps(exc.as_dict(), ensure_ascii=False)}", file=sys.stderr)
+        return _loop_exit_code(exc)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
+def cmd_validate_adapter_registry(args) -> int:
+    result = obs_loop.validate_adapter_registry(args.registry)
+    _print(result)
+    return 0 if result.get("valid") else 1
+
+
+def cmd_resolve_active_adapter(args) -> int:
+    try:
+        result = obs_loop.resolve_active_adapter(args.registry, args.out)
+    except obs_loop.TrainingLoopError as exc:
+        print(
+            f"resolve-active-adapter: {json.dumps(exc.as_dict(), ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return _loop_exit_code(exc)
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     return 0
 
 
@@ -392,6 +740,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_collect_decisions)
 
+    p = sub.add_parser(
+        "collect-ability",
+        help="collect ability snapshots, lineage and spawn execution snapshots from FACET",
+    )
+    p.add_argument("--facet-dsn", default=None)
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=90)
+    p.set_defaults(func=cmd_collect_ability)
+
+    p = sub.add_parser(
+        "collect-work",
+        help="collect FACET work-store evidence/ledger/run/settlement/transcript records and task cards",
+    )
+    p.add_argument("--work-dsn", default=None)
+    p.add_argument("--dsn", default=None)
+    p.add_argument("--tenant", default="finddata")
+    p.add_argument("--days", type=int, default=30)
+    p.set_defaults(func=cmd_collect_work)
+
     p = sub.add_parser("collect-solution-ops", help="collect existing solution-ops/v1 domain reports")
     p.add_argument("--base-url", default=None, help="FACET HTTP base (default http://127.0.0.1:3155)")
     p.add_argument("--dsn", default=None)
@@ -486,8 +854,229 @@ def build_parser() -> argparse.ArgumentParser:
         help="incremental export: only snapshots with computed_at >= this ISO timestamp",
     )
     p.add_argument("--max-records", type=int, default=None)
+    p.add_argument(
+        "--incremental-since",
+        default=None,
+        help="incremental export watermark (ISO timestamp): filter metric snapshots/decisions/ability rows to timestamp >= since",
+    )
+    p.add_argument("--parent-dataset-id", default=None, help="metadata lineage: prior dataset id this delta builds on")
+    p.add_argument("--split-seed", default="bench-obs-default-v1")
+    p.add_argument("--train-ratio", type=float, default=0.8)
+    p.add_argument("--validation-ratio", type=float, default=0.1)
+    p.add_argument("--test-ratio", type=float, default=0.1)
+    p.add_argument(
+        "--split-basis",
+        choices=list(obs_export.SPLIT_BASIS_VALUES),
+        default="group_key",
+        help="split grouping basis: group_key (legacy), task_input or prompt (leakage-aware union components)",
+    )
+    p.add_argument(
+        "--min-rows-per-split",
+        type=int,
+        default=1,
+        help="minimum eligible training rows per split for split_coverage diagnostics (default 1)",
+    )
+    p.add_argument("--transcript-limit", type=int, default=50)
+    p.add_argument("--evidence-limit", type=int, default=20)
     p.add_argument("--dsn", default=None)
     p.set_defaults(func=cmd_export_training)
+
+    p = sub.add_parser(
+        "validate-export",
+        help="validate an exported training dataset directory against manifest digests/counts/joins",
+    )
+    p.add_argument("--dir", required=True, help="export directory containing manifest.json")
+    p.set_defaults(func=cmd_validate_export)
+
+    p = sub.add_parser(
+        "package-export",
+        help="build a consumer-ready training package (split JSONL, messages-only SFT JSONL, agentic projection JSONL, dataset card) from a validated export",
+    )
+    p.add_argument("--dir", required=True, help="source export directory containing manifest.json")
+    p.add_argument("--out", required=True, help="output directory for the training package")
+    p.add_argument(
+        "--require-ready",
+        action="store_true",
+        help="refuse to package unless the source export passes the default sft-ready readiness gate",
+    )
+    p.set_defaults(func=cmd_package_export)
+
+    p = sub.add_parser(
+        "validate-package",
+        help="validate a training package directory against package_manifest.json",
+    )
+    p.add_argument("--dir", required=True, help="package directory containing package_manifest.json")
+    p.set_defaults(func=cmd_validate_package)
+
+    p = sub.add_parser(
+        "assess-export",
+        help="assess training readiness of an export against volume, split, leakage, fidelity and metadata gates",
+    )
+    p.add_argument("--dir", required=True, help="export directory containing manifest.json")
+    p.add_argument("--out", default=None, help="optional path to write the readiness JSON report")
+    p.add_argument(
+        "--preset",
+        choices=sorted(obs_export.TRAINING_READINESS_PRESETS),
+        default="sft-ready",
+        help="readiness gate preset (default: sft-ready); explicit numeric/allow flags override preset defaults",
+    )
+    p.add_argument("--min-eligible-rows", type=int, default=None)
+    p.add_argument(
+        "--min-rows-per-split",
+        type=int,
+        default=None,
+        help="override per-split minimum eligible rows (default: preset or manifest split_coverage.minimum_rows_per_split then 1)",
+    )
+    p.add_argument("--max-cross-split-leakage-clusters", type=int, default=None)
+    p.add_argument(
+        "--max-normalized-cross-split-leakage-clusters",
+        type=int,
+        default=None,
+        help="override normalized cross-split leakage threshold (default: same as --max-cross-split-leakage-clusters)",
+    )
+    p.add_argument("--allow-missing-messages", action="store_true", default=None)
+    p.add_argument("--allow-truncated", action="store_true", default=None)
+    p.add_argument(
+        "--allow-missing-ability-metadata", action="store_true", default=None
+    )
+    p.set_defaults(func=cmd_assess_export)
+
+    p = sub.add_parser(
+        "index-exports",
+        help="scan a directory of training exports/packages and build a deterministic readiness/validation/lineage index",
+    )
+    p.add_argument("--root", required=True, help="directory whose direct children are export/package directories")
+    p.add_argument("--out", default=None, help="optional path to write the artifact index JSON")
+    p.set_defaults(func=cmd_index_exports)
+
+    p = sub.add_parser(
+        "merge-export",
+        help="materialize a merged training export from base + incremental delta after validating parent chain",
+    )
+    p.add_argument("--base", required=True, help="base export directory")
+    p.add_argument("--delta", required=True, help="incremental delta export directory")
+    p.add_argument("--out", required=True, help="output directory for merged export")
+    p.add_argument("--generated-at", default=None)
+    p.add_argument(
+        "--allow-unrelated",
+        action="store_true",
+        help="allow merging when delta.parent_dataset_id does not match base.dataset_id",
+    )
+    p.add_argument("--on-conflict", choices=["error", "delta"], default="error")
+    p.set_defaults(func=cmd_merge_export)
+
+    p = sub.add_parser(
+        "diff-export",
+        help="compare two training export directories (row/split/leakage/coverage/manifest deltas) without source queries",
+    )
+    p.add_argument("--left", required=True, help="old (left) export directory")
+    p.add_argument("--right", required=True, help="new (right) export directory")
+    p.add_argument("--out", default=None, help="optional path to write the diff JSON")
+    p.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="exit 3 when regressions are detected (eligible decrease, leakage increase, new empty/below-minimum splits, invalid right export)",
+    )
+    p.set_defaults(func=cmd_diff_export)
+
+    p = sub.add_parser(
+        "prepare-training-job",
+        help="admit a validated + readiness-ready package and write a deterministic training job manifest",
+    )
+    p.add_argument("--package", required=True, help="training package directory containing package_manifest.json")
+    p.add_argument(
+        "--config",
+        required=True,
+        help="training config JSON file (base_model, base_model_revision, adapter_format, seed, optional tokenizer/tokenizer_revision/hyperparameters)",
+    )
+    p.add_argument("--out", required=True, help="output directory for training_job.json")
+    p.set_defaults(func=cmd_prepare_training_job)
+
+    p = sub.add_parser(
+        "run-training-job",
+        help="run an admitted training job with an external trainer command (or record a prebuilt adapter directory)",
+    )
+    p.add_argument("--job", required=True, help="training job directory containing training_job.json")
+    p.add_argument("--package", default=None, help="optional package directory override (default: job package_dir)")
+    p.add_argument("--adapter-dir", default=None, help="adapter output directory (created for trainer command)")
+    p.add_argument("--trainer-command", default=None, help="external trainer command; receives BENCH_OBS_* env vars")
+    p.add_argument("--trainer-label", default=None, help="human-readable trainer label for the run record")
+    p.add_argument("--timeout", type=float, default=None, help="trainer timeout seconds")
+    p.add_argument("--out", default=None, help="output directory for training_run.json (default: job dir)")
+    p.set_defaults(func=cmd_run_training_job)
+
+    p = sub.add_parser(
+        "build-eval-report",
+        help="aggregate per-sample evaluator results over a fixed eval set into overall/per-ability metrics",
+    )
+    p.add_argument("--run", required=True, help="training run directory containing training_run.json")
+    p.add_argument(
+        "--eval-set",
+        required=True,
+        help="JSONL file or frozen eval-set directory (eval_set_manifest.json + eval_set.jsonl)",
+    )
+    p.add_argument("--results", required=True, help="per-sample results JSONL (sample_key, metrics object)")
+    p.add_argument("--out", default=None, help="output path for eval_report.json (default: run dir)")
+    p.set_defaults(func=cmd_build_eval_report)
+
+    p = sub.add_parser(
+        "export-eval-set",
+        help="deterministically export a frozen held-out eval set from a validate-package-valid ready training package test split",
+    )
+    p.add_argument("--package", required=True, help="ready training package directory")
+    p.add_argument("--out", required=True, help="output directory for eval_set.jsonl and eval_set_manifest.json")
+    p.set_defaults(func=cmd_export_eval_set)
+
+    p = sub.add_parser(
+        "validate-eval-set",
+        help="validate a frozen held-out eval set against a training package and reject train/validation leakage",
+    )
+    p.add_argument("--package", required=True, help="training package directory")
+    p.add_argument("--eval-set", required=True, help="frozen eval set directory (eval_set_manifest.json + eval_set.jsonl)")
+    p.set_defaults(func=cmd_validate_eval_set)
+
+    p = sub.add_parser(
+        "apply-eval-gate",
+        help="evaluate a bound eval report against gate thresholds and promote the adapter only when all pass",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--run", required=True, help="training run directory containing training_run.json")
+    p.add_argument("--report", required=True, help="eval report JSON bound to the run")
+    p.add_argument("--gate", required=True, help="gate config JSON (metrics -> {min,max,max_drop}, optional min_samples_per_ability)")
+    p.add_argument("--baseline-report", default=None, help="optional baseline eval report (default: active adapter's stored report)")
+    p.add_argument("--out", default=None, help="optional path to write the gate result JSON")
+    p.set_defaults(func=cmd_apply_eval_gate)
+
+    p = sub.add_parser(
+        "rollback-adapter",
+        help="move the active adapter pointer back to a previously registered adapter",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--to", default=None, help="target adapter id (default: previous active adapter)")
+    p.add_argument("--reason", default=None, help="rollback reason for the audit trail")
+    p.set_defaults(func=cmd_rollback_adapter)
+
+    p = sub.add_parser(
+        "adapter-status",
+        help="show and validate the adapter registry active pointer/records/audit trail",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.set_defaults(func=cmd_adapter_status)
+
+    p = sub.add_parser(
+        "validate-adapter-registry",
+        help="validate adapter registry records, provenance fields, file digests, active pointer and audit sequence",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.set_defaults(func=cmd_validate_adapter_registry)
+
+    p = sub.add_parser(
+        "resolve-active-adapter",
+        help="verify the active adapter chain from the registry and write active_adapter.json (read-only)",
+    )
+    p.add_argument("--registry", required=True, help="adapter registry directory")
+    p.add_argument("--out", required=True, help="output path for active_adapter.json")
+    p.set_defaults(func=cmd_resolve_active_adapter)
 
     p = sub.add_parser("validate-catalog", help="validate a catalog YAML locally")
     p.add_argument("--file", default=None)
