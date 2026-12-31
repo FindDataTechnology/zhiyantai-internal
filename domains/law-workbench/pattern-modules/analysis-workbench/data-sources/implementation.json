@@ -1,0 +1,13 @@
+{
+  "schema": "domain-pattern-module-implementation/v1",
+  "status": "implemented",
+  "domain": "law-workbench",
+  "pattern": "analysis-workbench",
+  "module": "data-sources",
+  "summary": "law-bench-internal 的 data-sources 由本项目仓内真实实现承载（证据逐条存在）。",
+  "evidence": [
+    "path:src/law_catalog/__init__.py"
+  ],
+  "updated": "2026-12-31",
+  "platform_bindings": []
+}
