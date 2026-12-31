@@ -1061,7 +1061,14 @@ def test_collect_ability_and_export_execution_snapshots(temp_db, tmp_path):
                     abilities TEXT NOT NULL,
                     runtime TEXT NOT NULL,
                     task TEXT,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    outcome TEXT,
+                    duration_ms INTEGER,
+                    tokens INTEGER,
+                    cost_usd DOUBLE PRECISION,
+                    turn_count INTEGER,
+                    finished_at TEXT,
+                    error TEXT
                 )"""
             )
             manifest_a = {
@@ -9059,3 +9066,6237 @@ def test_adapter_consumption_rejects_missing_mutated_provenance_and_recovers(tmp
     assert doc_recovered["adapter_dir"] == record_b["adapter_dir"]
     assert recovered_out.exists()
     assert json.loads(recovered_out.read_text(encoding="utf-8")) == doc_recovered
+
+
+# ---------------------------------------------------------------------------
+# us-ability-training-eval-runner: run-eval external evaluator contract
+# ---------------------------------------------------------------------------
+
+
+def _eval_runner_fixture(root, *, seed=42, name="run"):
+    """Ready package + admitted job + prebuilt adapter run + frozen eval set."""
+    root = Path(root)
+    package_dir = _heldout_eval_write_package(root / "pkg", _heldout_eval_default_splits())
+    config = {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-eval-runner",
+        "adapter_format": "peft-lora",
+        "seed": seed,
+    }
+    job_dir = root / f"job-{name}"
+    obs_loop.build_training_job(package_dir, config, job_dir)
+    adapter_dir = root / f"adapter-{name}"
+    adapter_dir.mkdir(parents=True, exist_ok=True)
+    (adapter_dir / "adapter.json").write_text(
+        obs_loop._canonical_json({"adapter": name, "seed": seed}) + "\n", encoding="utf-8"
+    )
+    (adapter_dir / "weights.bin").write_bytes(
+        hashlib.sha256(f"weights-{name}-{seed}".encode("utf-8")).digest() * 2
+    )
+    manifest = {
+        "schema": obs_loop.ADAPTER_MANIFEST_SCHEMA,
+        "base_model": config["base_model"],
+        "base_model_revision": config["base_model_revision"],
+        "adapter_format": config["adapter_format"],
+        "tokenizer": None,
+        "tokenizer_revision": None,
+        "peft_config": None,
+    }
+    (adapter_dir / "adapter_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    run_dir = root / f"run-{name}"
+    obs_loop.run_training_job(job_dir, adapter_dir=adapter_dir, out_dir=run_dir)
+    eval_dir = root / "eval-set"
+    obs_loop.export_eval_set(package_dir, eval_dir)
+    run_doc = json.loads((run_dir / "training_run.json").read_text(encoding="utf-8"))
+    job_doc = json.loads((job_dir / "training_job.json").read_text(encoding="utf-8"))
+    return {
+        "root": root,
+        "package_dir": package_dir,
+        "job_dir": job_dir,
+        "job_doc": job_doc,
+        "adapter_dir": adapter_dir,
+        "run_dir": run_dir,
+        "run_doc": run_doc,
+        "eval_dir": eval_dir,
+    }
+
+
+def _eval_runner_write_script(root, name, lines):
+    script = Path(root) / f"evaluator_{name}.py"
+    script.write_text("\n".join(["import json, os, pathlib, sys"] + lines + [""]), encoding="utf-8")
+    return script
+
+
+def _eval_runner_capture_script(root, name="capture"):
+    """Evaluator that records the six BENCH_OBS_* variables then writes full results."""
+    return _eval_runner_write_script(
+        root,
+        name,
+        [
+            "capture = pathlib.Path(sys.argv[1])",
+            "keys = ['BENCH_OBS_RUN_DIR', 'BENCH_OBS_ADAPTER_DIR', 'BENCH_OBS_EVAL_SET_FILE', 'BENCH_OBS_RESULTS_FILE', 'BENCH_OBS_RUN_ID', 'BENCH_OBS_ADAPTER_ID']",
+            "capture.write_text(json.dumps({k: os.environ.get(k) for k in keys}, ensure_ascii=False, sort_keys=True) + '\\n', encoding='utf-8')",
+            "rows = [json.loads(line) for line in pathlib.Path(os.environ['BENCH_OBS_EVAL_SET_FILE']).read_text(encoding='utf-8').splitlines() if line.strip()]",
+            "out = pathlib.Path(os.environ['BENCH_OBS_RESULTS_FILE'])",
+            "out.write_text(''.join(json.dumps({'sample_key': row['sample_key'], 'metrics': {'accuracy': 1.0, 'faithfulness': 0.8}}, ensure_ascii=False, sort_keys=True) + '\\n' for row in rows), encoding='utf-8')",
+        ],
+    )
+
+
+def _eval_runner_results_script(root, name="results"):
+    """Mode-driven evaluator (argv[1]): ok/fail/sleep/nowrite/bad results/mutation modes."""
+    return _eval_runner_write_script(
+        root,
+        name,
+        [
+            "mode = sys.argv[1]",
+            "rows = [json.loads(line) for line in pathlib.Path(os.environ['BENCH_OBS_EVAL_SET_FILE']).read_text(encoding='utf-8').splitlines() if line.strip()]",
+            "out = pathlib.Path(os.environ['BENCH_OBS_RESULTS_FILE'])",
+            "adapter = pathlib.Path(os.environ['BENCH_OBS_ADAPTER_DIR'])",
+            "def write_rows(payloads):",
+            "    out.write_text(''.join(json.dumps(p, ensure_ascii=False, sort_keys=True) + '\\n' for p in payloads), encoding='utf-8')",
+            "def ok_rows():",
+            "    return [{'sample_key': row['sample_key'], 'metrics': {'accuracy': 1.0, 'faithfulness': 0.8}} for row in rows]",
+            "if mode == 'ok':",
+            "    write_rows(ok_rows())",
+            "elif mode == 'fail':",
+            "    sys.stderr.write('evaluator boom\\n')",
+            "    raise SystemExit(3)",
+            "elif mode == 'sleep':",
+            "    import time",
+            "    time.sleep(5)",
+            "    write_rows(ok_rows())",
+            "elif mode == 'nowrite':",
+            "    pass",
+            "elif mode == 'dup':",
+            "    write_rows([{'sample_key': rows[0]['sample_key'], 'metrics': {'accuracy': 1.0}}, {'sample_key': rows[0]['sample_key'], 'metrics': {'accuracy': 0.5}}])",
+            "elif mode == 'unknown':",
+            "    write_rows([{'sample_key': 'unknown-key', 'metrics': {'accuracy': 1.0}}])",
+            "elif mode == 'metric_str':",
+            "    write_rows([{'sample_key': rows[0]['sample_key'], 'metrics': {'accuracy': 'high'}}])",
+            "elif mode == 'metric_bool':",
+            "    write_rows([{'sample_key': rows[0]['sample_key'], 'metrics': {'accuracy': True}}])",
+            "elif mode == 'metric_nan':",
+            "    out.write_text('{\"sample_key\": \"' + rows[0]['sample_key'] + '\", \"metrics\": {\"accuracy\": NaN}}\\n', encoding='utf-8')",
+            "elif mode == 'missing_sample_null':",
+            "    omitted = rows[1]['sample_key']",
+            "    write_rows([{'sample_key': row['sample_key'], 'metrics': {'accuracy': 0.9, 'faithfulness': None}} for row in rows if row['sample_key'] != omitted])",
+            "elif mode == 'mutate_append':",
+            "    target = adapter / 'weights.bin'",
+            "    target.write_bytes(target.read_bytes() + b'!')",
+            "    write_rows(ok_rows())",
+            "elif mode == 'mutate_add':",
+            "    (adapter / 'extra.bin').write_bytes(b'unrecorded')",
+            "    write_rows(ok_rows())",
+            "elif mode == 'mutate_delete':",
+            "    (adapter / 'adapter.json').unlink()",
+            "    write_rows(ok_rows())",
+            "elif mode == 'mutate_empty':",
+            "    for child in list(adapter.iterdir()):",
+            "        if child.is_file():",
+            "            child.unlink()",
+            "    write_rows(ok_rows())",
+            "else:",
+            "    raise SystemExit('unknown mode: ' + mode)",
+        ],
+    )
+
+
+def _eval_runner_command(script, *extra):
+    import shlex
+    import sys
+
+    return shlex.join([sys.executable, str(script), *[str(item) for item in extra]])
+
+
+def test_eval_runner_success_env_binding_report_and_determinism(tmp_path):
+    import shlex
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    run_dir = fixture["run_dir"]
+    eval_dir = fixture["eval_dir"]
+    run_doc = fixture["run_doc"]
+
+    # run record increments package_dir (canonical absolute path, same as job package_dir)
+    assert run_doc["package_dir"] == str(fixture["package_dir"].resolve())
+    assert run_doc["package_dir"] == fixture["job_doc"]["package_dir"]
+
+    capture = tmp_path / "env-capture.json"
+    capture_script = _eval_runner_capture_script(tmp_path)
+    cmd = _eval_runner_command(capture_script, capture)
+    argv = shlex.split(cmd)
+
+    out_a = tmp_path / "out-a"
+    result = obs_loop.run_eval(run_dir, eval_dir, cmd, "probe-fixture-evaluator", out_a)
+
+    eval_run_path = out_a / "eval_run.json"
+    report_path = out_a / "eval_report.json"
+    results_path = out_a / "eval_results.jsonl"
+    assert eval_run_path.exists() and report_path.exists() and results_path.exists()
+
+    raw = eval_run_path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    expected_keys = {
+        "schema",
+        "eval_run_id",
+        "run_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "eval_set_digest",
+        "eval_set_manifest_sha256",
+        "evaluator_label",
+        "command_digest",
+        "results_digest",
+        "report_id",
+        "evaluator",
+        "policy",
+    }
+    assert set(doc.keys()) == expected_keys and len(doc) == 15
+    assert raw == (
+        json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    assert doc["schema"] == obs_loop.EVAL_RUN_SCHEMA == "bench-observation-eval-run.v1"
+
+    manifest_raw = (eval_dir / "eval_set_manifest.json").read_bytes()
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    report_raw = report_path.read_bytes()
+    report = json.loads(report_raw.decode("utf-8"))
+
+    assert doc["run_id"] == run_doc["run_id"]
+    assert doc["adapter_id"] == run_doc["adapter"]["adapter_id"]
+    assert doc["adapter_digest"] == run_doc["adapter"]["adapter_digest"]
+    assert doc["package_id"] == run_doc["package"]["package_id"]
+    assert doc["dataset_id"] == run_doc["package"]["dataset_id"]
+    assert doc["eval_set_digest"] == manifest["eval_set"]["digest"] == report["eval_set"]["digest"]
+    assert doc["eval_set_manifest_sha256"] == hashlib.sha256(manifest_raw).hexdigest()
+    assert doc["evaluator_label"] == "probe-fixture-evaluator"
+    assert doc["command_digest"] == obs_loop._sha256_text(obs_loop._canonical_json(argv))
+    assert doc["results_digest"] == hashlib.sha256(results_path.read_bytes()).hexdigest()
+    assert doc["report_id"] == report["report_id"]
+    assert doc["evaluator"] == {
+        "mode": "command",
+        "command": argv,
+        "label": "probe-fixture-evaluator",
+        "exit_code": 0,
+    }
+    assert isinstance(doc["policy"], dict) and set(doc["policy"].keys()) == {
+        "scope",
+        "inputs",
+        "integrity",
+        "identity",
+    }
+    core = {
+        key: doc[key]
+        for key in (
+            "run_id",
+            "adapter_id",
+            "adapter_digest",
+            "package_id",
+            "dataset_id",
+            "eval_set_digest",
+            "eval_set_manifest_sha256",
+            "evaluator_label",
+            "command_digest",
+            "results_digest",
+            "report_id",
+        )
+    }
+    expected_eval_run_id = "obs-evalrun-" + hashlib.sha256(
+        json.dumps(
+            {"schema": obs_loop.EVAL_RUN_SCHEMA, **core},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    assert doc["eval_run_id"] == expected_eval_run_id
+
+    # evaluator received the six contract variables with resolved absolute paths
+    captured = json.loads(capture.read_text(encoding="utf-8"))
+    assert run_doc["adapter_dir"] == str(fixture["adapter_dir"].resolve())
+    assert captured == {
+        "BENCH_OBS_RUN_DIR": str(run_dir.resolve()),
+        "BENCH_OBS_ADAPTER_DIR": str(fixture["adapter_dir"].resolve()),
+        "BENCH_OBS_EVAL_SET_FILE": str(eval_dir.resolve() / "eval_set.jsonl"),
+        "BENCH_OBS_RESULTS_FILE": str(results_path.resolve()),
+        "BENCH_OBS_RUN_ID": run_doc["run_id"],
+        "BENCH_OBS_ADAPTER_ID": run_doc["adapter"]["adapter_id"],
+    }
+
+    # returned paths exist on the returned payload only, never inside eval_run.json
+    assert result["eval_run_path"] == str(eval_run_path.resolve())
+    assert result["report_path"] == str(report_path.resolve())
+    assert result["results_path"] == str(results_path.resolve())
+    assert "eval_run_path" not in doc and "report_path" not in doc and "results_path" not in doc
+
+    # report contract: same report_id and fields as build-eval-report, plus eval_run_id
+    assert report["schema"] == obs_loop.EVAL_REPORT_SCHEMA
+    assert report["eval_run_id"] == doc["eval_run_id"]
+    assert report["missing_sample_count"] == 0
+    assert report["missing_sample_keys"] == []
+    assert report["sample_count"] == 3 and report["result_count"] == 3
+
+    direct = obs_loop.build_eval_report(
+        run_dir, eval_dir, results_path, tmp_path / "direct-report.json"
+    )
+    direct_doc = {key: value for key, value in direct.items() if key != "report_path"}
+    assert direct_doc["report_id"] == report["report_id"]
+    assert direct_doc == {key: value for key, value in report.items() if key != "eval_run_id"}
+
+    # deterministic rerun: eval_run.json and eval_report.json are byte-identical
+    out_b = tmp_path / "out-b"
+    obs_loop.run_eval(run_dir, eval_dir, cmd, "probe-fixture-evaluator", out_b)
+    assert (out_b / "eval_run.json").read_bytes() == raw
+    assert (out_b / "eval_report.json").read_bytes() == report_raw
+
+    # CLI surface: flags and stdout payload
+    help_result = _adapter_consumption_run_cli(repo_root, ["run-eval", "--help"])
+    assert help_result.returncode == 0, help_result.stderr
+    for flag in (
+        "--run",
+        "--eval-set",
+        "--evaluator-command",
+        "--evaluator-label",
+        "--out",
+        "--timeout",
+    ):
+        assert flag in help_result.stdout
+
+    out_cli = tmp_path / "out-cli"
+    cli = _adapter_consumption_run_cli(
+        repo_root,
+        [
+            "run-eval",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            cmd,
+            "--evaluator-label",
+            "probe-fixture-evaluator",
+            "--out",
+            str(out_cli),
+        ],
+    )
+    assert cli.returncode == 0, cli.stderr
+    payload = json.loads(cli.stdout)
+    assert set(payload.keys()) == expected_keys | {
+        "eval_run_path",
+        "report_path",
+        "results_path",
+    }
+    assert payload["eval_run_id"] == doc["eval_run_id"]
+    assert payload["eval_run_path"] == str((out_cli / "eval_run.json").resolve())
+    assert payload["report_path"] == str((out_cli / "eval_report.json").resolve())
+    assert payload["results_path"] == str((out_cli / "eval_results.jsonl").resolve())
+    assert (out_cli / "eval_run.json").read_bytes() == raw
+
+    # --run may point at training_run.json itself; env RUN_DIR is still the run directory
+    capture_file = tmp_path / "env-capture-file.json"
+    cmd_file = _eval_runner_command(capture_script, capture_file)
+    out_file = tmp_path / "out-file"
+    obs_loop.run_eval(
+        run_dir / "training_run.json", eval_dir, cmd_file, "probe-fixture-evaluator", out_file
+    )
+    captured_file = json.loads(capture_file.read_text(encoding="utf-8"))
+    assert captured_file["BENCH_OBS_RUN_DIR"] == str(run_dir.resolve())
+    assert (out_file / "eval_run.json").exists() and (out_file / "eval_report.json").exists()
+
+
+def test_eval_runner_preflight_rejects_without_starting_evaluator(tmp_path):
+    import shutil
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    run_dir = fixture["run_dir"]
+    eval_dir = fixture["eval_dir"]
+    run_doc = fixture["run_doc"]
+
+    marker = tmp_path / "evaluator-started.marker"
+    marker_script = _eval_runner_write_script(
+        tmp_path,
+        "marker",
+        ["pathlib.Path(sys.argv[1]).write_text('started', encoding='utf-8')"],
+    )
+    marker_cmd = _eval_runner_command(marker_script, marker)
+
+    def run_cli(args, *, code, needle):
+        if marker.exists():
+            marker.unlink()
+        proc = _adapter_consumption_run_cli(repo_root, args)
+        assert proc.returncode == code, (args, proc.returncode, proc.stderr)
+        assert needle in proc.stderr, (args, proc.stderr)
+        assert not marker.exists(), f"evaluator must not start for {needle}"
+        return proc
+
+    def write_run_copy(name, mutate):
+        doc = json.loads(json.dumps(run_doc))
+        mutate(doc)
+        copy_dir = tmp_path / name
+        copy_dir.mkdir(parents=True, exist_ok=True)
+        (copy_dir / "training_run.json").write_text(
+            json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return copy_dir
+
+    # USAGE (exit 2): blank command, blank label, --out pointing at an existing file
+    for index, (bad_cmd, bad_label) in enumerate(
+        [("   ", "probe-marker"), (marker_cmd, "   ")]
+    ):
+        out_dir = tmp_path / f"out-usage-{index}"
+        run_cli(
+            [
+                "run-eval",
+                "--run",
+                str(run_dir),
+                "--eval-set",
+                str(eval_dir),
+                "--evaluator-command",
+                bad_cmd,
+                "--evaluator-label",
+                bad_label,
+                "--out",
+                str(out_dir),
+            ],
+            code=2,
+            needle="USAGE",
+        )
+        assert not out_dir.exists()
+    out_is_file = tmp_path / "out-is-file"
+    out_is_file.write_text("occupied", encoding="utf-8")
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_is_file),
+        ],
+        code=2,
+        needle="USAGE",
+    )
+    assert out_is_file.read_text(encoding="utf-8") == "occupied"
+    with pytest.raises(obs_loop.TrainingLoopError) as usage_exc:
+        obs_loop.run_eval(run_dir, eval_dir, "", "label", tmp_path / "out-fn-usage")
+    assert usage_exc.value.code == "USAGE"
+    with pytest.raises(obs_loop.TrainingLoopError) as usage_exc2:
+        obs_loop.run_eval(run_dir, eval_dir, marker_cmd, "  ", tmp_path / "out-fn-usage2")
+    assert usage_exc2.value.code == "USAGE"
+    assert not (tmp_path / "out-fn-usage").exists()
+    assert not (tmp_path / "out-fn-usage2").exists()
+
+    # RUN_MISSING / RUN_INVALID
+    out_missing_run = tmp_path / "out-missing-run"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(tmp_path / "no-such-run"),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_missing_run),
+        ],
+        code=1,
+        needle="RUN_MISSING",
+    )
+    assert not out_missing_run.exists()
+    bad_schema = write_run_copy(
+        "run-bad-schema", lambda d: d.update({"schema": "bench-observation-training-run.v0"})
+    )
+    out_bad_schema = tmp_path / "out-bad-schema"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(bad_schema),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_bad_schema),
+        ],
+        code=1,
+        needle="RUN_INVALID",
+    )
+    assert not out_bad_schema.exists()
+
+    # PACKAGE_DIR_MISSING: deleted key or blank string
+    for suffix, mutator in (
+        ("missing", lambda d: d.pop("package_dir", None)),
+        ("blank", lambda d: d.update({"package_dir": "   "})),
+    ):
+        copy_dir = write_run_copy(f"run-pkg-{suffix}", mutator)
+        out_dir = tmp_path / f"out-pkg-{suffix}"
+        run_cli(
+            [
+                "run-eval",
+                "--run",
+                str(copy_dir),
+                "--eval-set",
+                str(eval_dir),
+                "--evaluator-command",
+                marker_cmd,
+                "--evaluator-label",
+                "probe-marker",
+                "--out",
+                str(out_dir),
+            ],
+            code=1,
+            needle="PACKAGE_DIR_MISSING",
+        )
+        assert not out_dir.exists()
+
+    # ADAPTER_MISSING / ADAPTER_EMPTY / ADAPTER_MUTATED
+    missing_adapter_run = write_run_copy(
+        "run-adapter-missing", lambda d: d.update({"adapter_dir": str(tmp_path / "no-such-adapter")})
+    )
+    out_adapter_missing = tmp_path / "out-adapter-missing"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(missing_adapter_run),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_adapter_missing),
+        ],
+        code=1,
+        needle="ADAPTER_MISSING",
+    )
+    assert not out_adapter_missing.exists()
+    empty_adapter = tmp_path / "empty-adapter"
+    empty_adapter.mkdir()
+    empty_adapter_run = write_run_copy(
+        "run-adapter-empty", lambda d: d.update({"adapter_dir": str(empty_adapter)})
+    )
+    out_adapter_empty = tmp_path / "out-adapter-empty"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(empty_adapter_run),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_adapter_empty),
+        ],
+        code=1,
+        needle="ADAPTER_EMPTY",
+    )
+    assert not out_adapter_empty.exists()
+    mutated_fixture = _eval_runner_fixture(tmp_path / "fx-mutated", seed=43)
+    weights = mutated_fixture["adapter_dir"] / "weights.bin"
+    weights.write_bytes(weights.read_bytes() + b"tampered")
+    out_mutated = tmp_path / "out-adapter-mutated"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(mutated_fixture["run_dir"]),
+            "--eval-set",
+            str(mutated_fixture["eval_dir"]),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_mutated),
+        ],
+        code=1,
+        needle="ADAPTER_MUTATED",
+    )
+    assert not out_mutated.exists()
+    extra_fixture = _eval_runner_fixture(tmp_path / "fx-extra", seed=44)
+    (extra_fixture["adapter_dir"] / "extra.bin").write_bytes(b"unrecorded")
+    out_extra = tmp_path / "out-adapter-extra"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(extra_fixture["run_dir"]),
+            "--eval-set",
+            str(extra_fixture["eval_dir"]),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_extra),
+        ],
+        code=1,
+        needle="ADAPTER_MUTATED",
+    )
+    assert not out_extra.exists()
+
+    # PACKAGE_INVALID: package_dir missing manifest dir, and validate-package failure
+    broken_pkg = tmp_path / "broken-package"
+    broken_pkg.mkdir()
+    pkg_missing_run = write_run_copy(
+        "run-pkg-invalid-missing", lambda d: d.update({"package_dir": str(broken_pkg)})
+    )
+    out_pkg_invalid = tmp_path / "out-pkg-invalid"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(pkg_missing_run),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_pkg_invalid),
+        ],
+        code=1,
+        needle="PACKAGE_INVALID",
+    )
+    assert not out_pkg_invalid.exists()
+    tampered_pkg = tmp_path / "tampered-package"
+    shutil.copytree(fixture["package_dir"], tampered_pkg)
+    test_split = tampered_pkg / "splits" / "test.jsonl"
+    test_split.write_bytes(test_split.read_bytes() + b" ")
+    pkg_broken_run = write_run_copy(
+        "run-pkg-invalid-tampered", lambda d: d.update({"package_dir": str(tampered_pkg)})
+    )
+    out_pkg_broken = tmp_path / "out-pkg-broken"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(pkg_broken_run),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_pkg_broken),
+        ],
+        code=1,
+        needle="PACKAGE_INVALID",
+    )
+    assert not out_pkg_broken.exists()
+
+    # EVAL_SET_LEAKAGE: train key and validation key injected into the frozen eval set
+    for suffix, leak_key in (("train", "train-1"), ("validation", "val-1")):
+        leak_dir = tmp_path / f"eval-leak-{suffix}"
+        shutil.copytree(eval_dir, leak_dir)
+        rows = [
+            json.loads(line)
+            for line in (leak_dir / "eval_set.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        rows[0]["sample_key"] = leak_key
+        (leak_dir / "eval_set.jsonl").write_text(
+            "".join(
+                json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+                for row in rows
+            ),
+            encoding="utf-8",
+        )
+        out_leak = tmp_path / f"out-leak-{suffix}"
+        run_cli(
+            [
+                "run-eval",
+                "--run",
+                str(run_dir),
+                "--eval-set",
+                str(leak_dir),
+                "--evaluator-command",
+                marker_cmd,
+                "--evaluator-label",
+                "probe-marker",
+                "--out",
+                str(out_leak),
+            ],
+            code=1,
+            needle="EVAL_SET_LEAKAGE",
+        )
+        assert not out_leak.exists()
+
+    # EVAL_SET_INVALID (exit 2): tampered manifest digest and a file passed as --eval-set
+    tamper_dir = tmp_path / "eval-tampered"
+    shutil.copytree(eval_dir, tamper_dir)
+    manifest_path = tamper_dir / "eval_set_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["eval_set"]["digest"] = "0" * 64
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    out_tamper = tmp_path / "out-eval-tampered"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(tamper_dir),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_tamper),
+        ],
+        code=2,
+        needle="EVAL_SET_INVALID",
+    )
+    assert not out_tamper.exists()
+    out_file_eval = tmp_path / "out-eval-file"
+    run_cli(
+        [
+            "run-eval",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(eval_dir / "eval_set.jsonl"),
+            "--evaluator-command",
+            marker_cmd,
+            "--evaluator-label",
+            "probe-marker",
+            "--out",
+            str(out_file_eval),
+        ],
+        code=2,
+        needle="EVAL_SET_INVALID",
+    )
+    assert not out_file_eval.exists()
+
+
+def test_eval_runner_failures_tamper_invalid_results_and_missing_sample_gate(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    run_dir = fixture["run_dir"]
+    eval_dir = fixture["eval_dir"]
+    script = _eval_runner_results_script(tmp_path)
+
+    def cmd_for(mode):
+        return _eval_runner_command(script, mode)
+
+    guard_out = tmp_path / "guard-out"
+    guard_out.mkdir()
+    guard_run = guard_out / "eval_run.json"
+    guard_report = guard_out / "eval_report.json"
+    guard_run_bytes = b'{"guard": "eval_run"}\n'
+    guard_report_bytes = b'{"guard": "eval_report"}\n'
+    guard_run.write_bytes(guard_run_bytes)
+    guard_report.write_bytes(guard_report_bytes)
+
+    def cli_run(mode, out_dir, *, extra=None):
+        args = [
+            "run-eval",
+            "--run",
+            str(run_dir),
+            "--eval-set",
+            str(eval_dir),
+            "--evaluator-command",
+            cmd_for(mode),
+            "--evaluator-label",
+            "probe-results",
+            "--out",
+            str(out_dir),
+        ]
+        if extra:
+            args = args + extra
+        return _adapter_consumption_run_cli(repo_root, args)
+
+    # EVALUATOR_FAILED: non-zero exit leaves guard files untouched; fresh out gets no artifacts
+    failed = cli_run("fail", guard_out)
+    assert failed.returncode == 1
+    assert "EVALUATOR_FAILED" in failed.stderr and '"exit_code": 3' in failed.stderr
+    assert guard_run.read_bytes() == guard_run_bytes
+    assert guard_report.read_bytes() == guard_report_bytes
+    out_fail = tmp_path / "out-fail"
+    assert cli_run("fail", out_fail).returncode == 1
+    assert not (out_fail / "eval_run.json").exists()
+    assert not (out_fail / "eval_report.json").exists()
+    with pytest.raises(obs_loop.TrainingLoopError) as fail_exc:
+        obs_loop.run_eval(run_dir, eval_dir, cmd_for("fail"), "probe-results", tmp_path / "out-fail-fn")
+    assert fail_exc.value.code == "EVALUATOR_FAILED"
+    assert fail_exc.value.details["exit_code"] == 3
+    assert "evaluator boom" in fail_exc.value.details["stderr"]
+    out_timeout = tmp_path / "out-timeout"
+    timed = cli_run("sleep", out_timeout, extra=["--timeout", "0.3"])
+    assert timed.returncode == 1 and "EVALUATOR_FAILED" in timed.stderr
+    assert not (out_timeout / "eval_run.json").exists()
+    assert not (out_timeout / "eval_report.json").exists()
+
+    # EVAL_RESULTS_INVALID (exit 2): duplicate/unknown sample_key, illegal metrics, missing results
+    for mode in ("dup", "unknown", "metric_str", "metric_bool", "metric_nan"):
+        out_dir = tmp_path / f"out-invalid-{mode}"
+        proc = cli_run(mode, out_dir)
+        assert proc.returncode == 2, (mode, proc.stderr)
+        assert "EVAL_RESULTS_INVALID" in proc.stderr, (mode, proc.stderr)
+        assert not (out_dir / "eval_run.json").exists()
+        assert not (out_dir / "eval_report.json").exists()
+    out_nowrite = tmp_path / "out-nowrite"
+    out_nowrite.mkdir()
+    stale_results = out_nowrite / "eval_results.jsonl"
+    stale_results.write_text(
+        "".join(
+            json.dumps({"sample_key": key, "metrics": {"accuracy": 1.0}}, sort_keys=True) + "\n"
+            for key in ("test-a", "test-b", "test-c")
+        ),
+        encoding="utf-8",
+    )
+    proc_nowrite = cli_run("nowrite", out_nowrite)
+    assert proc_nowrite.returncode == 2 and "EVAL_RESULTS_INVALID" in proc_nowrite.stderr
+    assert not stale_results.exists()
+    assert not (out_nowrite / "eval_run.json").exists()
+    assert not (out_nowrite / "eval_report.json").exists()
+
+    # ADAPTER_MUTATED: evaluator mutates the adapter during evaluation; guard files untouched
+    for index, mode in enumerate(("mutate_append", "mutate_add", "mutate_delete", "mutate_empty")):
+        mut_fixture = _eval_runner_fixture(tmp_path / f"fx-{mode}", seed=50 + index)
+        mut_guard = tmp_path / f"guard-{mode}"
+        mut_guard.mkdir()
+        (mut_guard / "eval_run.json").write_bytes(guard_run_bytes)
+        (mut_guard / "eval_report.json").write_bytes(guard_report_bytes)
+        proc = _adapter_consumption_run_cli(
+            repo_root,
+            [
+                "run-eval",
+                "--run",
+                str(mut_fixture["run_dir"]),
+                "--eval-set",
+                str(mut_fixture["eval_dir"]),
+                "--evaluator-command",
+                cmd_for(mode),
+                "--evaluator-label",
+                "probe-results",
+                "--out",
+                str(mut_guard),
+            ],
+        )
+        assert proc.returncode == 1, (mode, proc.stderr)
+        assert "ADAPTER_MUTATED" in proc.stderr, (mode, proc.stderr)
+        assert (mut_guard / "eval_run.json").read_bytes() == guard_run_bytes
+        assert (mut_guard / "eval_report.json").read_bytes() == guard_report_bytes
+
+    # compliant results with a missing sample: explicit missing counts/keys, null semantics, gate rejects
+    out_missing = tmp_path / "out-missing-sample"
+    ok_missing = cli_run("missing_sample_null", out_missing)
+    assert ok_missing.returncode == 0, ok_missing.stderr
+    report = json.loads((out_missing / "eval_report.json").read_text(encoding="utf-8"))
+    eval_run_doc = json.loads((out_missing / "eval_run.json").read_text(encoding="utf-8"))
+    assert report["missing_sample_count"] == 1
+    assert report["missing_sample_keys"] == ["test-b"]
+    assert report["sample_count"] == 3 and report["result_count"] == 2
+    assert report["metrics"]["accuracy"] == {"value": 0.9, "n": 2, "null": 0, "absent": 0}
+    assert report["metrics"]["faithfulness"] == {"value": None, "n": 0, "null": 2, "absent": 0}
+    smoke_100 = report["by_ability"]["local-ops-smoke@1.0.0"]
+    assert smoke_100["samples"] == 1 and smoke_100["results"] == 0
+    assert smoke_100["metrics"]["faithfulness"]["value"] is None
+    assert smoke_100["metrics"]["faithfulness"]["n"] == 0
+    assert report["eval_run_id"] == eval_run_doc["eval_run_id"]
+
+    gate_null = tmp_path / "gate-null.json"
+    gate_null.write_text(
+        json.dumps(
+            {"metrics": {"faithfulness": {"min": 0.5}}, "min_samples_per_ability": 1},
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    registry = tmp_path / "registry"
+    blocked = obs_loop.apply_adapter_gate(registry, run_dir, out_missing / "eval_report.json", gate_null)
+    assert blocked["passed"] is False and blocked["applied"] is False
+    reasons = blocked["gate"]["reasons"]
+    overall_missing = [
+        reason
+        for reason in reasons
+        if reason["code"] == "metric_missing"
+        and reason["scope"] == "overall"
+        and reason["metric"] == "faithfulness"
+    ]
+    assert overall_missing, reasons
+    ability_missing = sorted(
+        reason["scope"]
+        for reason in reasons
+        if reason["code"] == "ability_metric_missing" and reason["metric"] == "faithfulness"
+    )
+    assert ability_missing == [
+        "ability:ability-alpha@1.0.0",
+        "ability:local-ops-smoke@1.0.0",
+        "ability:local-ops-smoke@1.0.1",
+    ]
+    assert not (registry / "active.json").exists()
+    adapters_dir = registry / "adapters"
+    assert not adapters_dir.exists() or not list(adapters_dir.glob("*.json"))
+    audit_lines = (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(audit_lines[-1])["event"] == "promotion_blocked"
+    blocked_again = obs_loop.apply_adapter_gate(
+        registry, run_dir, out_missing / "eval_report.json", gate_null
+    )
+    assert blocked_again["passed"] is False and not (registry / "active.json").exists()
+
+    # gate pass path: registry record digest binds the run-eval report including eval_run_id
+    out_ok = tmp_path / "out-ok"
+    ok_full = cli_run("ok", out_ok)
+    assert ok_full.returncode == 0, ok_full.stderr
+    report_ok = json.loads((out_ok / "eval_report.json").read_text(encoding="utf-8"))
+    assert report_ok["missing_sample_count"] == 0 and "eval_run_id" in report_ok
+    gate_pass = tmp_path / "gate-pass.json"
+    gate_pass.write_text(
+        json.dumps(
+            {"metrics": {"accuracy": {"min": 0.45}}, "min_samples_per_ability": 1},
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    registry_pass = tmp_path / "registry-pass"
+    passed = obs_loop.apply_adapter_gate(
+        registry_pass, run_dir, out_ok / "eval_report.json", gate_pass
+    )
+    assert passed["passed"] is True and passed["applied"] is True
+    adapter_id = fixture["run_doc"]["adapter"]["adapter_id"]
+    record = json.loads(
+        (registry_pass / "adapters" / f"{adapter_id}.json").read_text(encoding="utf-8")
+    )
+    assert record["eval_report_id"] == report_ok["report_id"]
+    assert record["eval_report_digest"] == hashlib.sha256(
+        obs_loop._canonical_json(report_ok).encode("utf-8")
+    ).hexdigest()
+    without_eval_run_id = {k: v for k, v in report_ok.items() if k != "eval_run_id"}
+    assert record["eval_report_digest"] != hashlib.sha256(
+        obs_loop._canonical_json(without_eval_run_id).encode("utf-8")
+    ).hexdigest()
+    assert obs_loop.registry_status(registry_pass)["valid"] is True
+
+    # deterministic rerun reproduces the same report_id / eval_run_id and byte-identical eval_run.json
+    out_r1 = tmp_path / "out-r1"
+    out_r2 = tmp_path / "out-r2"
+    assert cli_run("ok", out_r1).returncode == 0
+    assert cli_run("ok", out_r2).returncode == 0
+    eval_run_1 = json.loads((out_r1 / "eval_run.json").read_text(encoding="utf-8"))
+    eval_run_2 = json.loads((out_r2 / "eval_run.json").read_text(encoding="utf-8"))
+    report_1 = json.loads((out_r1 / "eval_report.json").read_text(encoding="utf-8"))
+    report_2 = json.loads((out_r2 / "eval_report.json").read_text(encoding="utf-8"))
+    assert eval_run_1["report_id"] == eval_run_2["report_id"] == report_1["report_id"]
+    assert eval_run_1["eval_run_id"] == eval_run_2["eval_run_id"]
+    assert (out_r1 / "eval_run.json").read_bytes() == (out_r2 / "eval_run.json").read_bytes()
+    for key in (
+        "run_id",
+        "adapter_id",
+        "adapter_digest",
+        "eval_set_digest",
+        "eval_set_manifest_sha256",
+    ):
+        assert eval_run_1[key] == eval_run_2[key] == report_1[key]
+    assert eval_run_1["command_digest"] == eval_run_2["command_digest"]
+    assert eval_run_1["results_digest"] == eval_run_2["results_digest"]
+    assert (out_r1 / "eval_report.json").read_bytes() == (out_r2 / "eval_report.json").read_bytes()
+
+
+def test_eval_runner_training_run_records_package_dir(tmp_path):
+    fixture = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    run_doc = fixture["run_doc"]
+    job_doc = fixture["job_doc"]
+    adapter = run_doc["adapter"]
+    assert run_doc["package_dir"] == str(fixture["package_dir"].resolve())
+    assert run_doc["package_dir"] == job_doc["package_dir"]
+    # existing ids and formulas are unchanged by the added field
+    assert adapter["adapter_id"] == "obs-adapter-" + adapter["adapter_digest"][:16]
+    expected_run_id = "obs-run-" + obs_loop._sha256_text(
+        obs_loop._canonical_json(
+            {
+                "schema": obs_loop.TRAINING_RUN_SCHEMA,
+                "job_id": run_doc["job_id"],
+                "adapter_digest": adapter["adapter_digest"],
+            }
+        )
+    )[:16]
+    assert run_doc["run_id"] == expected_run_id
+    # old records without package_dir stay untouched on disk and only run-eval rejects them
+    run_doc_copy = json.loads(json.dumps(run_doc))
+    run_doc_copy.pop("package_dir")
+    old_run_dir = tmp_path / "old-run"
+    old_run_dir.mkdir()
+    (old_run_dir / "training_run.json").write_text(
+        json.dumps(run_doc_copy, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(obs_loop.TrainingLoopError) as exc:
+        obs_loop.run_eval(
+            old_run_dir,
+            fixture["eval_dir"],
+            _eval_runner_command(
+                _eval_runner_write_script(tmp_path, "noop", ["pass"])
+            ),
+            "probe-old-record",
+            tmp_path / "out-old-run",
+        )
+    assert exc.value.code == "PACKAGE_DIR_MISSING"
+    assert exc.value.details == {"run_id": run_doc["run_id"]}
+    assert not (tmp_path / "out-old-run").exists()
+
+
+# ---------------------------------------------------------------------------
+# Training-loop read-only index + HTTP read-only surface
+# ---------------------------------------------------------------------------
+
+
+def _training_loop_index_cli(root, out, *, repo_root=None):
+    import subprocess
+    import sys
+
+    repo_root = repo_root or Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "index-training-loop",
+            "--root",
+            str(root),
+            "--out",
+            str(out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _training_loop_index_fixture(tmp_path, *, name="loop", seed=42):
+    """Complete loop root: job, run, frozen eval set, eval run, report, gate, adapter, registry."""
+    base = _eval_runner_fixture(tmp_path / name, seed=seed)
+    root = base["root"]
+    script = _eval_runner_write_script(
+        tmp_path,
+        f"index_{name}_results",
+        [
+            "rows = [json.loads(line) for line in pathlib.Path(os.environ['BENCH_OBS_EVAL_SET_FILE']).read_text(encoding='utf-8').splitlines() if line.strip()]",
+            "out = pathlib.Path(os.environ['BENCH_OBS_RESULTS_FILE'])",
+            "out.write_text(''.join(json.dumps({'sample_key': row['sample_key'], 'metrics': {'accuracy': 1.0, 'faithfulness': 0.8}}, ensure_ascii=False, sort_keys=True) + '\\n' for row in rows), encoding='utf-8')",
+        ],
+    )
+    eval_out_dir = root / "eval-out"
+    obs_loop.run_eval(
+        base["run_dir"],
+        base["eval_dir"],
+        _eval_runner_command(script),
+        "index-fixture-evaluator",
+        eval_out_dir,
+    )
+    gate_config_path = tmp_path / f"gate-config-{name}.json"
+    gate_config_path.write_text(
+        json.dumps({"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 1}),
+        encoding="utf-8",
+    )
+    registry_dir = root / "registry"
+    applied = obs_loop.apply_adapter_gate(
+        registry_dir,
+        base["run_dir"],
+        eval_out_dir / "eval_report.json",
+        gate_config_path,
+    )
+    assert applied["passed"] is True
+    return {
+        **base,
+        "eval_out_dir": eval_out_dir,
+        "eval_run_path": eval_out_dir / "eval_run.json",
+        "eval_report_path": eval_out_dir / "eval_report.json",
+        "eval_run_doc": json.loads((eval_out_dir / "eval_run.json").read_text(encoding="utf-8")),
+        "report_doc": json.loads((eval_out_dir / "eval_report.json").read_text(encoding="utf-8")),
+        "registry_dir": registry_dir,
+        "gate_config_path": gate_config_path,
+        "applied": applied,
+    }
+
+
+def _training_loop_tree(root):
+    root = Path(root)
+    files = {}
+    dirs = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            continue
+        if path.is_dir():
+            dirs.append(path.relative_to(root).as_posix())
+        elif path.is_file():
+            files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"files": files, "dirs": sorted(dirs)}
+
+
+def _training_loop_entry(doc, kind, artifact_id=None):
+    matches = [
+        entry
+        for entry in doc["artifacts"]
+        if entry["kind"] == kind and (artifact_id is None or entry["id"] == artifact_id)
+    ]
+    assert len(matches) == 1, (kind, artifact_id, [e.get("id") for e in matches])
+    return matches[0]
+
+
+def _training_loop_error_codes(entry):
+    return [error["code"] for error in entry["validation"]["errors"]]
+
+
+def _training_loop_index_digest(doc):
+    body = {key: value for key, value in doc.items() if key != "index_digest"}
+    return hashlib.sha256(
+        json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _training_loop_rewrite_json(path, mutator):
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    mutator(doc)
+    Path(path).write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return doc
+
+
+def _training_loop_flat_root(tmp_path, fx, name):
+    """Copy the 7 non-registry artifacts flat (no registry dir) for binding-error cases."""
+    import shutil
+
+    root = tmp_path / name
+    for sub in ("job", "run", "eval-set", "eval-out", "gate", "adapter"):
+        (root / sub).mkdir(parents=True)
+    shutil.copyfile(fx["job_dir"] / "training_job.json", root / "job" / "training_job.json")
+    shutil.copyfile(fx["run_dir"] / "training_run.json", root / "run" / "training_run.json")
+    shutil.copyfile(
+        fx["eval_dir"] / "eval_set_manifest.json", root / "eval-set" / "eval_set_manifest.json"
+    )
+    shutil.copyfile(fx["eval_dir"] / "eval_set.jsonl", root / "eval-set" / "eval_set.jsonl")
+    shutil.copyfile(fx["eval_out_dir"] / "eval_run.json", root / "eval-out" / "eval_run.json")
+    shutil.copyfile(fx["eval_out_dir"] / "eval_report.json", root / "eval-out" / "eval_report.json")
+    gate_id = fx["applied"]["gate"]["gate_id"]
+    adapter_id = fx["applied"]["adapter"]["adapter_id"]
+    shutil.copyfile(fx["registry_dir"] / "gates" / f"{gate_id}.json", root / "gate" / "gate.json")
+    shutil.copyfile(
+        fx["registry_dir"] / "adapters" / f"{adapter_id}.json", root / "adapter" / "adapter.json"
+    )
+    return root
+
+
+def test_training_loop_index_cli_all_kinds_sorting_and_determinism(tmp_path):
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    root = fx["root"]
+
+    out1 = tmp_path / "out-a.json"
+    out2 = tmp_path / "out-dir" / "nested" / "out-b.json"
+    res1 = _training_loop_index_cli(root, out1)
+    assert res1.returncode == 0, res1.stderr
+    res2 = _training_loop_index_cli(root, out2)
+    assert res2.returncode == 0, res2.stderr
+    raw1 = out1.read_bytes()
+    raw2 = out2.read_bytes()
+    assert raw1 == raw2
+    assert res1.stdout.encode("utf-8") == raw1
+    assert res2.stdout.encode("utf-8") == raw1
+
+    doc = json.loads(raw1.decode("utf-8"))
+    assert set(doc.keys()) == {"schema", "root", "summary", "artifacts", "index_digest"}
+    assert doc["schema"] == "bench-observation-training-loop-index.v1"
+    assert doc["root"] == str(root.resolve())
+    assert doc["index_digest"] == _training_loop_index_digest(doc)
+    assert len(doc["index_digest"]) == 64
+
+    kinds = {entry["kind"] for entry in doc["artifacts"]}
+    assert kinds == {
+        "job",
+        "run",
+        "eval_set",
+        "eval_run",
+        "eval_report",
+        "gate",
+        "adapter",
+        "registry",
+    }
+    assert doc["summary"]["total"] == 8
+    assert doc["summary"]["invalid"] == 0
+    for entry in doc["artifacts"]:
+        assert set(entry.keys()) == {
+            "kind",
+            "schema",
+            "id",
+            "digest",
+            "path",
+            "paths",
+            "bindings",
+            "validation",
+        }
+        assert entry["validation"] == {"valid": True, "errors": []}
+        assert isinstance(entry["digest"], str) and len(entry["digest"]) == 64
+        assert entry["paths"] == sorted(entry["paths"])
+        assert entry["path"] == entry["paths"][0]
+        assert isinstance(entry["bindings"], dict)
+        assert entry["id"]
+
+    rank = {
+        "job": 0,
+        "run": 1,
+        "eval_set": 2,
+        "eval_run": 3,
+        "eval_report": 4,
+        "gate": 5,
+        "adapter": 6,
+        "registry": 7,
+        "unknown": 8,
+    }
+    sort_keys = [(rank[e["kind"]], e["id"] or "", e["path"]) for e in doc["artifacts"]]
+    assert sort_keys == sorted(sort_keys)
+
+    summary = doc["summary"]
+    assert summary["valid"] == sum(1 for e in doc["artifacts"] if e["validation"]["valid"])
+    assert summary["invalid"] == summary["total"] - summary["valid"]
+    assert set(summary["by_kind"]) == kinds
+    for kind, bucket in summary["by_kind"].items():
+        entries = [e for e in doc["artifacts"] if e["kind"] == kind]
+        assert bucket["total"] == len(entries)
+        assert bucket["valid"] == sum(1 for e in entries if e["validation"]["valid"])
+        assert bucket["invalid"] == bucket["total"] - bucket["valid"]
+    assert summary["active_adapter_id"] == fx["run_doc"]["adapter"]["adapter_id"]
+
+    # binding spot checks on the published index
+    job_entry = _training_loop_entry(doc, "job")
+    assert job_entry["id"] == fx["run_doc"]["job_id"]
+    run_entry = _training_loop_entry(doc, "run")
+    assert run_entry["id"] == fx["run_doc"]["run_id"]
+    assert run_entry["bindings"]["adapter_manifest_digest"] == fx["run_doc"]["adapter_manifest_digest"]
+    eval_set_entry = _training_loop_entry(doc, "eval_set")
+    assert eval_set_entry["bindings"]["eval_set_digest"] == eval_set_entry["id"]
+    assert eval_set_entry["bindings"]["row_count"] == 3
+    assert eval_set_entry["bindings"]["eval_set_file_sha256"]
+    report_entry = _training_loop_entry(doc, "eval_report")
+    assert report_entry["id"] == fx["report_doc"]["report_id"]
+    assert report_entry["paths"] == sorted(
+        [
+            "eval-out/eval_report.json",
+            f"registry/eval-reports/{fx['report_doc']['report_id']}.json",
+        ]
+    )
+    assert report_entry["validation"] == {"valid": True, "errors": []}
+    expected_report_digest = hashlib.sha256(
+        json.dumps(fx["report_doc"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    assert report_entry["digest"] == expected_report_digest
+    registry_entry = _training_loop_entry(doc, "registry")
+    assert registry_entry["id"] == "registry"
+    assert registry_entry["bindings"]["active_adapter_id"] == fx["run_doc"]["adapter"]["adapter_id"]
+    assert registry_entry["bindings"]["adapter_count"] == 1
+    assert registry_entry["bindings"]["eval_report_count"] == 1
+    assert registry_entry["bindings"]["gate_count"] == 1
+    assert registry_entry["bindings"]["audit_count"] == 1
+
+    # --out as a directory (no .json suffix) → <OUT>/training_loop_index.json
+    out_dir = tmp_path / "out-dir-only"
+    res3 = _training_loop_index_cli(root, out_dir)
+    assert res3.returncode == 0, res3.stderr
+    assert (out_dir / "training_loop_index.json").read_bytes() == raw1
+    assert res3.stdout.encode("utf-8") == raw1
+
+
+def test_training_loop_index_tamper_missing_and_invalid_json(tmp_path):
+    import shutil
+
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    flat = _training_loop_flat_root(tmp_path, fx, "flat-base")
+
+    def index_copy(name):
+        copy_root = tmp_path / name
+        shutil.copytree(flat, copy_root)
+        return copy_root
+
+    # (a) tampered eval report (metrics edited, report_id kept) → EVAL_REPORT_ID_MISMATCH
+    root_a = index_copy("tamper-report")
+    _training_loop_rewrite_json(
+        root_a / "eval-out" / "eval_report.json",
+        lambda doc: doc["metrics"]["accuracy"].__setitem__("value", 0.1),
+    )
+    out_a = tmp_path / "tamper-report.out.json"
+    res_a = _training_loop_index_cli(root_a, out_a)
+    assert res_a.returncode == 0, res_a.stderr
+    doc_a = json.loads(out_a.read_text(encoding="utf-8"))
+    assert doc_a["summary"]["total"] == 7
+    report_entry = _training_loop_entry(doc_a, "eval_report", fx["report_doc"]["report_id"])
+    assert report_entry["validation"]["valid"] is False
+    assert "EVAL_REPORT_ID_MISMATCH" in _training_loop_error_codes(report_entry)
+    for kind in ("job", "run", "eval_set", "eval_run", "gate"):
+        assert _training_loop_entry(doc_a, kind)["validation"]["valid"] is True, kind
+    adapter_entry_a = _training_loop_entry(doc_a, "adapter")
+    assert "ADAPTER_REPORT_MISMATCH" in _training_loop_error_codes(adapter_entry_a)
+    assert doc_a["summary"]["invalid"] == 2
+
+    # (b) tampered training run: seed / status / run_id / adapter_digest → named codes
+    root_b = index_copy("tamper-run")
+    _training_loop_rewrite_json(
+        root_b / "run" / "training_run.json", lambda doc: doc.__setitem__("seed", 43)
+    )
+    doc_b = obs_loop.build_training_loop_index(root_b)
+    run_entry = _training_loop_entry(doc_b, "run", fx["run_doc"]["run_id"])
+    assert run_entry["validation"]["valid"] is False
+    assert "RUN_JOB_MISMATCH" in _training_loop_error_codes(run_entry)
+    assert "RUN_EVIDENCE_MISMATCH" in _training_loop_error_codes(run_entry)
+
+    root_b2 = index_copy("tamper-run-status")
+    _training_loop_rewrite_json(
+        root_b2 / "run" / "training_run.json", lambda doc: doc.__setitem__("status", "failed")
+    )
+    doc_b2 = obs_loop.build_training_loop_index(root_b2)
+    run_entry = _training_loop_entry(doc_b2, "run", fx["run_doc"]["run_id"])
+    assert _training_loop_error_codes(run_entry) == ["RUN_STATUS_INVALID"]
+
+    root_b3 = index_copy("tamper-run-id")
+    _training_loop_rewrite_json(
+        root_b3 / "run" / "training_run.json",
+        lambda doc: doc.__setitem__("run_id", "obs-run-0000000000000000"),
+    )
+    doc_b3 = obs_loop.build_training_loop_index(root_b3)
+    run_entry = _training_loop_entry(doc_b3, "run", "obs-run-0000000000000000")
+    assert "RUN_ID_MISMATCH" in _training_loop_error_codes(run_entry)
+
+    root_b4 = index_copy("tamper-run-adapter-digest")
+    _training_loop_rewrite_json(
+        root_b4 / "run" / "training_run.json",
+        lambda doc: doc["adapter"].__setitem__("adapter_digest", "0" * 64),
+    )
+    doc_b4 = obs_loop.build_training_loop_index(root_b4)
+    run_entry = _training_loop_entry(doc_b4, "run", fx["run_doc"]["run_id"])
+    assert "RUN_ID_MISMATCH" in _training_loop_error_codes(run_entry)
+    assert "RUN_ADAPTER_FILES_DIGEST_MISMATCH" in _training_loop_error_codes(run_entry)
+
+    # (c) deleted eval_set.jsonl → EVAL_SET_FILE_MISSING, everything else stays valid
+    root_c = index_copy("missing-eval-set-file")
+    (root_c / "eval-set" / "eval_set.jsonl").unlink()
+    out_c = tmp_path / "missing-eval-set.out.json"
+    res_c = _training_loop_index_cli(root_c, out_c)
+    assert res_c.returncode == 0
+    doc_c = json.loads(out_c.read_text(encoding="utf-8"))
+    eval_set_entry = _training_loop_entry(doc_c, "eval_set")
+    assert eval_set_entry["validation"]["valid"] is False
+    assert _training_loop_error_codes(eval_set_entry) == ["EVAL_SET_FILE_MISSING"]
+    assert doc_c["summary"]["total"] == 7
+    assert doc_c["summary"]["invalid"] == 1
+    for kind in ("job", "run", "eval_run", "eval_report", "gate", "adapter"):
+        assert _training_loop_entry(doc_c, kind)["validation"]["valid"] is True, kind
+
+    # (d) a canonical artifact file written as invalid JSON → ARTIFACT_JSON_INVALID
+    root_d = index_copy("invalid-json")
+    (root_d / "run" / "training_run.json").write_text("{ not valid json", encoding="utf-8")
+    out_d = tmp_path / "invalid-json.out.json"
+    res_d = _training_loop_index_cli(root_d, out_d)
+    assert res_d.returncode == 0
+    doc_d = json.loads(out_d.read_text(encoding="utf-8"))
+    bad_runs = [e for e in doc_d["artifacts"] if e["kind"] == "run"]
+    assert len(bad_runs) == 1
+    bad_run = bad_runs[0]
+    assert bad_run["id"] is None
+    assert bad_run["validation"]["valid"] is False
+    assert "ARTIFACT_JSON_INVALID" in _training_loop_error_codes(bad_run)
+    assert bad_run["path"] == "run/training_run.json"
+    assert bad_run["digest"] == hashlib.sha256(b"{ not valid json").hexdigest()
+    for kind in ("job", "eval_set"):
+        assert _training_loop_entry(doc_d, kind)["validation"]["valid"] is True, kind
+    assert doc_d["summary"]["total"] == 7
+
+
+def test_training_loop_index_conflict_folding_and_unknown(tmp_path):
+    import shutil
+
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    root = tmp_path / "folding"
+    shutil.copytree(fx["root"], root)
+
+    # same (kind,id) + identical digest → merged into one entry with sorted paths
+    dup_dir = root / "aaa-dup"
+    dup_dir.mkdir()
+    shutil.copyfile(root / "job-run" / "training_job.json", dup_dir / "training_job.json")
+    # same (kind,id) + different digest → single ARTIFACT_ID_CONFLICT entry
+    conflict_dir = root / "zzz-conflict"
+    conflict_dir.mkdir()
+    report_doc = json.loads(
+        (root / "eval-out" / "eval_report.json").read_text(encoding="utf-8")
+    )
+    report_doc["metrics"]["accuracy"]["value"] = 0.25
+    (conflict_dir / "copied_report.json").write_text(
+        json.dumps(report_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    # non-artifact JSON files are ignored (no entries, no invalid count)
+    (root / "config-x.json").write_text(json.dumps({"base_model": "m", "seed": 1}), encoding="utf-8")
+    (root / "gate-threshold.json").write_text(
+        json.dumps({"metrics": {"accuracy": {"min": 0.5}}}), encoding="utf-8"
+    )
+    (root / "pipeline_manifest.json").write_text(
+        json.dumps({"schema": "bench-observation-pipeline-manifest.v1", "stages": []}),
+        encoding="utf-8",
+    )
+    (root / "validate-eval-set.json").write_text(json.dumps({"valid": True}), encoding="utf-8")
+
+    doc = obs_loop.build_training_loop_index(root)
+    by_path = {e["path"]: e for e in doc["artifacts"]}
+
+    job_entry = _training_loop_entry(doc, "job")
+    assert job_entry["paths"] == ["aaa-dup/training_job.json", "job-run/training_job.json"]
+    assert job_entry["path"] == "aaa-dup/training_job.json"
+    assert job_entry["validation"]["valid"] is True
+
+    conflict_entries = [
+        e
+        for e in doc["artifacts"]
+        if e["kind"] == "eval_report" and e["id"] == fx["report_doc"]["report_id"]
+    ]
+    assert len(conflict_entries) == 1
+    conflict = conflict_entries[0]
+    assert conflict["validation"]["valid"] is False
+    assert conflict["schema"] is None
+    conflict_error = conflict["validation"]["errors"][0]
+    assert conflict_error["code"] == "ARTIFACT_ID_CONFLICT"
+    registry_copy = f"registry/eval-reports/{fx['report_doc']['report_id']}.json"
+    assert set(conflict_error["paths"]) == {
+        "eval-out/eval_report.json",
+        registry_copy,
+        "zzz-conflict/copied_report.json",
+    }
+    assert conflict["path"] == "eval-out/eval_report.json"
+    assert conflict["paths"] == sorted(
+        ["eval-out/eval_report.json", registry_copy, "zzz-conflict/copied_report.json"]
+    )
+    assert conflict["digest"] == hashlib.sha256(
+        json.dumps(conflict_error["paths"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    assert all(value is None for value in conflict["bindings"].values())
+
+    ignored = {"config-x.json", "gate-threshold.json", "pipeline_manifest.json", "validate-eval-set.json"}
+    assert not (ignored & set(by_path))
+    assert doc["summary"]["total"] == 8
+    invalid_kinds = {e["kind"] for e in doc["artifacts"] if e["validation"]["valid"] is False}
+    assert invalid_kinds == {"eval_report", "eval_run", "gate", "adapter"}
+    assert doc["summary"]["invalid"] == 4
+
+    # other unparseable *.json → kind=unknown invalid entry (not folded, no interruption)
+    (root / "notes").mkdir()
+    (root / "notes" / "broken.json").write_text("{oops", encoding="utf-8")
+    (root / "notes" / "also-broken.json").write_text("[1, 2", encoding="utf-8")
+    doc2 = obs_loop.build_training_loop_index(root)
+    unknown = [e for e in doc2["artifacts"] if e["kind"] == "unknown"]
+    assert sorted(e["path"] for e in unknown) == ["notes/also-broken.json", "notes/broken.json"]
+    assert all(e["id"] is None for e in unknown)
+    assert all(e["validation"]["valid"] is False for e in unknown)
+    assert all("ARTIFACT_JSON_INVALID" in _training_loop_error_codes(e) for e in unknown)
+    assert doc2["summary"]["total"] == 10
+    assert doc2["summary"]["invalid"] == 6
+    assert doc2["summary"]["by_kind"]["unknown"] == {"total": 2, "valid": 0, "invalid": 2}
+
+    # legacy directory with only bare eval-set.jsonl → no eval_set artifact fabricated
+    old_root = tmp_path / "old-root"
+    (old_root / "legacy").mkdir(parents=True)
+    (old_root / "legacy" / "eval_set.jsonl").write_text(
+        '{"sample_key":"a","ability_id":"x","ability_version":"1.0.0"}\n', encoding="utf-8"
+    )
+    old_doc = obs_loop.build_training_loop_index(old_root)
+    assert old_doc["summary"]["total"] == 0
+    assert old_doc["summary"]["by_kind"] == {}
+    assert old_doc["artifacts"] == []
+
+    # the same artifacts nested under stage directories yield the same entries (only path differs)
+    flat_root = _training_loop_flat_root(tmp_path, fx, "flat-for-nesting")
+    nested_root = tmp_path / "nested-stages"
+    for file_path in sorted(flat_root.rglob("*")):
+        if file_path.is_file():
+            dest = nested_root / "stage-a" / "inner" / file_path.relative_to(flat_root)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(file_path.read_bytes())
+    flat_doc = obs_loop.build_training_loop_index(flat_root)
+    nested_doc = obs_loop.build_training_loop_index(nested_root)
+
+    def shape(doc):
+        return sorted(
+            json.dumps(
+                {key: entry[key] for key in ("kind", "schema", "id", "digest", "bindings", "validation")},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            for entry in doc["artifacts"]
+        )
+
+    assert flat_doc["summary"]["total"] == 7
+    assert shape(flat_doc) == shape(nested_doc)
+    assert nested_doc["summary"]["invalid"] == 0
+    assert all(entry["path"].startswith("stage-a/inner/") for entry in nested_doc["artifacts"])
+    assert all(all(p.startswith("stage-a/inner/") for p in entry["paths"]) for entry in nested_doc["artifacts"])
+
+
+def test_training_loop_index_binding_errors_and_registry_checks(tmp_path):
+    import shutil
+
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    flat = _training_loop_flat_root(tmp_path, fx, "flat-base")
+    base_doc = obs_loop.build_training_loop_index(flat)
+    assert base_doc["summary"]["total"] == 7
+    assert base_doc["summary"]["invalid"] == 0
+    assert "registry" not in base_doc["summary"]["by_kind"]
+
+    def flat_copy(name):
+        dest = tmp_path / name
+        shutil.copytree(flat, dest)
+        return dest
+
+    # run without job → RUN_JOB_MISSING
+    root = flat_copy("no-job")
+    (root / "job" / "training_job.json").unlink()
+    doc = obs_loop.build_training_loop_index(root)
+    run_entry = _training_loop_entry(doc, "run", fx["run_doc"]["run_id"])
+    assert _training_loop_error_codes(run_entry) == ["RUN_JOB_MISSING"]
+
+    # job tampered (seed) → JOB_EVIDENCE_MISMATCH on job + RUN_JOB_MISMATCH on run
+    root = flat_copy("job-seed")
+    _training_loop_rewrite_json(
+        root / "job" / "training_job.json", lambda d: d.__setitem__("seed", 43)
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    job_entry = _training_loop_entry(doc, "job", fx["run_doc"]["job_id"])
+    assert _training_loop_error_codes(job_entry) == ["JOB_EVIDENCE_MISMATCH"]
+    run_entry = _training_loop_entry(doc, "run", fx["run_doc"]["run_id"])
+    assert "RUN_JOB_MISMATCH" in _training_loop_error_codes(run_entry)
+
+    # eval_run bindings: adapter_digest / eval_set_digest / report_id / missing field
+    root = flat_copy("eval-run-mismatch")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_run.json",
+        lambda d: d.__setitem__("adapter_digest", "0" * 64),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    eval_run_entry = _training_loop_entry(doc, "eval_run", fx["eval_run_doc"]["eval_run_id"])
+    codes = _training_loop_error_codes(eval_run_entry)
+    assert "EVAL_RUN_RUN_MISMATCH" in codes
+    assert "EVAL_RUN_REPORT_MISMATCH" in codes
+
+    root = flat_copy("eval-run-eval-set-missing")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_run.json",
+        lambda d: d.__setitem__("eval_set_digest", "0" * 64),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    eval_run_entry = _training_loop_entry(doc, "eval_run", fx["eval_run_doc"]["eval_run_id"])
+    assert "EVAL_RUN_EVAL_SET_MISSING" in _training_loop_error_codes(eval_run_entry)
+
+    root = flat_copy("eval-run-report-missing")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_run.json",
+        lambda d: d.__setitem__("report_id", "obs-eval-0000000000000000"),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    eval_run_entry = _training_loop_entry(doc, "eval_run", fx["eval_run_doc"]["eval_run_id"])
+    assert "EVAL_RUN_REPORT_MISSING" in _training_loop_error_codes(eval_run_entry)
+
+    root = flat_copy("eval-run-missing-field")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_run.json", lambda d: d.pop("evaluator_label")
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    eval_run_entry = _training_loop_entry(doc, "eval_run", fx["eval_run_doc"]["eval_run_id"])
+    missing = [
+        error
+        for error in eval_run_entry["validation"]["errors"]
+        if error["code"] == "ARTIFACT_REQUIRED_FIELD_MISSING"
+    ]
+    assert missing and missing[0]["field"] == "evaluator_label"
+
+    # eval_report: report_id mismatch + counts mismatch + run mismatch + eval_set missing
+    root = flat_copy("report-metrics")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_report.json",
+        lambda d: d["metrics"]["accuracy"].__setitem__("value", 0.2),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    report_entry = _training_loop_entry(doc, "eval_report", fx["report_doc"]["report_id"])
+    assert "EVAL_REPORT_ID_MISMATCH" in _training_loop_error_codes(report_entry)
+
+    root = flat_copy("report-counts")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_report.json",
+        lambda d: d.__setitem__("sample_count", 999),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    report_entry = _training_loop_entry(doc, "eval_report", fx["report_doc"]["report_id"])
+    codes = _training_loop_error_codes(report_entry)
+    assert codes == ["EVAL_REPORT_COUNTS_MISMATCH"]
+
+    root = flat_copy("report-config-hash")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_report.json",
+        lambda d: d.__setitem__("config_hash", "cfg-tampered"),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    report_entry = _training_loop_entry(doc, "eval_report", fx["report_doc"]["report_id"])
+    assert "EVAL_REPORT_RUN_MISMATCH" in _training_loop_error_codes(report_entry)
+
+    root = flat_copy("report-eval-set-missing")
+    _training_loop_rewrite_json(
+        root / "eval-out" / "eval_report.json",
+        lambda d: d.__setitem__("eval_set_digest", "0" * 64),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    report_entry = _training_loop_entry(doc, "eval_report", fx["report_doc"]["report_id"])
+    assert "EVAL_REPORT_EVAL_SET_MISSING" in _training_loop_error_codes(report_entry)
+
+    # gate: tampered config (gate_id kept) → GATE_ID_MISMATCH; baseline missing
+    root = flat_copy("gate-tamper")
+    _training_loop_rewrite_json(
+        root / "gate" / "gate.json",
+        lambda d: d["config"]["metrics"]["accuracy"].__setitem__("min", 0.6),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    gate_entry = _training_loop_entry(doc, "gate", fx["applied"]["gate"]["gate_id"])
+    codes = _training_loop_error_codes(gate_entry)
+    assert "GATE_ID_MISMATCH" in codes
+
+    root = flat_copy("gate-baseline-missing")
+    _training_loop_rewrite_json(
+        root / "gate" / "gate.json",
+        lambda d: d.__setitem__("baseline_report_id", "obs-eval-0000000000000000"),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    gate_entry = _training_loop_entry(doc, "gate", fx["applied"]["gate"]["gate_id"])
+    assert "GATE_BASELINE_REPORT_MISSING" in _training_loop_error_codes(gate_entry)
+
+    root = flat_copy("gate-report-missing")
+    (root / "eval-out" / "eval_report.json").unlink()
+    doc = obs_loop.build_training_loop_index(root)
+    gate_entry = _training_loop_entry(doc, "gate", fx["applied"]["gate"]["gate_id"])
+    assert "GATE_REPORT_MISSING" in _training_loop_error_codes(gate_entry)
+
+    # adapter: gate_passed false → ADAPTER_GATE_MISMATCH; report digest → ADAPTER_REPORT_MISMATCH
+    root = flat_copy("adapter-gate-flag")
+    _training_loop_rewrite_json(
+        root / "adapter" / "adapter.json", lambda d: d.__setitem__("gate_passed", False)
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    adapter_entry = _training_loop_entry(doc, "adapter", fx["applied"]["adapter"]["adapter_id"])
+    assert "ADAPTER_GATE_MISMATCH" in _training_loop_error_codes(adapter_entry)
+
+    root = flat_copy("adapter-report-digest")
+    _training_loop_rewrite_json(
+        root / "adapter" / "adapter.json",
+        lambda d: d.__setitem__("eval_report_digest", "0" * 64),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    adapter_entry = _training_loop_entry(doc, "adapter", fx["applied"]["adapter"]["adapter_id"])
+    assert "ADAPTER_REPORT_MISMATCH" in _training_loop_error_codes(adapter_entry)
+
+    root = flat_copy("adapter-digest")
+    _training_loop_rewrite_json(
+        root / "adapter" / "adapter.json",
+        lambda d: d.__setitem__("adapter_digest", "0" * 64),
+    )
+    doc = obs_loop.build_training_loop_index(root)
+    adapter_entry = _training_loop_entry(doc, "adapter", fx["applied"]["adapter"]["adapter_id"])
+    codes = _training_loop_error_codes(adapter_entry)
+    assert "ADAPTER_FILES_DIGEST_MISMATCH" in codes
+    assert "ADAPTER_ID_MISMATCH" in codes
+
+    # registry: audit sequence broken → REGISTRY_CHECK_FAILED{check: audit_seq_monotonic}
+    reg_root = tmp_path / "registry-audit"
+    shutil.copytree(fx["root"], reg_root)
+    audit_path = reg_root / "registry" / "audit.jsonl"
+    lines = audit_path.read_text(encoding="utf-8").splitlines()
+    audit_path.write_text("\n".join([lines[0], lines[0]]) + "\n", encoding="utf-8")
+    doc = obs_loop.build_training_loop_index(reg_root)
+    registry_entry = _training_loop_entry(doc, "registry")
+    assert registry_entry["validation"]["valid"] is False
+    checks = [error.get("check") for error in registry_entry["validation"]["errors"]]
+    assert "audit_seq_monotonic" in checks
+    assert all(error["code"] == "REGISTRY_CHECK_FAILED" for error in registry_entry["validation"]["errors"])
+    assert doc["summary"]["invalid"] >= 1
+    assert doc["summary"]["by_kind"]["registry"] == {"total": 1, "valid": 0, "invalid": 1}
+
+
+def test_training_loop_index_root_missing_and_readonly(tmp_path):
+    import subprocess
+    import sys
+
+    # missing root: exit 1, named error on stderr, --out untouched (parent not created)
+    missing_root = tmp_path / "no-such-root"
+    out = tmp_path / "new-parent" / "out.json"
+    res = _training_loop_index_cli(missing_root, out)
+    assert res.returncode == 1
+    assert res.stderr.startswith("index-training-loop: ")
+    payload = json.loads(res.stderr[len("index-training-loop: ") :].strip())
+    assert payload["code"] == "TRAINING_LOOP_ROOT_NOT_FOUND"
+    assert payload["message"]
+    assert not out.exists()
+    assert not out.parent.exists()
+
+    # root is a regular file → same named error, no out
+    file_root = tmp_path / "root-file.txt"
+    file_root.write_text("x", encoding="utf-8")
+    out2 = tmp_path / "out2.json"
+    res2 = _training_loop_index_cli(file_root, out2)
+    assert res2.returncode == 1
+    payload2 = json.loads(res2.stderr[len("index-training-loop: ") :].strip())
+    assert payload2["code"] == "TRAINING_LOOP_ROOT_NOT_FOUND"
+    assert not out2.exists()
+
+    # argparse usage errors → exit 2
+    repo_root = Path(__file__).resolve().parents[1]
+    for argv in (
+        ["index-training-loop", "--root", str(tmp_path)],
+        ["index-training-loop", "--out", str(tmp_path / "x.json")],
+    ):
+        usage = subprocess.run(
+            [sys.executable, "scripts/bench_obs.py", *argv],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert usage.returncode == 2
+
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    root = fx["root"]
+    before = _training_loop_tree(root)
+    outside = tmp_path / "outside-index.json"
+    res3 = _training_loop_index_cli(root, outside)
+    assert res3.returncode == 0, res3.stderr
+    assert _training_loop_tree(root) == before
+
+    # --out inside the root: only that output file appears; scan excludes it (rerun identical)
+    inner_out = root / "training_loop_index.json"
+    res4 = _training_loop_index_cli(root, inner_out)
+    assert res4.returncode == 0, res4.stderr
+    first_bytes = inner_out.read_bytes()
+    assert res4.stdout.encode("utf-8") == first_bytes
+    after = _training_loop_tree(root)
+    assert set(after["files"]) == set(before["files"]) | {"training_loop_index.json"}
+    assert {k: v for k, v in after["files"].items() if k != "training_loop_index.json"} == before["files"]
+    assert after["dirs"] == before["dirs"]
+    inner_doc = json.loads(first_bytes.decode("utf-8"))
+    assert all("training_loop_index.json" not in entry["path"] for entry in inner_doc["artifacts"])
+
+    res5 = _training_loop_index_cli(root, inner_out)
+    assert res5.returncode == 0
+    assert inner_out.read_bytes() == first_bytes
+
+    nested_out = root / "nested-out" / "idx.json"
+    res6 = _training_loop_index_cli(root, nested_out)
+    assert res6.returncode == 0
+    assert nested_out.read_bytes() == first_bytes
+    nested_doc = json.loads(nested_out.read_text(encoding="utf-8"))
+    assert all("nested-out" not in entry["path"] for entry in nested_doc["artifacts"])
+
+
+def _training_loop_api_env(monkeypatch, root=None):
+    monkeypatch.setenv("AUTH_MODE", "facet")
+    monkeypatch.setenv("FACET_GATEWAY_SECRET", SECRET)
+    monkeypatch.delenv("CELL_GATEWAY_SECRET", raising=False)
+    monkeypatch.delenv("FACET_TRUST_AUTH", raising=False)
+    monkeypatch.setattr(
+        logto,
+        "verify_reachable",
+        lambda: (_ for _ in ()).throw(AssertionError("Logto must not be probed")),
+    )
+    if root is None:
+        monkeypatch.delenv("BENCH_OBS_TRAINING_LOOP_ROOT", raising=False)
+    else:
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(root))
+
+
+def test_training_loop_api_index_views_same_source_without_db(tmp_path, monkeypatch):
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    root = fx["root"]
+    run_id = fx["run_doc"]["run_id"]
+    adapter_id = fx["run_doc"]["adapter"]["adapter_id"]
+
+    cli_out = tmp_path / "cli-index.json"
+    cli_res = _training_loop_index_cli(root, cli_out)
+    assert cli_res.returncode == 0, cli_res.stderr
+    cli_doc = json.loads(cli_out.read_text(encoding="utf-8"))
+
+    _training_loop_api_env(monkeypatch, root)
+    app = create_kernel_app()
+
+    def _no_db():
+        raise AssertionError("training-loop endpoints must not touch the bench_obs database")
+
+    app.dependency_overrides[obs_api.get_obs_db] = _no_db
+    before = _training_loop_tree(root)
+
+    with TestClient(app) as client:
+        r = client.get("/api/v1/obs/training-loop", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        assert r.json() == cli_doc
+        first_body = r.content
+        r2 = client.get("/api/v1/obs/training-loop", headers=_HEADERS)
+        assert r2.status_code == 200
+        assert r2.content == first_body
+
+        r = client.get(f"/api/v1/obs/training-loop/runs/{run_id}", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        detail = r.json()
+        assert detail["schema"] == "bench-observation-training-loop-run-detail.v1"
+        assert detail["index_digest"] == cli_doc["index_digest"]
+        assert detail["run_id"] == run_id
+        cli_run = _training_loop_entry(cli_doc, "run", run_id)
+        assert detail["run"] == cli_run
+        assert detail["package"] == {
+            key: cli_run["bindings"][key]
+            for key in ("package_id", "dataset_id", "package_manifest_sha256", "config_hash", "seed")
+        }
+        assert detail["job"]["id"] == fx["run_doc"]["job_id"]
+        assert detail["adapter"]["record"]["id"] == adapter_id
+        assert detail["adapter"]["adapter_digest"] == fx["run_doc"]["adapter"]["adapter_digest"]
+        assert detail["adapter"]["adapter_manifest_digest"] == fx["run_doc"]["adapter_manifest_digest"]
+        assert set(detail["adapter"]["provenance"]) == set(obs_loop.ADAPTER_PROVENANCE_KEYS)
+        assert detail["adapter"]["provenance"]["base_model"] == "Qwen/Qwen3-8B"
+        assert detail["eval_set"]["id"] == _training_loop_entry(cli_doc, "eval_set")["id"]
+        assert [e["id"] for e in detail["eval_runs"]] == [fx["eval_run_doc"]["eval_run_id"]]
+        assert [e["id"] for e in detail["eval_reports"]] == [fx["report_doc"]["report_id"]]
+        assert [e["id"] for e in detail["gates"]] == [fx["applied"]["gate"]["gate_id"]]
+        assert detail["validation"] == {"valid": True, "errors": []}
+
+        r = client.get("/api/v1/obs/training-loop/adapters/active", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        active = r.json()
+        assert active["schema"] == "bench-observation-training-loop-active-adapter.v1"
+        assert active["index_digest"] == cli_doc["index_digest"]
+        assert active["adapter_id"] == adapter_id
+        assert active["adapter_digest"] == fx["run_doc"]["adapter"]["adapter_digest"]
+        assert active["run_id"] == run_id
+        assert active["job_id"] == fx["run_doc"]["job_id"]
+        assert active["gate_id"] == fx["applied"]["gate"]["gate_id"]
+        assert active["eval_report_id"] == fx["report_doc"]["report_id"]
+        assert set(active["provenance"]) == set(obs_loop.ADAPTER_PROVENANCE_KEYS) | {
+            "adapter_manifest_digest"
+        }
+        assert active["provenance"]["base_model_revision"] == "rev-eval-runner"
+        assert active["provenance"]["adapter_manifest_digest"] == fx["run_doc"]["adapter_manifest_digest"]
+        assert active["validation"] == {"valid": True, "errors": []}
+
+        r = client.get("/api/v1/obs/training-loop/adapters", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        adapters_body = r.json()
+        assert adapters_body["schema"] == "bench-observation-training-loop-adapters.v1"
+        assert adapters_body["index_digest"] == cli_doc["index_digest"]
+        assert adapters_body["active_adapter_id"] == adapter_id
+        listed = [item["adapter_id"] for item in adapters_body["adapters"]]
+        assert listed == sorted(listed) == [adapter_id]
+        item = adapters_body["adapters"][0]
+        for key in (
+            "adapter_id",
+            "adapter_digest",
+            "run_id",
+            "job_id",
+            "package_id",
+            "dataset_id",
+            "eval_report_id",
+            "gate_id",
+            "base_model",
+            "base_model_revision",
+            "tokenizer",
+            "tokenizer_revision",
+            "adapter_format",
+            "peft_config",
+            "adapter_manifest_digest",
+            "digest",
+            "validation",
+        ):
+            assert key in item, key
+        assert item["validation"]["valid"] is True
+
+    assert _training_loop_tree(root) == before
+
+
+def test_training_loop_api_errors_405_env_per_request(tmp_path, monkeypatch):
+    import shutil
+
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    root = fx["root"]
+    run_id = fx["run_doc"]["run_id"]
+
+    _training_loop_api_env(monkeypatch, None)
+    app = create_kernel_app()
+
+    def _no_db():
+        raise AssertionError("training-loop endpoints must not touch the bench_obs database")
+
+    app.dependency_overrides[obs_api.get_obs_db] = _no_db
+    paths = [
+        "/api/v1/obs/training-loop",
+        f"/api/v1/obs/training-loop/runs/{run_id}",
+        "/api/v1/obs/training-loop/adapters/active",
+        "/api/v1/obs/training-loop/adapters",
+    ]
+
+    with TestClient(app) as client:
+        # unset env → 503 TRAINING_LOOP_ROOT_UNCONFIGURED for all 4 endpoints
+        for path in paths:
+            r = client.get(path, headers=_HEADERS)
+            assert r.status_code == 503, (path, r.text)
+            detail = r.json()["detail"]
+            assert set(detail) == {"code", "message"}
+            assert detail["code"] == "TRAINING_LOOP_ROOT_UNCONFIGURED"
+            assert detail["message"]
+
+        # empty / whitespace env → same
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", "   ")
+        for path in paths:
+            r = client.get(path, headers=_HEADERS)
+            assert r.status_code == 503
+            assert r.json()["detail"]["code"] == "TRAINING_LOOP_ROOT_UNCONFIGURED"
+
+        # nonexistent path / regular file → 503 TRAINING_LOOP_ROOT_NOT_FOUND
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(tmp_path / "does-not-exist"))
+        for path in paths:
+            r = client.get(path, headers=_HEADERS)
+            assert r.status_code == 503
+            assert r.json()["detail"]["code"] == "TRAINING_LOOP_ROOT_NOT_FOUND"
+        not_a_dir = tmp_path / "not-a-dir.json"
+        not_a_dir.write_text("{}", encoding="utf-8")
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(not_a_dir))
+        for path in paths:
+            r = client.get(path, headers=_HEADERS)
+            assert r.status_code == 503
+            assert r.json()["detail"]["code"] == "TRAINING_LOOP_ROOT_NOT_FOUND"
+
+        # configured → 200; env read per request inside the same app
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(root))
+        assert client.get(paths[0], headers=_HEADERS).status_code == 200
+        assert client.get(paths[1], headers=_HEADERS).status_code == 200
+        monkeypatch.delenv("BENCH_OBS_TRAINING_LOOP_ROOT")
+        assert client.get(paths[0], headers=_HEADERS).status_code == 503
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(root))
+        assert client.get(paths[0], headers=_HEADERS).status_code == 200
+
+        # unknown run → 404 TRAINING_LOOP_RUN_NOT_FOUND
+        r = client.get("/api/v1/obs/training-loop/runs/obs-run-does-not-exist", headers=_HEADERS)
+        assert r.status_code == 404
+        detail = r.json()["detail"]
+        assert set(detail) == {"code", "message"}
+        assert detail["code"] == "TRAINING_LOOP_RUN_NOT_FOUND"
+        assert detail["message"]
+
+        # methods other than GET → 405 with Allow: GET
+        for path in paths:
+            for method in ("post", "put", "patch", "delete"):
+                r = getattr(client, method)(path, headers=_HEADERS)
+                assert r.status_code == 405, (method, path, r.status_code)
+                assert "GET" in r.headers.get("allow", "")
+        write_routes = [
+            route
+            for route in app.routes
+            if str(getattr(route, "path", "")).startswith("/api/v1/obs/training-loop")
+            and (set(getattr(route, "methods", set()) or set()) - {"GET", "HEAD"})
+        ]
+        assert write_routes == []
+
+        # unauthorized requests keep existing 401/403 semantics
+        r = client.get(paths[0])
+        assert r.status_code in (401, 403)
+        r = client.get(paths[0], headers={**_HEADERS, "x-cloud-gateway-secret": "wrong"})
+        assert r.status_code in (401, 403)
+
+        # no registry → active 404 TRAINING_LOOP_ACTIVE_ADAPTER_NOT_FOUND, adapters still 200
+        empty_root = tmp_path / "empty-root"
+        empty_root.mkdir()
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(empty_root))
+        r = client.get("/api/v1/obs/training-loop/adapters/active", headers=_HEADERS)
+        assert r.status_code == 404
+        assert r.json()["detail"]["code"] == "TRAINING_LOOP_ACTIVE_ADAPTER_NOT_FOUND"
+        r = client.get("/api/v1/obs/training-loop/adapters", headers=_HEADERS)
+        assert r.status_code == 200
+        assert r.json()["adapters"] == []
+        assert r.json()["active_adapter_id"] is None
+        r = client.get("/api/v1/obs/training-loop", headers=_HEADERS)
+        assert r.status_code == 200
+        assert r.json()["summary"]["total"] == 0
+
+        # invalid run still returns 200 with validation.valid=false
+        bad_root = tmp_path / "invalid-run-root"
+        shutil.copytree(root, bad_root)
+        _training_loop_rewrite_json(
+            bad_root / "run-run" / "training_run.json",
+            lambda doc: doc.__setitem__("status", "failed"),
+        )
+        monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(bad_root))
+        r = client.get(f"/api/v1/obs/training-loop/runs/{run_id}", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["validation"]["valid"] is False
+        assert "RUN_STATUS_INVALID" in [error["code"] for error in body["validation"]["errors"]]
+
+
+def test_training_loop_api_active_adapter_missing_and_mismatch(tmp_path, monkeypatch):
+    import shutil
+
+    fx = _training_loop_index_fixture(tmp_path / "fx")
+    root = fx["root"]
+    adapter_id = fx["applied"]["adapter"]["adapter_id"]
+
+    _training_loop_api_env(monkeypatch, root)
+    app = create_kernel_app()
+
+    def _no_db():
+        raise AssertionError("training-loop endpoints must not touch the bench_obs database")
+
+    app.dependency_overrides[obs_api.get_obs_db] = _no_db
+
+    # (a) active pointer exists but its adapter record is missing → 200 invalid
+    missing_root = tmp_path / "active-record-missing"
+    shutil.copytree(root, missing_root)
+    (missing_root / "registry" / "adapters" / f"{adapter_id}.json").unlink()
+    monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(missing_root))
+    with TestClient(app) as client:
+        r = client.get("/api/v1/obs/training-loop/adapters/active", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["adapter_id"] == adapter_id
+        assert body["validation"]["valid"] is False
+        codes = [error["code"] for error in body["validation"]["errors"]]
+        assert "ACTIVE_ADAPTER_RECORD_MISSING" in codes
+        r = client.get("/api/v1/obs/training-loop/adapters", headers=_HEADERS)
+        assert r.status_code == 200
+        listed = r.json()
+        assert listed["active_adapter_id"] == adapter_id
+        assert listed["adapters"] == []
+
+    # (b) active pointer disagrees with the adapter record → 200 invalid ACTIVE_ADAPTER_MISMATCH
+    mismatch_root = tmp_path / "active-record-mismatch"
+    shutil.copytree(root, mismatch_root)
+    _training_loop_rewrite_json(
+        mismatch_root / "registry" / "active.json",
+        lambda doc: doc.__setitem__("adapter_digest", "0" * 64),
+    )
+    monkeypatch.setenv("BENCH_OBS_TRAINING_LOOP_ROOT", str(mismatch_root))
+    with TestClient(app) as client:
+        r = client.get("/api/v1/obs/training-loop/adapters/active", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["validation"]["valid"] is False
+        errors = body["validation"]["errors"]
+        assert any(
+            error["code"] == "ACTIVE_ADAPTER_MISMATCH"
+            and error.get("field") == "adapter_digest"
+            for error in errors
+        )
+# ---------------------------------------------------------------------------
+# us-ability-training-loop-pipeline: run-training-pipeline end-to-end contract
+# ---------------------------------------------------------------------------
+
+from src.bench.obs import training_pipeline as obs_pipeline
+
+
+def _training_pipeline_write_script(path, lines):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = "import hashlib, json, os, pathlib, sys"
+    path.write_text("\n".join([header] + lines + [""]), encoding="utf-8")
+    return path
+
+
+def _training_pipeline_trainer_script(tmp_path, *, name="trainer", control_path=None, log_path=None):
+    lines = []
+    if log_path is not None:
+        lines.append(
+            f"with open({str(log_path)!r}, 'a', encoding='utf-8') as handle:\n    handle.write('trainer\\n')"
+        )
+    if control_path is not None:
+        lines += [
+            f"control_file = pathlib.Path({str(control_path)!r})",
+            "control = json.loads(control_file.read_text(encoding='utf-8')) if control_file.exists() else {'mode': 'ok'}",
+            "if control.get('mode') == 'fail':",
+            "    sys.stderr.write('fixture trainer failing\\n')",
+            "    raise SystemExit(int(control.get('exit_code', 1)))",
+        ]
+    lines += [
+        "job = json.loads(pathlib.Path(os.environ['BENCH_OBS_JOB_FILE']).read_text(encoding='utf-8'))",
+        "adapter = pathlib.Path(os.environ['BENCH_OBS_ADAPTER_DIR'])",
+        "payload = {'job_id': job['job_id'], 'package': job['package'], 'config_hash': job['config_hash'], 'seed': job['seed']}",
+        "canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))",
+        "adapter.joinpath('adapter.json').write_text(canonical + '\\n', encoding='utf-8')",
+        "adapter.joinpath('weights.bin').write_bytes(hashlib.sha256(canonical.encode()).digest() * 4)",
+        "cfg = job.get('config') or {}",
+        "adapter_manifest = {",
+        "    'schema': 'bench-observation-adapter-manifest.v1',",
+        "    'base_model': cfg.get('base_model'),",
+        "    'base_model_revision': cfg.get('base_model_revision'),",
+        "    'adapter_format': cfg.get('adapter_format'),",
+        "    'tokenizer': cfg.get('tokenizer'),",
+        "    'tokenizer_revision': cfg.get('tokenizer_revision'),",
+        "    'peft_config': None,",
+        "}",
+        "adapter.joinpath('adapter_manifest.json').write_text(json.dumps(adapter_manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\\n', encoding='utf-8')",
+    ]
+    return _training_pipeline_write_script(tmp_path / f"pipeline_{name}.py", lines)
+
+
+def _training_pipeline_evaluator_script(tmp_path, *, name="evaluator", control_path=None, log_path=None):
+    lines = []
+    if log_path is not None:
+        lines.append(
+            f"with open({str(log_path)!r}, 'a', encoding='utf-8') as handle:\n    handle.write('evaluator\\n')"
+        )
+    if control_path is not None:
+        lines += [
+            f"control_file = pathlib.Path({str(control_path)!r})",
+            "control = json.loads(control_file.read_text(encoding='utf-8')) if control_file.exists() else {'mode': 'ok'}",
+            "if control.get('mode') == 'fail':",
+            "    sys.stderr.write('fixture evaluator failing\\n')",
+            "    raise SystemExit(int(control.get('exit_code', 1)))",
+        ]
+    lines += [
+        "rows = [json.loads(line) for line in pathlib.Path(os.environ['BENCH_OBS_EVAL_SET_FILE']).read_text(encoding='utf-8').splitlines() if line.strip()]",
+        "out = pathlib.Path(os.environ['BENCH_OBS_RESULTS_FILE'])",
+        "out.write_text(''.join(json.dumps({'sample_key': row['sample_key'], 'metrics': {'accuracy': 1.0, 'faithfulness': 0.8}}, ensure_ascii=False, sort_keys=True) + '\\n' for row in rows), encoding='utf-8')",
+    ]
+    return _training_pipeline_write_script(tmp_path / f"pipeline_{name}.py", lines)
+
+
+def _training_pipeline_config(path, *, seed=42):
+    path = Path(path)
+    path.write_text(
+        json.dumps(
+            {
+                "base_model": "Qwen/Qwen3-8B",
+                "base_model_revision": "rev-2026-12-30",
+                "adapter_format": "peft-lora",
+                "seed": seed,
+                "hyperparameters": {"epochs": 1, "lr": 0.0001},
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _training_pipeline_gate_config(path, *, min_accuracy=0.5):
+    path = Path(path)
+    path.write_text(
+        json.dumps(
+            {"metrics": {"accuracy": {"min": min_accuracy}}, "min_samples_per_ability": 1},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _training_pipeline_control(path, *, mode="ok", exit_code=None):
+    payload = {"mode": mode}
+    if exit_code is not None:
+        payload["exit_code"] = exit_code
+    Path(path).write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+
+def _training_pipeline_cli(repo_root, args):
+    import subprocess
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "scripts/bench_obs.py", *args],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _training_pipeline_run_args(
+    package_dir,
+    *,
+    config,
+    eval_set,
+    trainer_cmd,
+    evaluator_cmd,
+    gate,
+    registry,
+    out,
+):
+    return [
+        "run-training-pipeline",
+        "--package",
+        str(package_dir),
+        "--config",
+        str(config),
+        "--eval-set",
+        str(eval_set),
+        "--trainer-command",
+        trainer_cmd,
+        "--evaluator-command",
+        evaluator_cmd,
+        "--gate",
+        str(gate),
+        "--registry",
+        str(registry),
+        "--out",
+        str(out),
+    ]
+
+
+def _training_pipeline_parse_error(stderr):
+    for line in reversed([line for line in stderr.splitlines() if line.strip()]):
+        prefix = "run-training-pipeline: "
+        if line.startswith(prefix):
+            return json.loads(line[len(prefix) :])
+    return None
+
+
+def _training_pipeline_snapshot(root):
+    """Recursive {relative_path: [sha256, mtime_ns]} for regular files."""
+    root = Path(root)
+    snapshot = {}
+    if not root.exists():
+        return snapshot
+    if root.is_file():
+        stat = root.stat()
+        return {"": [hashlib.sha256(root.read_bytes()).hexdigest(), stat.st_mtime_ns]}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            stat = path.stat()
+            snapshot[path.relative_to(root).as_posix()] = [
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+                stat.st_mtime_ns,
+            ]
+    return snapshot
+
+
+def _training_pipeline_tree(root):
+    return {rel: entry[0] for rel, entry in _training_pipeline_snapshot(root).items()}
+
+
+def _training_pipeline_seed_registry(tmp_path, package_dir, *, gate_pass_path):
+    """Register an existing active adapter A using only pre-existing commands."""
+    eval_seed_dir = tmp_path / "eval-frozen-seed"
+    obs_loop.export_eval_set(package_dir, eval_seed_dir)
+    rows = [
+        json.loads(line)
+        for line in (eval_seed_dir / "eval_set.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    results_path = tmp_path / "seed-results.jsonl"
+    results_path.write_text(
+        "".join(
+            json.dumps(
+                {"sample_key": row["sample_key"], "metrics": {"accuracy": 1.0, "faithfulness": 0.8}},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            + "\n"
+            for row in rows
+        ),
+        encoding="utf-8",
+    )
+    config = {
+        "base_model": "Qwen/Qwen3-8B",
+        "base_model_revision": "rev-2026-12-30",
+        "adapter_format": "peft-lora",
+        "seed": 7,
+    }
+    job_dir = tmp_path / "seed-job"
+    obs_loop.build_training_job(package_dir, config, job_dir)
+    adapter_dir = tmp_path / "seed-adapter"
+    adapter_dir.mkdir(parents=True, exist_ok=True)
+    (adapter_dir / "adapter.json").write_text(
+        obs_loop._canonical_json({"adapter": "active-a", "seed": 7}) + "\n", encoding="utf-8"
+    )
+    (adapter_dir / "weights.bin").write_bytes(hashlib.sha256(b"weights-active-a-7").digest() * 2)
+    adapter_manifest = {
+        "schema": obs_loop.ADAPTER_MANIFEST_SCHEMA,
+        "base_model": config["base_model"],
+        "base_model_revision": config["base_model_revision"],
+        "adapter_format": config["adapter_format"],
+        "tokenizer": None,
+        "tokenizer_revision": None,
+        "peft_config": None,
+    }
+    (adapter_dir / "adapter_manifest.json").write_text(
+        json.dumps(adapter_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "seed-run"
+    run = obs_loop.run_training_job(job_dir, adapter_dir=adapter_dir, out_dir=run_dir)
+    report_path = tmp_path / "seed-report.json"
+    obs_loop.build_eval_report(run_dir, eval_seed_dir, results_path, report_path)
+    registry = tmp_path / "registry"
+    applied = obs_loop.apply_adapter_gate(
+        registry,
+        run_dir,
+        report_path,
+        gate_pass_path,
+        out_path=tmp_path / "seed-gate-result.json",
+    )
+    assert applied["passed"] is True
+    return {
+        "eval_seed_dir": eval_seed_dir,
+        "run": run,
+        "run_dir": run_dir,
+        "registry": registry,
+        "active_id": run["adapter"]["adapter_id"],
+    }
+
+
+def _training_pipeline_sha_hex(value):
+    return isinstance(value, str) and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _training_pipeline_manifest_keys():
+    return {
+        "schema",
+        "pipeline_id",
+        "status",
+        "failed_stage",
+        "error",
+        "input_digest",
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "job_id",
+        "config_hash",
+        "run_id",
+        "adapter_id",
+        "adapter_digest",
+        "eval_set_digest",
+        "eval_set_manifest_sha256",
+        "eval_run_id",
+        "report_id",
+        "gate_id",
+        "active_before",
+        "active_after",
+        "inputs",
+        "stages",
+        "policy",
+    }
+
+
+def _training_pipeline_expected_stage_digest(stage_dir, names):
+    file_hashes = {
+        name: hashlib.sha256((Path(stage_dir) / name).read_bytes()).hexdigest() for name in names
+    }
+    canonical = json.dumps(
+        file_hashes, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _training_pipeline_stage_files():
+    return {
+        "prepare": ["training_job.json"],
+        "train": ["training_run.json"],
+        "eval_set": ["eval_set.jsonl", "eval_set_manifest.json"],
+        "eval": ["eval_run.json", "eval_report.json"],
+        "gate": ["gate_result.json"],
+    }
+
+
+def _training_pipeline_fixture(tmp_path, *, seed_registry=True):
+    import shlex
+    import sys
+
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    gate_pass = _training_pipeline_gate_config(tmp_path / "gate-pass.json")
+    seed_info = None
+    if seed_registry:
+        seed_info = _training_pipeline_seed_registry(tmp_path, package_dir, gate_pass_path=gate_pass)
+        registry = seed_info["registry"]
+    else:
+        registry = tmp_path / "registry"
+    config = _training_pipeline_config(tmp_path / "config-main.json", seed=42)
+    trainer = _training_pipeline_trainer_script(tmp_path)
+    evaluator = _training_pipeline_evaluator_script(tmp_path)
+    return {
+        "package_dir": package_dir,
+        "gate_pass": gate_pass,
+        "seed_info": seed_info,
+        "registry": registry,
+        "config": config,
+        "trainer_cmd": shlex.join([sys.executable, str(trainer)]),
+        "evaluator_cmd": shlex.join([sys.executable, str(evaluator)]),
+    }
+
+
+def test_training_pipeline_happy_path_binds_stages_and_rerun_is_unchanged(tmp_path):
+    import shlex
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _training_pipeline_fixture(tmp_path)
+    package_dir = fixture["package_dir"]
+    gate_pass = fixture["gate_pass"]
+    registry = fixture["registry"]
+    seed_info = fixture["seed_info"]
+    active_a = seed_info["active_id"]
+    active_a_doc = json.loads((registry / "active.json").read_text(encoding="utf-8"))
+    config = fixture["config"]
+    eval_dir = tmp_path / "eval-new"
+    out = tmp_path / "out-main"
+    invocation_log = tmp_path / "pipeline-invocations.log"
+    trainer_log = _training_pipeline_trainer_script(
+        tmp_path, name="trainer_log", log_path=invocation_log
+    )
+    evaluator_log = _training_pipeline_evaluator_script(
+        tmp_path, name="evaluator_log", log_path=invocation_log
+    )
+    trainer_cmd = shlex.join([sys.executable, str(trainer_log)])
+    evaluator_cmd = shlex.join([sys.executable, str(evaluator_log)])
+
+    args = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out,
+    )
+    result = _training_pipeline_cli(repo_root, args)
+    assert result.returncode == 0, result.stderr
+    stdout_doc = json.loads(result.stdout)
+    assert stdout_doc["unchanged"] is False
+
+    manifest_path = out / "pipeline_manifest.json"
+    raw = manifest_path.read_bytes()
+    manifest = json.loads(raw.decode("utf-8"))
+    assert raw == (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(
+        "utf-8"
+    )
+    assert "unchanged" not in manifest
+    assert {**manifest, "unchanged": False} == stdout_doc
+    assert set(manifest.keys()) == _training_pipeline_manifest_keys()
+    assert len(manifest) == 24
+    assert manifest["schema"] == obs_pipeline.PIPELINE_MANIFEST_SCHEMA
+    assert manifest["status"] == "completed"
+    assert manifest["failed_stage"] is None and manifest["error"] is None
+    assert _training_pipeline_sha_hex(manifest["input_digest"])
+    assert len(manifest["pipeline_id"]) == len("obs-pipeline-") + 16
+    assert manifest["pipeline_id"].startswith("obs-pipeline-")
+    pid_tail = manifest["pipeline_id"][len("obs-pipeline-") :]
+    assert len(pid_tail) == 16 and all(ch in "0123456789abcdef" for ch in pid_tail)
+
+    def _canon(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def _sha(text):
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    # Independent recomputation of the deterministic formulas (REQ-PIPELINE-08).
+    canonical_config, _config_hash, _seed = obs_loop._validate_training_config(
+        json.loads(config.read_text(encoding="utf-8"))
+    )
+    expected_config_hash = _sha(_canon(canonical_config))
+    expected_trainer_digest = _sha(_canon(shlex.split(trainer_cmd)))
+    expected_evaluator_digest = _sha(_canon(shlex.split(evaluator_cmd)))
+    normalized_gate = obs_loop._validate_gate_config(
+        json.loads(gate_pass.read_text(encoding="utf-8"))
+    )
+    expected_gate_digest = _sha(_canon(normalized_gate))
+    expected_inputs = {
+        "package_dir": str(package_dir.resolve()),
+        "config_path": str(config.resolve()),
+        "gate_path": str(gate_pass.resolve()),
+        "registry_dir": str(registry.resolve()),
+        "eval_set_dir": str(eval_dir.resolve()),
+        "trainer_command_digest": expected_trainer_digest,
+        "evaluator_command_digest": expected_evaluator_digest,
+        "gate_config_digest": expected_gate_digest,
+    }
+    assert manifest["inputs"] == expected_inputs
+    assert len(manifest["inputs"]) == 8
+    binding = {
+        "schema": "bench-observation-training-pipeline-inputs.v1",
+        "package_id": manifest["package_id"],
+        "dataset_id": manifest["dataset_id"],
+        "package_manifest_sha256": manifest["package_manifest_sha256"],
+        "config_hash": expected_config_hash,
+        **expected_inputs,
+    }
+    expected_input_digest = _sha(_canon(binding))
+    assert manifest["input_digest"] == expected_input_digest
+    assert manifest["pipeline_id"] == "obs-pipeline-" + expected_input_digest[:16]
+
+    # Bindings mirror the stage artifacts.
+    job = json.loads((out / "prepare" / "training_job.json").read_text(encoding="utf-8"))
+    run = json.loads((out / "train" / "training_run.json").read_text(encoding="utf-8"))
+    eval_run = json.loads((out / "eval" / "eval_run.json").read_text(encoding="utf-8"))
+    eval_report = json.loads((out / "eval" / "eval_report.json").read_text(encoding="utf-8"))
+    gate_result = json.loads((out / "gate" / "gate_result.json").read_text(encoding="utf-8"))
+    eval_manifest = json.loads(
+        (eval_dir / "eval_set_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["package_id"] == job["package"]["package_id"]
+    assert manifest["dataset_id"] == job["package"]["dataset_id"]
+    assert manifest["package_manifest_sha256"] == job["package"]["package_manifest_sha256"]
+    assert manifest["job_id"] == job["job_id"]
+    assert manifest["config_hash"] == job["config_hash"] == run["config_hash"] == expected_config_hash
+    assert manifest["run_id"] == run["run_id"]
+    assert manifest["adapter_id"] == run["adapter"]["adapter_id"]
+    assert manifest["adapter_digest"] == run["adapter"]["adapter_digest"]
+    assert manifest["eval_set_digest"] == eval_report["eval_set_digest"]
+    assert manifest["eval_set_digest"] == eval_run["eval_set_digest"]
+    assert manifest["eval_set_digest"] == eval_manifest["eval_set"]["digest"]
+    assert manifest["eval_set_manifest_sha256"] == hashlib.sha256(
+        (eval_dir / "eval_set_manifest.json").read_bytes()
+    ).hexdigest()
+    assert manifest["eval_run_id"] == eval_run["eval_run_id"]
+    assert manifest["report_id"] == eval_run["report_id"] == eval_report["report_id"]
+    assert manifest["gate_id"] == gate_result["gate_id"]
+    assert manifest["eval_run_id"] == eval_run["eval_run_id"]
+
+    # Stages: fixed statuses, canonical dirs, independently recomputed digests.
+    stage_dirs = {
+        "prepare": out / "prepare",
+        "train": out / "train",
+        "eval_set": eval_dir,
+        "eval": out / "eval",
+        "gate": out / "gate",
+    }
+    expected_statuses = {
+        "prepare": "completed",
+        "train": "completed",
+        "eval_set": "exported",
+        "eval": "completed",
+        "gate": "passed",
+    }
+    assert set(manifest["stages"].keys()) == set(stage_dirs.keys())
+    for stage, names in _training_pipeline_stage_files().items():
+        entry = manifest["stages"][stage]
+        assert set(entry.keys()) == {"status", "dir", "digest"}
+        assert entry["status"] == expected_statuses[stage]
+        assert entry["dir"] == str(stage_dirs[stage].resolve())
+        assert entry["digest"] == _training_pipeline_expected_stage_digest(stage_dirs[stage], names)
+
+    # Active projection / promotion / audit chain.
+    assert manifest["active_before"] == obs_loop._active_projection(active_a_doc)
+    active_after_doc = json.loads((registry / "active.json").read_text(encoding="utf-8"))
+    assert manifest["active_after"] == obs_loop._active_projection(active_after_doc)
+    assert manifest["active_after"]["adapter_id"] == manifest["adapter_id"] != active_a
+    assert manifest["active_after"]["eval_report_id"] == manifest["report_id"]
+    assert manifest["active_after"]["gate_id"] == manifest["gate_id"]
+    assert manifest["active_after"]["run_id"] == manifest["run_id"]
+    audit = [
+        json.loads(line)
+        for line in (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [event["seq"] for event in audit] == list(range(1, len(audit) + 1))
+    assert audit[-1]["event"] == "adapter_promoted"
+    assert audit[-1]["previous_adapter_id"] == active_a
+    assert audit[-1]["adapter_id"] == manifest["adapter_id"]
+    assert obs_loop.validate_adapter_registry(registry)["valid"] is True
+    # Frozen eval export is deterministic: same bytes as the seed export of the package.
+    assert (eval_dir / "eval_set.jsonl").read_bytes() == (
+        seed_info["eval_seed_dir"] / "eval_set.jsonl"
+    ).read_bytes()
+    assert (eval_dir / "eval_set_manifest.json").read_bytes() == (
+        seed_info["eval_seed_dir"] / "eval_set_manifest.json"
+    ).read_bytes()
+
+    out_snapshot = _training_pipeline_snapshot(out)
+    registry_snapshot = _training_pipeline_snapshot(registry)
+    invocation_lines = invocation_log.read_text(encoding="utf-8").splitlines()
+    assert invocation_lines.count("trainer") == 1
+    assert invocation_lines.count("evaluator") == 1
+
+    # Idempotent re-run on the same OUT: unchanged=true and nothing rewritten.
+    rerun = _training_pipeline_cli(repo_root, args)
+    assert rerun.returncode == 0, rerun.stderr
+    rerun_doc = json.loads(rerun.stdout)
+    assert rerun_doc["unchanged"] is True
+    assert {key: value for key, value in rerun_doc.items() if key != "unchanged"} == manifest
+    assert _training_pipeline_snapshot(out) == out_snapshot
+    assert _training_pipeline_snapshot(registry) == registry_snapshot
+    assert invocation_log.read_text(encoding="utf-8").splitlines() == invocation_lines
+
+
+def test_training_pipeline_eval_set_export_reuse_mismatch_and_tamper(tmp_path):
+    import shlex
+    import shutil
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _training_pipeline_fixture(tmp_path)
+    package_dir = fixture["package_dir"]
+    registry = fixture["registry"]
+    config = fixture["config"]
+    gate_pass = fixture["gate_pass"]
+    trainer_cmd = fixture["trainer_cmd"]
+    evaluator_cmd = fixture["evaluator_cmd"]
+    eval_dir = tmp_path / "eval-shared"
+    registry_seed_backup = tmp_path / "registry-seed-backup"
+    shutil.copytree(registry, registry_seed_backup)
+
+    out1 = tmp_path / "out-1"
+    args1 = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out1,
+    )
+    result1 = _training_pipeline_cli(repo_root, args1)
+    assert result1.returncode == 0, result1.stderr
+    manifest1 = json.loads((out1 / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert manifest1["stages"]["eval_set"]["status"] == "exported"
+    assert manifest1["status"] == "completed"
+    eval_tree = _training_pipeline_tree(eval_dir)
+    assert set(eval_tree) == {"eval_set.jsonl", "eval_set_manifest.json"}
+
+    # Existing DIR for the same package: validated, bytes untouched, same input binding.
+    # Restore the seeded registry to its pre-OUT1 state at the same path (same registry_dir input).
+    shutil.rmtree(registry)
+    shutil.copytree(registry_seed_backup, registry)
+    out2 = tmp_path / "out-2"
+    args2 = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out2,
+    )
+    result2 = _training_pipeline_cli(repo_root, args2)
+    assert result2.returncode == 0, result2.stderr
+    manifest2 = json.loads((out2 / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert manifest2["status"] == "completed"
+    assert manifest2["stages"]["eval_set"]["status"] == "validated"
+    assert manifest2["pipeline_id"] == manifest1["pipeline_id"]
+    assert manifest2["input_digest"] == manifest1["input_digest"]
+    assert manifest2["eval_set_digest"] == manifest1["eval_set_digest"]
+    assert manifest2["stages"]["eval_set"]["digest"] == manifest1["stages"]["eval_set"]["digest"]
+    assert manifest2["stages"]["eval_set"]["dir"] == str(eval_dir.resolve())
+    assert manifest2["active_before"]["adapter_id"] == fixture["seed_info"]["active_id"]
+    assert manifest2["active_after"]["adapter_id"] == manifest2["adapter_id"]
+    assert _training_pipeline_tree(eval_dir) == eval_tree
+
+    # EVAL_SET_PACKAGE_MISMATCH: foreign ownership is refused without touching DIR or registry.
+    eval_foreign = tmp_path / "eval-foreign"
+    shutil.copytree(eval_dir, eval_foreign)
+    foreign_manifest_path = eval_foreign / "eval_set_manifest.json"
+    foreign_doc = json.loads(foreign_manifest_path.read_text(encoding="utf-8"))
+    foreign_doc["package_id"] = "obs-pkg-foreign-owner"
+    foreign_manifest_path.write_text(
+        json.dumps(foreign_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    foreign_snapshot = _training_pipeline_snapshot(eval_foreign)
+    registry_snapshot = _training_pipeline_snapshot(registry)
+    out3 = tmp_path / "out-3"
+    args3 = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_foreign,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out3,
+    )
+    result3 = _training_pipeline_cli(repo_root, args3)
+    assert result3.returncode == 1
+    error3 = _training_pipeline_parse_error(result3.stderr)
+    assert error3 is not None and error3["code"] == "EVAL_SET_PACKAGE_MISMATCH"
+    manifest3 = json.loads((out3 / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert manifest3["status"] == "failed"
+    assert manifest3["failed_stage"] == "eval_set"
+    assert manifest3["error"]["code"] == "EVAL_SET_PACKAGE_MISMATCH"
+    assert manifest3["error"]["details"]["mismatched"] == ["package_id"]
+    assert manifest3["stages"]["prepare"]["status"] == "completed"
+    assert manifest3["stages"]["train"]["status"] == "completed"
+    assert manifest3["stages"]["eval_set"]["status"] == "failed"
+    assert manifest3["stages"]["eval_set"]["digest"] is None
+    assert manifest3["stages"]["eval_set"]["dir"] == str(eval_foreign.resolve())
+    for later in ("eval", "gate"):
+        assert manifest3["stages"][later] == {"status": "pending", "dir": None, "digest": None}
+    assert not (out3 / "eval").exists()
+    assert not (out3 / "gate").exists()
+    assert _training_pipeline_snapshot(eval_foreign) == foreign_snapshot
+    assert _training_pipeline_snapshot(registry) == registry_snapshot
+
+    # Tampered eval set content: validate-eval-set fails closed without overwriting DIR.
+    eval_tampered = tmp_path / "eval-tampered"
+    shutil.copytree(eval_dir, eval_tampered)
+    rows = (eval_tampered / "eval_set.jsonl").read_text(encoding="utf-8").splitlines()
+    row_doc = json.loads(rows[0])
+    row_doc["response"] = "tampered-response"
+    rows[0] = json.dumps(row_doc, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    (eval_tampered / "eval_set.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    tampered_snapshot = _training_pipeline_snapshot(eval_tampered)
+    out4 = tmp_path / "out-4"
+    args4 = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_tampered,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out4,
+    )
+    result4 = _training_pipeline_cli(repo_root, args4)
+    assert result4.returncode == 1
+    manifest4 = json.loads((out4 / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert manifest4["status"] == "failed"
+    assert manifest4["failed_stage"] == "eval_set"
+    assert manifest4["error"]["code"] in {"EVAL_SET_INVALID", "EVAL_SET_LEAKAGE"}
+    assert "failed_checks" in manifest4["error"]["details"]
+    assert "errors" in manifest4["error"]["details"]
+    assert manifest4["stages"]["eval_set"]["status"] == "failed"
+    assert manifest4["stages"]["eval_set"]["digest"] is None
+    assert not (out4 / "eval").exists() and not (out4 / "gate").exists()
+    assert _training_pipeline_snapshot(eval_tampered) == tampered_snapshot
+    assert _training_pipeline_snapshot(registry) == registry_snapshot
+
+
+def test_training_pipeline_fail_fast_trainer_evaluator_and_resume(tmp_path):
+    import shlex
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    gate_pass = _training_pipeline_gate_config(tmp_path / "gate-pass.json")
+    seed_info = _training_pipeline_seed_registry(tmp_path, package_dir, gate_pass_path=gate_pass)
+    registry = seed_info["registry"]
+    active_a = seed_info["active_id"]
+    config = _training_pipeline_config(tmp_path / "config-main.json", seed=42)
+    trainer_control = tmp_path / "trainer-control.json"
+    evaluator_control = tmp_path / "evaluator-control.json"
+    trainer = _training_pipeline_trainer_script(tmp_path, control_path=trainer_control)
+    evaluator = _training_pipeline_evaluator_script(tmp_path, control_path=evaluator_control)
+    trainer_cmd = shlex.join([sys.executable, str(trainer)])
+    evaluator_cmd = shlex.join([sys.executable, str(evaluator)])
+    registry_snapshot = _training_pipeline_snapshot(registry)
+
+    # 1. Trainer exits non-zero: fail-fast at train, no later artifacts, registry untouched.
+    _training_pipeline_control(trainer_control, mode="fail", exit_code=3)
+    eval_dir = tmp_path / "eval-fail"
+    out = tmp_path / "out-resume"
+    args = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out,
+    )
+    failed = _training_pipeline_cli(repo_root, args)
+    assert failed.returncode == 1
+    failed_manifest = json.loads((out / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert failed_manifest["status"] == "failed"
+    assert failed_manifest["failed_stage"] == "train"
+    assert failed_manifest["error"]["code"] == "TRAINER_FAILED"
+    assert failed_manifest["error"]["details"]["exit_code"] == 3
+    assert failed_manifest["stages"]["prepare"]["status"] == "completed"
+    assert _training_pipeline_sha_hex(failed_manifest["stages"]["prepare"]["digest"])
+    assert failed_manifest["stages"]["train"]["status"] == "failed"
+    assert failed_manifest["stages"]["train"]["digest"] is None
+    assert failed_manifest["stages"]["train"]["dir"] == str((out / "train").resolve())
+    for stage in ("eval_set", "eval", "gate"):
+        assert failed_manifest["stages"][stage] == {"status": "pending", "dir": None, "digest": None}
+    assert failed_manifest["run_id"] is None and failed_manifest["adapter_id"] is None
+    assert failed_manifest["eval_set_digest"] is None and failed_manifest["gate_id"] is None
+    assert failed_manifest["active_before"] is None and failed_manifest["active_after"] is None
+    failed_job = json.loads((out / "prepare" / "training_job.json").read_text(encoding="utf-8"))
+    assert failed_manifest["package_id"] == failed_job["package"]["package_id"]
+    assert _training_pipeline_parse_error(failed.stderr)["code"] == "TRAINER_FAILED"
+    assert not (out / "train" / "training_run.json").exists()
+    assert not (out / "eval").exists() and not (out / "gate").exists()
+    assert not eval_dir.exists()
+    assert _training_pipeline_snapshot(registry) == registry_snapshot
+    prepare_before = _training_pipeline_snapshot(out)["prepare/training_job.json"]
+    failed_pipeline_id = failed_manifest["pipeline_id"]
+
+    # 2. Resume with the same inputs after the trainer recovers: prepare is reused.
+    _training_pipeline_control(trainer_control, mode="ok", exit_code=None)
+    resumed = _training_pipeline_cli(repo_root, args)
+    assert resumed.returncode == 0, resumed.stderr
+    resumed_doc = json.loads(resumed.stdout)
+    assert resumed_doc["unchanged"] is False
+    resumed_manifest = json.loads((out / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert resumed_manifest["status"] == "completed"
+    assert resumed_manifest["pipeline_id"] == failed_pipeline_id
+    assert resumed_manifest["stages"]["train"]["status"] == "completed"
+    assert _training_pipeline_snapshot(out)["prepare/training_job.json"] == prepare_before
+    assert eval_dir.exists()
+    for stage, names in _training_pipeline_stage_files().items():
+        stage_dir = eval_dir if stage == "eval_set" else out / stage
+        assert resumed_manifest["stages"][stage]["digest"] == _training_pipeline_expected_stage_digest(
+            stage_dir, names
+        )
+    assert resumed_manifest["active_before"]["adapter_id"] == active_a
+    assert resumed_manifest["active_after"]["adapter_id"] == resumed_manifest["adapter_id"] != active_a
+    audit = [
+        json.loads(line)
+        for line in (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [event["seq"] for event in audit] == list(range(1, len(audit) + 1))
+    promoted = [event for event in audit if event["event"] == "adapter_promoted"]
+    assert len(promoted) == 1 and promoted[0]["previous_adapter_id"] == active_a
+    adapter_records = sorted((registry / "adapters").glob("*.json"))
+    assert len(adapter_records) == 2  # seed A + pipeline adapter, no duplicates
+    assert obs_loop.validate_adapter_registry(registry)["valid"] is True
+    out_snapshot = _training_pipeline_snapshot(out)
+    registry_after_success = _training_pipeline_snapshot(registry)
+
+    # Successful re-run is unchanged and writes nothing.
+    unchanged = _training_pipeline_cli(repo_root, args)
+    assert unchanged.returncode == 0, unchanged.stderr
+    assert json.loads(unchanged.stdout)["unchanged"] is True
+    assert _training_pipeline_snapshot(out) == out_snapshot
+    assert _training_pipeline_snapshot(registry) == registry_after_success
+
+    # 3. Evaluator exits non-zero: fail-fast at eval, no gate artifacts, registry untouched.
+    _training_pipeline_control(evaluator_control, mode="fail", exit_code=4)
+    config_eval = _training_pipeline_config(tmp_path / "config-eval.json", seed=43)
+    eval_dir2 = tmp_path / "eval-fail-2"
+    out2 = tmp_path / "out-eval-fail"
+    args2 = _training_pipeline_run_args(
+        package_dir,
+        config=config_eval,
+        eval_set=eval_dir2,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out2,
+    )
+    eval_failed = _training_pipeline_cli(repo_root, args2)
+    assert eval_failed.returncode == 1
+    eval_failed_manifest = json.loads((out2 / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert eval_failed_manifest["status"] == "failed"
+    assert eval_failed_manifest["failed_stage"] == "eval"
+    assert eval_failed_manifest["error"]["code"] == "EVALUATOR_FAILED"
+    assert eval_failed_manifest["error"]["details"]["exit_code"] == 4
+    assert eval_failed_manifest["stages"]["prepare"]["status"] == "completed"
+    assert eval_failed_manifest["stages"]["train"]["status"] == "completed"
+    assert eval_failed_manifest["stages"]["eval_set"]["status"] in {"exported", "validated"}
+    assert eval_failed_manifest["stages"]["eval"]["status"] == "failed"
+    assert eval_failed_manifest["stages"]["eval"]["digest"] is None
+    assert eval_failed_manifest["stages"]["gate"] == {"status": "pending", "dir": None, "digest": None}
+    assert eval_failed_manifest["report_id"] is None and eval_failed_manifest["gate_id"] is None
+    assert not (out2 / "eval" / "eval_run.json").exists()
+    assert not (out2 / "eval" / "eval_report.json").exists()
+    assert not (out2 / "gate").exists()
+    assert _training_pipeline_snapshot(registry) == registry_after_success
+
+    # Resume after evaluator recovers: prior stages reused, exactly one new audit/record.
+    _training_pipeline_control(evaluator_control, mode="ok", exit_code=None)
+    trainer_before = _training_pipeline_snapshot(out2)["train/training_run.json"]
+    eval_dir2_before = _training_pipeline_snapshot(eval_dir2)
+    eval_resumed = _training_pipeline_cli(repo_root, args2)
+    assert eval_resumed.returncode == 0, eval_resumed.stderr
+    assert json.loads(eval_resumed.stdout)["unchanged"] is False
+    eval_resumed_manifest = json.loads((out2 / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert eval_resumed_manifest["status"] == "completed"
+    assert _training_pipeline_snapshot(out2)["train/training_run.json"] == trainer_before
+    assert _training_pipeline_snapshot(eval_dir2) == eval_dir2_before
+    audit_after_resume = [
+        json.loads(line)
+        for line in (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(audit_after_resume) == len(audit) + 1
+    assert [event["seq"] for event in audit_after_resume] == list(range(1, len(audit_after_resume) + 1))
+    assert audit_after_resume[-1]["event"] == "adapter_promoted"
+    assert audit_after_resume[-1]["previous_adapter_id"] == resumed_manifest["adapter_id"]
+    assert audit_after_resume[-1]["adapter_id"] == eval_resumed_manifest["adapter_id"]
+    assert len(sorted((registry / "adapters").glob("*.json"))) == 3
+    assert obs_loop.validate_adapter_registry(registry)["valid"] is True
+
+
+def test_training_pipeline_gate_blocked_keeps_active_and_audits_once(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _training_pipeline_fixture(tmp_path)
+    package_dir = fixture["package_dir"]
+    registry = fixture["registry"]
+    seed_info = fixture["seed_info"]
+    active_a = seed_info["active_id"]
+    config = fixture["config"]
+    trainer_cmd = fixture["trainer_cmd"]
+    evaluator_cmd = fixture["evaluator_cmd"]
+    gate_blocked = _training_pipeline_gate_config(tmp_path / "gate-block.json", min_accuracy=1.5)
+
+    eval_dir = tmp_path / "eval-blocked"
+    out = tmp_path / "out-blocked"
+    args = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_blocked,
+        registry=registry,
+        out=out,
+    )
+    blocked = _training_pipeline_cli(repo_root, args)
+    assert blocked.returncode == 1
+    doc = json.loads(blocked.stdout)
+    assert doc["unchanged"] is False
+    manifest = json.loads((out / "pipeline_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "gate_blocked"
+    assert manifest["failed_stage"] is None and manifest["error"] is None
+    assert manifest["stages"]["prepare"]["status"] == "completed"
+    assert manifest["stages"]["train"]["status"] == "completed"
+    assert manifest["stages"]["eval"]["status"] == "completed"
+    assert manifest["stages"]["gate"]["status"] == "blocked"
+    assert _training_pipeline_sha_hex(manifest["stages"]["gate"]["digest"])
+    assert manifest["active_before"]["adapter_id"] == active_a
+    assert manifest["active_after"] == manifest["active_before"]
+    gate_result = json.loads((out / "gate" / "gate_result.json").read_text(encoding="utf-8"))
+    assert gate_result["passed"] is False
+    assert gate_result["reasons"]
+    assert manifest["gate_id"] == gate_result["gate_id"]
+    stderr_error = _training_pipeline_parse_error(blocked.stderr)
+    assert stderr_error["code"] == "GATE_BLOCKED"
+    assert stderr_error["details"]["gate_id"] == manifest["gate_id"]
+    active_doc = json.loads((registry / "active.json").read_text(encoding="utf-8"))
+    assert active_doc["adapter_id"] == active_a
+    audit = [
+        json.loads(line)
+        for line in (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [event["seq"] for event in audit] == list(range(1, len(audit) + 1))
+    blocked_events = [
+        event
+        for event in audit
+        if event["event"] == "promotion_blocked" and event.get("gate_id") == manifest["gate_id"]
+    ]
+    assert len(blocked_events) == 1
+
+    out_snapshot = _training_pipeline_snapshot(out)
+    registry_snapshot = _training_pipeline_snapshot(registry)
+    rerun = _training_pipeline_cli(repo_root, args)
+    assert rerun.returncode == 1
+    rerun_doc = json.loads(rerun.stdout)
+    assert rerun_doc["unchanged"] is True
+    assert {key: value for key, value in rerun_doc.items() if key != "unchanged"} == manifest
+    assert _training_pipeline_snapshot(out) == out_snapshot
+    assert _training_pipeline_snapshot(registry) == registry_snapshot
+    audit_after = [
+        json.loads(line)
+        for line in (registry / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert audit_after == audit
+    blocked_after = [
+        event
+        for event in audit_after
+        if event["event"] == "promotion_blocked" and event.get("gate_id") == manifest["gate_id"]
+    ]
+    assert len(blocked_after) == 1
+
+
+def test_training_pipeline_input_change_tamper_and_manifest_invalid(tmp_path):
+    import shutil
+
+    repo_root = Path(__file__).resolve().parents[1]
+    fixture = _training_pipeline_fixture(tmp_path)
+    package_dir = fixture["package_dir"]
+    registry = fixture["registry"]
+    config = fixture["config"]
+    gate_pass = fixture["gate_pass"]
+    trainer_cmd = fixture["trainer_cmd"]
+    evaluator_cmd = fixture["evaluator_cmd"]
+    eval_dir = tmp_path / "eval-main"
+    out = tmp_path / "out-main"
+    args = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out,
+    )
+    first = _training_pipeline_cli(repo_root, args)
+    assert first.returncode == 0, first.stderr
+    out_snapshot = _training_pipeline_snapshot(out)
+    registry_snapshot = _training_pipeline_snapshot(registry)
+    eval_snapshot = _training_pipeline_snapshot(eval_dir)
+    manifest_path = out / "pipeline_manifest.json"
+    manifest_bytes = manifest_path.read_bytes()
+
+    def _assert_rejected(result, code, expected_rc=1):
+        assert result.returncode == expected_rc
+        error = _training_pipeline_parse_error(result.stderr)
+        assert error is not None, result.stderr
+        assert error["code"] == code, error
+
+    # Changed input (config seed): PIPELINE_INPUT_CHANGED without overwriting anything.
+    config_changed = _training_pipeline_config(tmp_path / "config-changed.json", seed=99)
+    changed_args = _training_pipeline_run_args(
+        package_dir,
+        config=config_changed,
+        eval_set=eval_dir,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out,
+    )
+    changed = _training_pipeline_cli(repo_root, changed_args)
+    _assert_rejected(changed, "PIPELINE_INPUT_CHANGED")
+    assert changed.stdout.strip() == ""
+    assert _training_pipeline_snapshot(out) == out_snapshot
+    assert _training_pipeline_snapshot(registry) == registry_snapshot
+    assert _training_pipeline_snapshot(eval_dir) == eval_snapshot
+
+    # Tampered stage artifacts: PIPELINE_ARTIFACT_TAMPERED without overwriting anything.
+    tamper_cases = [
+        ("eval/eval_report.json", b"\n"),
+        ("train/training_run.json", b" "),
+        ("train/adapter/weights.bin", b"!"),
+    ]
+    for relative, suffix in tamper_cases:
+        target = out / relative
+        original = target.read_bytes()
+        original_times = target.stat()
+        try:
+            target.write_bytes(original + suffix)
+            tampered_snapshot = _training_pipeline_snapshot(out)
+            tampered = _training_pipeline_cli(repo_root, args)
+            _assert_rejected(tampered, "PIPELINE_ARTIFACT_TAMPERED")
+            assert tampered.stdout.strip() == ""
+            assert manifest_path.read_bytes() == manifest_bytes
+            assert _training_pipeline_snapshot(out) == tampered_snapshot
+            assert _training_pipeline_snapshot(registry) == registry_snapshot
+        finally:
+            target.write_bytes(original)
+            os.utime(target, ns=(original_times.st_atime_ns, original_times.st_mtime_ns))
+    assert _training_pipeline_snapshot(out) == out_snapshot
+
+    # Invalid existing manifest: PIPELINE_MANIFEST_INVALID without overwriting the file.
+    manifest_times = manifest_path.stat()
+    for bad_manifest in (b"{not-json", json.dumps({"schema": "other.v1"}).encode("utf-8")):
+        try:
+            manifest_path.write_bytes(bad_manifest)
+            invalid = _training_pipeline_cli(repo_root, args)
+            _assert_rejected(invalid, "PIPELINE_MANIFEST_INVALID")
+            assert manifest_path.read_bytes() == bad_manifest
+            assert _training_pipeline_snapshot(registry) == registry_snapshot
+        finally:
+            manifest_path.write_bytes(manifest_bytes)
+            os.utime(manifest_path, ns=(manifest_times.st_atime_ns, manifest_times.st_mtime_ns))
+    assert _training_pipeline_snapshot(out) == out_snapshot
+
+    # Tampered package: PACKAGE_INVALID on re-run, OUT and registry untouched.
+    pkg_copy = tmp_path / "pkg-copy"
+    shutil.copytree(package_dir, pkg_copy)
+    registry_d = tmp_path / "registry-d"
+    eval_dir_d = tmp_path / "eval-d"
+    out_d = tmp_path / "out-d"
+    args_d = _training_pipeline_run_args(
+        pkg_copy,
+        config=config,
+        eval_set=eval_dir_d,
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry_d,
+        out=out_d,
+    )
+    seeded = _training_pipeline_cli(repo_root, args_d)
+    assert seeded.returncode == 0, seeded.stderr
+    out_d_snapshot = _training_pipeline_snapshot(out_d)
+    registry_d_snapshot = _training_pipeline_snapshot(registry_d)
+    split_path = pkg_copy / "splits" / "test.jsonl"
+    split_path.write_bytes(split_path.read_bytes() + b'{"tampered": true}\n')
+    tampered_pkg = _training_pipeline_cli(repo_root, args_d)
+    _assert_rejected(tampered_pkg, "PACKAGE_INVALID")
+    assert tampered_pkg.stdout.strip() == ""
+    assert _training_pipeline_snapshot(out_d) == out_d_snapshot
+    assert _training_pipeline_snapshot(registry_d) == registry_d_snapshot
+
+
+def test_training_pipeline_preflight_validation_order_and_exit_codes(tmp_path):
+    import shlex
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    package_dir = _heldout_eval_write_package(tmp_path / "pkg", _heldout_eval_default_splits())
+    gate_pass = _training_pipeline_gate_config(tmp_path / "gate-pass.json")
+    config = _training_pipeline_config(tmp_path / "config-main.json", seed=42)
+    trainer = _training_pipeline_trainer_script(tmp_path)
+    evaluator = _training_pipeline_evaluator_script(tmp_path)
+    trainer_cmd = shlex.join([sys.executable, str(trainer)])
+    evaluator_cmd = shlex.join([sys.executable, str(evaluator)])
+    registry = tmp_path / "registry"
+    out = tmp_path / "out-preflight"
+    base = _training_pipeline_run_args(
+        package_dir,
+        config=config,
+        eval_set=tmp_path / "eval-preflight",
+        trainer_cmd=trainer_cmd,
+        evaluator_cmd=evaluator_cmd,
+        gate=gate_pass,
+        registry=registry,
+        out=out,
+    )
+
+    def _assert_preflight_failure(result, code, expected_rc):
+        assert result.returncode == expected_rc, (result.returncode, result.stderr)
+        assert result.stdout.strip() == ""
+        error = _training_pipeline_parse_error(result.stderr)
+        assert error is not None and error["code"] == code, (error, result.stderr)
+        assert not out.exists()
+        assert not registry.exists()
+
+    # argparse usage error: missing required option / unknown option -> exit 2, no files.
+    missing_gate = []
+    skip_next = False
+    for token in base:
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--gate":
+            skip_next = True
+            continue
+        missing_gate.append(token)
+    result = _training_pipeline_cli(repo_root, missing_gate)
+    assert result.returncode == 2 and result.stdout.strip() == ""
+    assert not out.exists()
+    result = _training_pipeline_cli(repo_root, [*base, "--unknown-flag", "x"])
+    assert result.returncode == 2 and result.stdout.strip() == ""
+    assert not out.exists()
+
+    # CONFIG_INVALID (exit 2) wins over a bad gate and bad commands.
+    missing_config = tmp_path / "does-not-exist" / "config.json"
+    result = _training_pipeline_cli(
+        repo_root,
+        _training_pipeline_run_args(
+            package_dir,
+            config=missing_config,
+            eval_set=tmp_path / "eval-preflight",
+            trainer_cmd="   ",
+            evaluator_cmd=evaluator_cmd,
+            gate=tmp_path / "missing-gate.json",
+            registry=registry,
+            out=out,
+        ),
+    )
+    _assert_preflight_failure(result, "CONFIG_INVALID", 2)
+    bad_config = tmp_path / "bad-config.json"
+    bad_config.write_text("{not-json", encoding="utf-8")
+    result = _training_pipeline_cli(
+        repo_root,
+        _training_pipeline_run_args(
+            package_dir,
+            config=bad_config,
+            eval_set=tmp_path / "eval-preflight",
+            trainer_cmd=trainer_cmd,
+            evaluator_cmd=evaluator_cmd,
+            gate=gate_pass,
+            registry=registry,
+            out=out,
+        ),
+    )
+    _assert_preflight_failure(result, "CONFIG_INVALID", 2)
+
+    # GATE_CONFIG_INVALID (exit 2) wins over bad commands and bad package.
+    bad_gate = tmp_path / "bad-gate.json"
+    bad_gate.write_text("[]\n", encoding="utf-8")
+    result = _training_pipeline_cli(
+        repo_root,
+        _training_pipeline_run_args(
+            tmp_path / "missing-package",
+            config=config,
+            eval_set=tmp_path / "eval-preflight",
+            trainer_cmd="",
+            evaluator_cmd=evaluator_cmd,
+            gate=bad_gate,
+            registry=registry,
+            out=out,
+        ),
+    )
+    _assert_preflight_failure(result, "GATE_CONFIG_INVALID", 2)
+    semantic_gate = tmp_path / "semantic-gate.json"
+    semantic_gate.write_text(json.dumps({"metrics": {"accuracy": "high"}}), encoding="utf-8")
+    result = _training_pipeline_cli(
+        repo_root,
+        _training_pipeline_run_args(
+            package_dir,
+            config=config,
+            eval_set=tmp_path / "eval-preflight",
+            trainer_cmd=trainer_cmd,
+            evaluator_cmd=evaluator_cmd,
+            gate=semantic_gate,
+            registry=registry,
+            out=out,
+        ),
+    )
+    _assert_preflight_failure(result, "GATE_CONFIG_INVALID", 2)
+
+    # USAGE (exit 2) for empty/unparseable commands wins over a missing package.
+    for trainer_value, evaluator_value in (
+        ("   ", evaluator_cmd),
+        (trainer_cmd, ""),
+        ('python "unterminated', evaluator_cmd),
+    ):
+        result = _training_pipeline_cli(
+            repo_root,
+            _training_pipeline_run_args(
+                tmp_path / "missing-package",
+                config=config,
+                eval_set=tmp_path / "eval-preflight",
+                trainer_cmd=trainer_value,
+                evaluator_cmd=evaluator_value,
+                gate=gate_pass,
+                registry=registry,
+                out=out,
+            ),
+        )
+        _assert_preflight_failure(result, "USAGE", 2)
+
+    # Package admission failures (exit 1): missing and not-ready packages.
+    result = _training_pipeline_cli(
+        repo_root,
+        _training_pipeline_run_args(
+            tmp_path / "missing-package",
+            config=config,
+            eval_set=tmp_path / "eval-preflight",
+            trainer_cmd=trainer_cmd,
+            evaluator_cmd=evaluator_cmd,
+            gate=gate_pass,
+            registry=registry,
+            out=out,
+        ),
+    )
+    _assert_preflight_failure(result, "PACKAGE_MISSING", 1)
+    not_ready_pkg = _heldout_eval_write_package(
+        tmp_path / "pkg-not-ready", _heldout_eval_default_splits(), readiness="draft"
+    )
+    result = _training_pipeline_cli(
+        repo_root,
+        _training_pipeline_run_args(
+            not_ready_pkg,
+            config=config,
+            eval_set=tmp_path / "eval-preflight",
+            trainer_cmd=trainer_cmd,
+            evaluator_cmd=evaluator_cmd,
+            gate=gate_pass,
+            registry=registry,
+            out=out,
+        ),
+    )
+    _assert_preflight_failure(result, "PACKAGE_NOT_READY", 1)
+
+# ---------------------------------------------------------------------------
+# Multi-report eval robustness (eval suite + stability gate)
+# ---------------------------------------------------------------------------
+
+
+def _eval_robustness_cli(*args, repo_root=None):
+    import subprocess
+    import sys
+
+    repo_root = repo_root or Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [sys.executable, "scripts/bench_obs.py", *[str(item) for item in args]],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _eval_robustness_canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _eval_robustness_sha(value):
+    return hashlib.sha256(_eval_robustness_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _eval_robustness_ability_key(row):
+    ability_id = row["ability_id"]
+    version = row.get("ability_version")
+    if version is None or (isinstance(version, str) and not version.strip()):
+        return ability_id
+    return f"{ability_id}@{version}"
+
+
+def _eval_robustness_build_reports(tmp_path, fixture, weights, *, name="r", omit_ability=None):
+    eval_dir = Path(fixture["eval_dir"])
+    rows = [
+        json.loads(line)
+        for line in (eval_dir / "eval_set.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    report_paths = []
+    for index, weight in enumerate(weights):
+        payloads = []
+        for row in rows:
+            ability = _eval_robustness_ability_key(row)
+            if omit_ability is not None and ability == omit_ability:
+                continue
+            payloads.append({"sample_key": row["sample_key"], "metrics": {"accuracy": weight}})
+        results_path = tmp_path / f"{name}-{index}-results.jsonl"
+        results_path.write_text(
+            "".join(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
+                for payload in payloads
+            ),
+            encoding="utf-8",
+        )
+        report_path = tmp_path / f"{name}-{index}-report.json"
+        obs_loop.build_eval_report(
+            fixture["run_dir"], fixture["eval_dir"], results_path, report_path
+        )
+        report_paths.append(report_path)
+    return report_paths
+
+
+def _eval_robustness_make_suite(tmp_path, fixture, weights, *, name="suite", omit_ability=None):
+    report_paths = _eval_robustness_build_reports(
+        tmp_path, fixture, weights, name=name, omit_ability=omit_ability
+    )
+    out_dir = tmp_path / f"{name}-out"
+    obs_loop.aggregate_eval_reports(
+        fixture["run_dir"], fixture["eval_dir"], report_paths, out_dir
+    )
+    return {
+        "report_paths": report_paths,
+        "suite_path": out_dir / "eval_suite.json",
+        "suite": json.loads((out_dir / "eval_suite.json").read_text(encoding="utf-8")),
+    }
+
+
+def _eval_robustness_write_gate(tmp_path, name, config):
+    path = tmp_path / f"{name}.json"
+    path.write_text(
+        json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def _eval_robustness_resign_suite(suite, **updates):
+    doc = json.loads(json.dumps(suite))
+    doc.update(updates)
+    body = {
+        key: value for key, value in doc.items() if key not in ("suite_id", "suite_digest")
+    }
+    suite_id, suite_digest = obs_loop._eval_suite_identity(body)
+    doc["suite_id"] = suite_id
+    doc["suite_digest"] = suite_digest
+    return doc
+
+
+def _eval_robustness_audit(registry):
+    path = Path(registry) / "audit.jsonl"
+    if not path.exists():
+        return []
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _eval_robustness_copy_tree(src, dst):
+    import shutil
+
+    shutil.copytree(src, dst)
+    return Path(dst)
+
+
+def test_eval_robustness_aggregate_suite_stats_determinism_and_missing(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    report_paths = _eval_robustness_build_reports(tmp_path, fx, [0.7, 0.8, 0.9], name="full")
+    report_docs = [json.loads(path.read_text(encoding="utf-8")) for path in report_paths]
+
+    out_a = tmp_path / "suite-a"
+    out_b = tmp_path / "suite-b"
+    res_a = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        *report_paths,
+        "--out",
+        out_a,
+        repo_root=repo_root,
+    )
+    assert res_a.returncode == 0, res_a.stderr
+    payload_a = json.loads(res_a.stdout)
+    suite_path_a = out_a / "eval_suite.json"
+    assert payload_a["suite_path"] == str(suite_path_a.resolve())
+    raw_a = suite_path_a.read_bytes()
+    suite_a = json.loads(raw_a.decode("utf-8"))
+    assert {key: value for key, value in payload_a.items() if key != "suite_path"} == suite_a
+
+    res_b = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        report_paths[2],
+        report_paths[0],
+        report_paths[1],
+        "--out",
+        out_b,
+        repo_root=repo_root,
+    )
+    assert res_b.returncode == 0, res_b.stderr
+    raw_b = (out_b / "eval_suite.json").read_bytes()
+    assert raw_b == raw_a
+
+    assert suite_a["schema"] == obs_loop.EVAL_SUITE_SCHEMA
+    assert set(suite_a.keys()) == set(obs_loop.EVAL_SUITE_TOP_LEVEL_KEYS)
+    assert len(suite_a) == 17
+    assert suite_a["report_count"] == 3
+    assert suite_a["sample_count"] == 3
+    run_doc = fx["run_doc"]
+    assert suite_a["run_id"] == run_doc["run_id"]
+    assert suite_a["job_id"] == run_doc["job_id"]
+    assert suite_a["adapter_id"] == run_doc["adapter"]["adapter_id"]
+    assert suite_a["adapter_digest"] == run_doc["adapter"]["adapter_digest"]
+    assert suite_a["package_id"] == run_doc["package"]["package_id"]
+    assert suite_a["dataset_id"] == run_doc["package"]["dataset_id"]
+    assert suite_a["package_manifest_sha256"] == run_doc["package"]["package_manifest_sha256"]
+    first_report = report_docs[0]
+    assert suite_a["eval_set_digest"] == first_report["eval_set"]["digest"]
+    assert suite_a["eval_set_manifest_sha256"] == first_report["eval_set"]["manifest_sha256"]
+
+    report_ids = [item["report_id"] for item in suite_a["reports"]]
+    assert report_ids == sorted(report_ids)
+    digest_by_id = {doc["report_id"]: _eval_robustness_sha(doc) for doc in report_docs}
+    for item in suite_a["reports"]:
+        assert set(item.keys()) == set(obs_loop.EVAL_SUITE_REPORT_KEYS)
+        assert item["report_digest"] == digest_by_id[item["report_id"]]
+        assert item["sample_count"] == 3
+        assert item["result_count"] == 3
+        assert item["missing_sample_count"] == 0
+        assert item["missing_sample_keys"] == []
+
+    body = {key: value for key, value in suite_a.items() if key not in ("suite_id", "suite_digest")}
+    expected_suite_id = (
+        "obs-suite-"
+        + hashlib.sha256(_eval_robustness_canonical(body).encode("utf-8")).hexdigest()[:16]
+    )
+    assert suite_a["suite_id"] == expected_suite_id
+    expected_digest = hashlib.sha256(
+        _eval_robustness_canonical({**body, "suite_id": expected_suite_id}).encode("utf-8")
+    ).hexdigest()
+    assert suite_a["suite_digest"] == expected_digest
+
+    raw_text = raw_a.decode("utf-8")
+    assert str(tmp_path) not in raw_text
+    assert "timestamp" not in raw_text
+    assert "generated_at" not in suite_a
+
+    ability_names = ["ability-alpha@1.0.0", "local-ops-smoke@1.0.0", "local-ops-smoke@1.0.1"]
+    assert sorted(suite_a["overall"].keys()) == ["accuracy"]
+    assert sorted(suite_a["by_ability"].keys()) == ability_names
+    expected_stat_keys = set(obs_loop.EVAL_SUITE_STAT_KEYS)
+    for scope_stats in [
+        suite_a["overall"]["accuracy"],
+        *[suite_a["by_ability"][ability]["metrics"]["accuracy"] for ability in ability_names],
+    ]:
+        assert set(scope_stats.keys()) == expected_stat_keys
+        assert scope_stats["n_reports"] == 3
+        assert scope_stats["mean"] == 0.8
+        assert scope_stats["sample_stddev"] == 0.1
+        assert scope_stats["ci_low"] == 0.686839
+        assert scope_stats["ci_high"] == 0.913161
+        assert scope_stats["missing"] == 0
+        assert scope_stats["null"] == 0
+        assert scope_stats["absent"] == 0
+    assert suite_a["overall"]["accuracy"]["n"] == 9
+    for ability in ability_names:
+        assert suite_a["by_ability"][ability]["samples"] == 1
+        assert suite_a["by_ability"][ability]["metrics"]["accuracy"]["n"] == 3
+
+    fx_missing = _eval_runner_fixture(tmp_path / "fx-missing", seed=42)
+    omitted_ability = "local-ops-smoke@1.0.1"
+    missing_paths = _eval_robustness_build_reports(
+        tmp_path, fx_missing, [0.7, 0.8, 0.9], name="missing", omit_ability=omitted_ability
+    )
+    missing_out = tmp_path / "suite-missing"
+    obs_loop.aggregate_eval_reports(
+        fx_missing["run_dir"], fx_missing["eval_dir"], missing_paths, missing_out
+    )
+    suite_missing = json.loads((missing_out / "eval_suite.json").read_text(encoding="utf-8"))
+    assert omitted_ability in suite_missing["by_ability"]
+    assert suite_missing["by_ability"][omitted_ability]["samples"] == 1
+    assert suite_missing["by_ability"][omitted_ability]["metrics"]["accuracy"] == {
+        "n_reports": 0,
+        "mean": None,
+        "sample_stddev": None,
+        "ci_low": None,
+        "ci_high": None,
+        "missing": 3,
+        "null": 0,
+        "absent": 0,
+        "n": 0,
+    }
+    omitted_report = json.loads(missing_paths[0].read_text(encoding="utf-8"))
+    assert omitted_report["missing_sample_count"] == 1
+    assert len(omitted_report["missing_sample_keys"]) == 1
+    for item in suite_missing["reports"]:
+        assert item["missing_sample_count"] == 1
+        assert item["missing_sample_keys"] == omitted_report["missing_sample_keys"]
+
+    single_out = tmp_path / "suite-single"
+    obs_loop.aggregate_eval_reports(fx["run_dir"], fx["eval_dir"], report_paths[:1], single_out)
+    suite_single = json.loads((single_out / "eval_suite.json").read_text(encoding="utf-8"))
+    assert suite_single["report_count"] == 1
+    single_stat = suite_single["overall"]["accuracy"]
+    assert single_stat["n_reports"] == 1
+    assert single_stat["mean"] == 0.7
+    assert single_stat["sample_stddev"] is None
+    assert single_stat["ci_low"] is None
+    assert single_stat["ci_high"] is None
+    assert single_stat["missing"] == 0
+
+    capture_script = _eval_runner_capture_script(tmp_path, "robustness_capture")
+    capture_file = tmp_path / "robustness-capture.json"
+    eval_out = tmp_path / "run-eval-out"
+    obs_loop.run_eval(
+        fx["run_dir"],
+        fx["eval_dir"],
+        _eval_runner_command(capture_script, capture_file),
+        "robustness-evaluator",
+        eval_out,
+    )
+    run_eval_report_path = eval_out / "eval_report.json"
+    run_eval_doc = json.loads(run_eval_report_path.read_text(encoding="utf-8"))
+    assert "eval_run_id" in run_eval_doc
+    run_eval_out = tmp_path / "suite-run-eval"
+    obs_loop.aggregate_eval_reports(
+        fx["run_dir"], fx["eval_dir"], [run_eval_report_path], run_eval_out
+    )
+    suite_from_run_eval = json.loads((run_eval_out / "eval_suite.json").read_text(encoding="utf-8"))
+    assert suite_from_run_eval["reports"][0]["report_id"] == run_eval_doc["report_id"]
+    assert suite_from_run_eval["reports"][0]["report_digest"] == _eval_robustness_sha(run_eval_doc)
+
+
+def test_eval_robustness_aggregate_rejects_mismatch_duplicate_and_invalid_inputs(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    report_paths = _eval_robustness_build_reports(tmp_path, fx, [0.7, 0.8], name="neg")
+    base_doc = json.loads(report_paths[0].read_text(encoding="utf-8"))
+
+    mutations = {
+        "run_id": lambda doc: doc.__setitem__("run_id", "obs-run-wrong"),
+        "adapter_id": lambda doc: doc.__setitem__("adapter_id", "obs-adapter-wrong"),
+        "adapter_digest": lambda doc: doc.__setitem__("adapter_digest", "0" * 64),
+        "package_id": lambda doc: doc.__setitem__("package_id", "obs-pkg-wrong"),
+        "dataset_id": lambda doc: doc.__setitem__("dataset_id", "obs-dataset-wrong"),
+        "package_manifest_sha256": lambda doc: doc.__setitem__("package_manifest_sha256", "0" * 64),
+        "eval_set_digest": lambda doc: doc.__setitem__("eval_set_digest", "0" * 64),
+        "eval_set.digest": lambda doc: doc["eval_set"].__setitem__("digest", "0" * 64),
+        "eval_set_manifest_sha256": lambda doc: doc.__setitem__("eval_set_manifest_sha256", "0" * 64),
+    }
+    for index, (field, mutate) in enumerate(mutations.items()):
+        doc = json.loads(json.dumps(base_doc))
+        mutate(doc)
+        tampered = tmp_path / f"tampered-{index}.json"
+        tampered.write_text(json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+        out_dir = tmp_path / f"out-mismatch-{index}"
+        res = _eval_robustness_cli(
+            "aggregate-eval-reports",
+            "--run",
+            fx["run_dir"],
+            "--eval-set",
+            fx["eval_dir"],
+            "--reports",
+            report_paths[0],
+            tampered,
+            "--out",
+            out_dir,
+            repo_root=repo_root,
+        )
+        assert res.returncode == 1, (field, res.stderr)
+        assert "EVAL_SUITE_MISMATCH" in res.stderr, (field, res.stderr)
+        assert not (out_dir / "eval_suite.json").exists()
+
+    existing_out = tmp_path / "out-existing"
+    existing_out.mkdir(parents=True, exist_ok=True)
+    sentinel = existing_out / "eval_suite.json"
+    sentinel.write_bytes(b"keep-existing-suite-bytes")
+    tampered_doc = json.loads(json.dumps(base_doc))
+    tampered_doc["run_id"] = "obs-run-wrong"
+    tampered = tmp_path / "tampered-existing.json"
+    tampered.write_text(json.dumps(tampered_doc, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    res = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        tampered,
+        "--out",
+        existing_out,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "EVAL_SUITE_MISMATCH" in res.stderr
+    assert sentinel.read_bytes() == b"keep-existing-suite-bytes"
+
+    duplicate_out = tmp_path / "out-duplicate"
+    res = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        report_paths[0],
+        report_paths[0],
+        "--out",
+        duplicate_out,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "EVAL_SUITE_INVALID" in res.stderr
+    assert not (duplicate_out / "eval_suite.json").exists()
+    copy_report = tmp_path / "report-copy.json"
+    copy_report.write_text(report_paths[0].read_text(encoding="utf-8"), encoding="utf-8")
+    res = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        report_paths[0],
+        copy_report,
+        "--out",
+        duplicate_out,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "EVAL_SUITE_INVALID" in res.stderr
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    non_object = tmp_path / "non-object.json"
+    non_object.write_text("[1, 2]\n", encoding="utf-8")
+    wrong_schema = tmp_path / "wrong-schema.json"
+    wrong_schema_doc = json.loads(json.dumps(base_doc))
+    wrong_schema_doc["schema"] = "other-schema.v1"
+    wrong_schema.write_text(json.dumps(wrong_schema_doc) + "\n", encoding="utf-8")
+    bad_shape = tmp_path / "bad-shape.json"
+    bad_shape_doc = json.loads(json.dumps(base_doc))
+    del bad_shape_doc["metrics"]
+    bad_shape.write_text(json.dumps(bad_shape_doc) + "\n", encoding="utf-8")
+    invalid_reports = [
+        ("missing", tmp_path / "does-not-exist.json"),
+        ("bad_json", bad_json),
+        ("non_object", non_object),
+        ("wrong_schema", wrong_schema),
+        ("bad_shape", bad_shape),
+    ]
+    for label, bad_path in invalid_reports:
+        out_dir = tmp_path / f"out-invalid-{label}"
+        res = _eval_robustness_cli(
+            "aggregate-eval-reports",
+            "--run",
+            fx["run_dir"],
+            "--eval-set",
+            fx["eval_dir"],
+            "--reports",
+            report_paths[0],
+            bad_path,
+            "--out",
+            out_dir,
+            repo_root=repo_root,
+        )
+        assert res.returncode == 2, (label, res.stderr)
+        assert "EVAL_REPORT_INVALID" in res.stderr, (label, res.stderr)
+        assert not (out_dir / "eval_suite.json").exists()
+
+    not_frozen = tmp_path / "not-frozen"
+    not_frozen.mkdir()
+    res = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        not_frozen,
+        "--reports",
+        report_paths[0],
+        "--out",
+        tmp_path / "out-eval-set",
+        repo_root=repo_root,
+    )
+    assert res.returncode == 2 and "EVAL_SET_INVALID" in res.stderr
+    assert not (tmp_path / "out-eval-set" / "eval_suite.json").exists()
+
+    res = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        tmp_path / "missing-run",
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        report_paths[0],
+        "--out",
+        tmp_path / "out-run",
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "RUN_MISSING" in res.stderr
+    assert not (tmp_path / "out-run" / "eval_suite.json").exists()
+
+    res = _eval_robustness_cli(
+        "aggregate-eval-reports",
+        "--run",
+        fx["run_dir"],
+        "--eval-set",
+        fx["eval_dir"],
+        "--reports",
+        "--out",
+        tmp_path / "out-empty",
+        repo_root=repo_root,
+    )
+    assert res.returncode == 2
+    with pytest.raises(obs_loop.TrainingLoopError) as exc:
+        obs_loop.aggregate_eval_reports(
+            fx["run_dir"], fx["eval_dir"], [], tmp_path / "out-empty-fn"
+        )
+    assert exc.value.code == "USAGE"
+
+
+def test_eval_robustness_gate_stability_config_validation(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    report_paths = _eval_robustness_build_reports(tmp_path, fx, [0.8], name="cfg")
+    report_doc = json.loads(report_paths[0].read_text(encoding="utf-8"))
+    metrics = {"accuracy": {"min": 0.5}}
+
+    normalized = obs_loop._validate_gate_config(
+        {
+            "metrics": metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_repeats": 2, "min_ci_low": 0.6},
+        }
+    )
+    assert normalized == {
+        "metrics": {"accuracy": {"min": 0.5}},
+        "min_samples_per_ability": 1,
+        "stability": {"min_repeats": 2, "min_ci_low": 0.6},
+    }
+    assert obs_loop._validate_gate_config({"metrics": metrics})["stability"] is None
+    assert obs_loop._validate_gate_config({"metrics": metrics, "stability": {}})["stability"] == {
+        "min_repeats": None,
+        "min_ci_low": None,
+    }
+    assert obs_loop._validate_gate_config(
+        {"metrics": metrics, "stability": {"min_repeats": 0}}
+    )["stability"] == {"min_repeats": 0, "min_ci_low": None}
+    assert obs_loop._validate_gate_config(
+        {"metrics": metrics, "stability": {"min_ci_low": 0.6}}
+    )["stability"] == {"min_repeats": None, "min_ci_low": 0.6}
+
+    invalid_stability = [
+        "yes",
+        [],
+        None,
+        3,
+        {"unknown": 1},
+        {"min_repeats": -1},
+        {"min_repeats": 1.5},
+        {"min_repeats": True},
+        {"min_repeats": "2"},
+        {"min_ci_low": float("nan")},
+        {"min_ci_low": float("inf")},
+        {"min_ci_low": -float("inf")},
+        {"min_ci_low": "0.6"},
+        {"min_ci_low": True},
+    ]
+    for stability in invalid_stability:
+        with pytest.raises(obs_loop.TrainingLoopError) as exc:
+            obs_loop._validate_gate_config({"metrics": metrics, "stability": stability})
+        assert exc.value.code == "GATE_CONFIG_INVALID", stability
+        with pytest.raises(obs_loop.TrainingLoopError) as exc2:
+            obs_loop.evaluate_adapter_gate(
+                report_doc, {"metrics": metrics, "stability": stability}
+            )
+        assert exc2.value.code == "GATE_CONFIG_INVALID"
+
+    for bad in [
+        {"metrics": {}},
+        {"metrics": {"accuracy": {"min": 0.9, "max": 0.1}}},
+        {"metrics": metrics, "min_samples_per_ability": -1},
+        {"metrics": metrics, "min_samples_per_ability": True},
+        {"metrics": metrics, "min_samples_per_ability": 1.5},
+    ]:
+        with pytest.raises(obs_loop.TrainingLoopError) as exc:
+            obs_loop._validate_gate_config(bad)
+        assert exc.value.code == "GATE_CONFIG_INVALID"
+
+    gate_path = tmp_path / "gate-invalid-stability.json"
+    gate_path.write_text(
+        json.dumps(
+            {
+                "metrics": metrics,
+                "min_samples_per_ability": 1,
+                "stability": {"min_repeats": -2},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    registry = tmp_path / "registry-invalid"
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        report_paths[0],
+        "--gate",
+        gate_path,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 2, res.stderr
+    assert "GATE_CONFIG_INVALID" in res.stderr
+    assert not registry.exists()
+
+    gate_cfg = {"metrics": metrics, "min_samples_per_ability": 1, "stability": {"min_repeats": 1}}
+    gate = obs_loop.evaluate_adapter_gate(report_doc, gate_cfg)
+    assert gate["passed"] is True
+    assert gate["config"] == gate_cfg
+
+
+def test_eval_robustness_gate_suite_reasons_order_and_baseline(tmp_path):
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    suite_info = _eval_robustness_make_suite(tmp_path, fx, [0.7, 0.8, 0.9], name="gate")
+    suite = suite_info["suite"]
+    abilities = sorted(suite["by_ability"])
+    base_metrics = {"accuracy": {"min": 0.5}}
+    ok_cfg = {
+        "metrics": base_metrics,
+        "min_samples_per_ability": 1,
+        "stability": {"min_repeats": 3, "min_ci_low": 0.65},
+    }
+    gate = obs_loop.evaluate_adapter_gate(suite, ok_cfg)
+    assert gate["passed"] is True
+    assert gate["reasons"] == []
+    assert gate["config"] == ok_cfg
+    assert gate["report_id"] is None
+    assert gate["suite_id"] == suite["suite_id"]
+    assert gate["suite_digest"] == suite["suite_digest"]
+    assert set(gate.keys()) == {
+        "schema",
+        "gate_id",
+        "passed",
+        "reasons",
+        "checks",
+        "config",
+        "report_id",
+        "suite_id",
+        "suite_digest",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "baseline_report_id",
+        "policy",
+    }
+
+    equality_gate = obs_loop.evaluate_adapter_gate(
+        suite,
+        {
+            "metrics": base_metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_repeats": 3, "min_ci_low": 0.686839},
+        },
+    )
+    assert equality_gate["passed"] is True
+    strict_gate = obs_loop.evaluate_adapter_gate(
+        suite,
+        {
+            "metrics": base_metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_ci_low": 0.68684},
+        },
+    )
+    assert strict_gate["passed"] is False
+    ci_reasons = [reason for reason in strict_gate["reasons"] if reason["code"] == "ci_low_below_min"]
+    assert [reason["scope"] for reason in ci_reasons] == ["overall", *[f"ability:{a}" for a in abilities]]
+    for reason in ci_reasons:
+        assert reason["metric"] == "accuracy"
+        assert reason["value"] == 0.686839
+        assert reason["threshold"] == 0.68684
+        assert reason["message"]
+
+    repeats_gate = obs_loop.evaluate_adapter_gate(
+        suite,
+        {
+            "metrics": base_metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_repeats": 4},
+        },
+    )
+    assert repeats_gate["passed"] is False
+    assert len(repeats_gate["reasons"]) == 1
+    repeat_reason = repeats_gate["reasons"][0]
+    assert {
+        key: repeat_reason[key]
+        for key in ("code", "scope", "metric", "value", "threshold")
+    } == {
+        "code": "insufficient_repeats",
+        "scope": "suite",
+        "metric": None,
+        "value": 3,
+        "threshold": 4,
+    }
+    assert repeat_reason["message"]
+    single_info = _eval_robustness_make_suite(tmp_path, fx, [0.7], name="single")
+    single_gate = obs_loop.evaluate_adapter_gate(
+        single_info["suite"],
+        {
+            "metrics": base_metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_repeats": 2},
+        },
+    )
+    assert single_gate["reasons"][0]["value"] == 1
+
+    report_doc = json.loads(Path(suite_info["report_paths"][0]).read_text(encoding="utf-8"))
+    legacy_repeat_gate = obs_loop.evaluate_adapter_gate(
+        report_doc,
+        {
+            "metrics": base_metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_repeats": 2},
+        },
+    )
+    assert legacy_repeat_gate["reasons"][0]["code"] == "insufficient_repeats"
+    assert legacy_repeat_gate["reasons"][0]["value"] == 1
+    assert legacy_repeat_gate["reasons"][0]["scope"] == "suite"
+    assert legacy_repeat_gate["reasons"][0]["metric"] is None
+    legacy_ci_gate = obs_loop.evaluate_adapter_gate(
+        report_doc,
+        {
+            "metrics": base_metrics,
+            "min_samples_per_ability": 1,
+            "stability": {"min_ci_low": 0.5},
+        },
+    )
+    assert [r["code"] for r in legacy_ci_gate["reasons"]] == ["ci_low_below_min"] * (1 + len(abilities))
+    assert all(r["value"] is None and r["threshold"] == 0.5 for r in legacy_ci_gate["reasons"])
+    assert [r["scope"] for r in legacy_ci_gate["reasons"]] == [
+        "overall",
+        *[f"ability:{a}" for a in abilities],
+    ]
+
+    composite_cfg = {
+        "metrics": {"accuracy": {"min": 0.85}, "faithfulness": {"min": 0.5}},
+        "min_samples_per_ability": 2,
+        "stability": {"min_repeats": 4, "min_ci_low": 0.9},
+    }
+    composite = obs_loop.evaluate_adapter_gate(suite, composite_cfg)
+    seq = [(r["code"], r["scope"], r["metric"]) for r in composite["reasons"]]
+    expected = [
+        ("below_min", "overall", "accuracy"),
+        ("metric_missing", "overall", "faithfulness"),
+    ]
+    for ability in abilities:
+        expected.extend(
+            [
+                ("ability_min_samples", f"ability:{ability}", None),
+                ("below_min", f"ability:{ability}", "accuracy"),
+                ("ability_metric_missing", f"ability:{ability}", "faithfulness"),
+            ]
+        )
+    expected.append(("insufficient_repeats", "suite", None))
+    for metric in ["accuracy", "faithfulness"]:
+        expected.append(("ci_low_below_min", "overall", metric))
+        for ability in abilities:
+            expected.append(("ci_low_below_min", f"ability:{ability}", metric))
+    assert seq == expected
+    assert composite["passed"] is False
+    assert all(
+        set(check.keys()) == {"scope", "metric", "passed", "rules", "value"}
+        for check in composite["checks"]
+    )
+    assert composite["checks"][0]["value"] == 0.8
+    assert composite["checks"][1]["value"] is None
+
+    above_gate = obs_loop.evaluate_adapter_gate(
+        suite, {"metrics": {"accuracy": {"max": 0.75}}, "min_samples_per_ability": 1}
+    )
+    assert [r["code"] for r in above_gate["reasons"]] == ["above_max"] * (1 + len(abilities))
+    assert above_gate["reasons"][0]["value"] == 0.8
+
+    baseline_fx = _eval_runner_fixture(tmp_path / "fx-baseline", seed=43)
+    baseline_info = _eval_robustness_make_suite(tmp_path, baseline_fx, [0.9], name="baseline")
+    baseline_suite = baseline_info["suite"]
+    assert baseline_suite["eval_set_digest"] == suite["eval_set_digest"]
+    drop_gate = obs_loop.evaluate_adapter_gate(
+        suite,
+        {"metrics": {"accuracy": {"max_drop": 0.05}}, "min_samples_per_ability": 1},
+        baseline_report=baseline_suite,
+    )
+    assert drop_gate["passed"] is False
+    drop_reasons = [r for r in drop_gate["reasons"] if r["code"] == "drop_exceeds"]
+    assert len(drop_reasons) == 1 + len(abilities)
+    assert drop_reasons[0]["value"] == 0.8
+    assert drop_reasons[0]["baseline"] == 0.9
+    assert drop_gate["baseline_report_id"] == baseline_suite["suite_id"]
+    drop_ok = obs_loop.evaluate_adapter_gate(
+        suite,
+        {"metrics": {"accuracy": {"max_drop": 0.15}}, "min_samples_per_ability": 1},
+        baseline_report=baseline_suite,
+    )
+    assert drop_ok["passed"] is True
+
+    mismatched_baseline = _eval_robustness_resign_suite(baseline_suite, eval_set_digest="0" * 64)
+    with pytest.raises(obs_loop.TrainingLoopError) as exc:
+        obs_loop.evaluate_adapter_gate(
+            suite,
+            {"metrics": base_metrics, "min_samples_per_ability": 1},
+            baseline_report=mismatched_baseline,
+        )
+    assert exc.value.code == "BASELINE_EVAL_SET_MISMATCH"
+    with pytest.raises(obs_loop.TrainingLoopError) as exc:
+        obs_loop.evaluate_adapter_gate(
+            suite,
+            {"metrics": base_metrics, "min_samples_per_ability": 1},
+            baseline_report={"schema": "nope"},
+        )
+    assert exc.value.code == "EVAL_REPORT_INVALID"
+    broken_baseline = json.loads(json.dumps(baseline_suite))
+    broken_baseline["suite_digest"] = "0" * 64
+    with pytest.raises(obs_loop.TrainingLoopError) as exc:
+        obs_loop.evaluate_adapter_gate(
+            suite,
+            {"metrics": base_metrics, "min_samples_per_ability": 1},
+            baseline_report=broken_baseline,
+        )
+    assert exc.value.code == "EVAL_SUITE_INVALID"
+
+
+def test_eval_robustness_apply_gate_suite_promotion_registry_and_idempotency(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    suite_info = _eval_robustness_make_suite(tmp_path, fx, [0.7, 0.8, 0.9], name="promote")
+    suite_path = suite_info["suite_path"]
+    suite = suite_info["suite"]
+    gate_config = {
+        "metrics": {"accuracy": {"min": 0.5}},
+        "min_samples_per_ability": 1,
+        "stability": {"min_repeats": 3, "min_ci_low": 0.65},
+    }
+    gate_path = _eval_robustness_write_gate(tmp_path, "gate-promote", gate_config)
+    registry = tmp_path / "registry"
+    gate_out = tmp_path / "gate-out.json"
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_path,
+        "--gate",
+        gate_path,
+        "--out",
+        gate_out,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["passed"] is True
+    assert payload["applied"] is True
+    gate_doc = json.loads(gate_out.read_text(encoding="utf-8"))
+    assert gate_doc == payload["gate"]
+    gate_doc_file = registry / "gates" / f"{gate_doc['gate_id']}.json"
+    assert gate_doc_file.exists()
+    assert gate_doc_file.read_bytes() == gate_out.read_bytes()
+    assert set(gate_doc.keys()) == {
+        "schema",
+        "gate_id",
+        "passed",
+        "reasons",
+        "checks",
+        "config",
+        "report_id",
+        "suite_id",
+        "suite_digest",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "baseline_report_id",
+        "policy",
+    }
+    assert gate_doc["report_id"] is None
+    assert gate_doc["suite_id"] == suite["suite_id"]
+    assert gate_doc["suite_digest"] == suite["suite_digest"]
+    assert gate_doc["config"] == gate_config
+    assert gate_doc["reasons"] == []
+    assert gate_doc["baseline_report_id"] is None
+    assert gate_doc["policy"] == obs_loop.ADAPTER_GATE_POLICY
+    suite_gate_core = {
+        "schema": obs_loop.ADAPTER_GATE_RESULT_SCHEMA,
+        "report_id": None,
+        "adapter_id": suite["adapter_id"],
+        "adapter_digest": suite["adapter_digest"],
+        "package_id": suite["package_id"],
+        "dataset_id": suite["dataset_id"],
+        "baseline_report_id": None,
+        "config": gate_config,
+        "reasons": [],
+        "suite_id": suite["suite_id"],
+        "suite_digest": suite["suite_digest"],
+    }
+    expected_gate_id = (
+        "obs-gate-"
+        + hashlib.sha256(_eval_robustness_canonical(suite_gate_core).encode("utf-8")).hexdigest()[:16]
+    )
+    assert gate_doc["gate_id"] == expected_gate_id
+
+    suite_copy = registry / "eval-suites" / f"{suite['suite_id']}.json"
+    assert suite_copy.exists()
+    assert _eval_robustness_canonical(json.loads(suite_copy.read_text(encoding="utf-8"))) == _eval_robustness_canonical(suite)
+    assert not (registry / "eval-reports").exists() or not list((registry / "eval-reports").glob("*.json"))
+
+    adapter_id = suite["adapter_id"]
+    record = json.loads((registry / "adapters" / f"{adapter_id}.json").read_text(encoding="utf-8"))
+    assert record["eval_report_id"] == suite["suite_id"]
+    assert record["eval_report_digest"] == _eval_robustness_sha(suite)
+    assert record["suite_digest"] == suite["suite_digest"]
+    assert record["gate_passed"] is True
+    assert record["gate_id"] == gate_doc["gate_id"]
+
+    active = json.loads((registry / "active.json").read_text(encoding="utf-8"))
+    assert active["eval_report_id"] == suite["suite_id"]
+    assert active["suite_digest"] == suite["suite_digest"]
+    assert active["adapter_id"] == adapter_id
+
+    audit = _eval_robustness_audit(registry)
+    assert len(audit) == 1
+    assert audit[0]["event"] == "adapter_registered"
+    assert audit[0]["suite_digest"] == suite["suite_digest"]
+    assert audit[0]["eval_report_id"] == suite["suite_id"]
+    assert audit[0]["rollback_basis"] is None
+
+    status_res = _eval_robustness_cli("adapter-status", "--registry", registry, repo_root=repo_root)
+    assert status_res.returncode == 0, status_res.stderr
+    status = json.loads(status_res.stdout)
+    assert status["valid"] is True
+    assert status["active"]["suite_digest"] == suite["suite_digest"]
+    assert status["active"]["eval_report_id"] == suite["suite_id"]
+
+    validate_res = _eval_robustness_cli("validate-adapter-registry", "--registry", registry, repo_root=repo_root)
+    assert validate_res.returncode == 0, validate_res.stderr
+    validation = json.loads(validate_res.stdout)
+    assert validation["valid"] is True
+    checks = {check["name"]: check["ok"] for check in validation["checks"]}
+    assert checks[f"adapter_suite_digest_matches:{adapter_id}"] is True
+    assert checks["active_suite_digest_matches"] is True
+    names = [check["name"] for check in validation["checks"]]
+    assert (
+        names.index(f"adapter_eval_report_digest:{adapter_id}")
+        < names.index(f"adapter_suite_digest_matches:{adapter_id}")
+        < names.index(f"adapter_gate_passed:{adapter_id}")
+    )
+    assert (
+        names.index("active_eval_report_matches")
+        < names.index("active_suite_digest_matches")
+        < names.index("active_provenance_matches")
+    )
+
+    active_bytes = (registry / "active.json").read_bytes()
+    audit_count = len(audit)
+    repeat_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_path,
+        "--gate",
+        gate_path,
+        "--out",
+        gate_out,
+        repo_root=repo_root,
+    )
+    assert repeat_res.returncode == 0, repeat_res.stderr
+    repeated = json.loads(repeat_res.stdout)
+    assert repeated["unchanged"] is True
+    assert repeated["applied"] is True
+    assert repeated["audit_event"] is None
+    assert (registry / "active.json").read_bytes() == active_bytes
+    assert len(_eval_robustness_audit(registry)) == audit_count
+
+    conflict_suite_reg = _eval_robustness_copy_tree(registry, tmp_path / "registry-suite-conflict")
+    (conflict_suite_reg / "eval-suites" / f"{suite['suite_id']}.json").write_text(
+        json.dumps({"tampered": True}) + "\n", encoding="utf-8"
+    )
+    conflict_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        conflict_suite_reg,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_path,
+        "--gate",
+        gate_path,
+        repo_root=repo_root,
+    )
+    assert conflict_res.returncode == 1, conflict_res.stderr
+    assert "EVAL_SUITE_CONFLICT" in conflict_res.stderr
+
+    conflict_gate_reg = _eval_robustness_copy_tree(registry, tmp_path / "registry-gate-conflict")
+    (conflict_gate_reg / "gates" / f"{gate_doc['gate_id']}.json").write_text(
+        json.dumps({"tampered": True}) + "\n", encoding="utf-8"
+    )
+    conflict_gate_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        conflict_gate_reg,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_path,
+        "--gate",
+        gate_path,
+        repo_root=repo_root,
+    )
+    assert conflict_gate_res.returncode == 1, conflict_gate_res.stderr
+    assert "GATE_RECORD_CONFLICT" in conflict_gate_res.stderr
+
+    fx2 = _eval_runner_fixture(tmp_path / "fx2", seed=43)
+    suite2_info = _eval_robustness_make_suite(tmp_path, fx2, [0.82, 0.84, 0.86], name="promote2")
+    suite2 = suite2_info["suite"]
+    res2 = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        registry,
+        "--run",
+        fx2["run_dir"],
+        "--report",
+        suite2_info["suite_path"],
+        "--gate",
+        gate_path,
+        repo_root=repo_root,
+    )
+    assert res2.returncode == 0, res2.stderr
+    payload2 = json.loads(res2.stdout)
+    assert payload2["passed"] is True
+    assert payload2["audit_event"]["event"] == "adapter_promoted"
+    assert payload2["audit_event"]["suite_digest"] == suite2["suite_digest"]
+    active2 = json.loads((registry / "active.json").read_text(encoding="utf-8"))
+    assert active2["adapter_id"] == suite2["adapter_id"]
+    assert active2["suite_digest"] == suite2["suite_digest"]
+
+    rollback_res = _eval_robustness_cli(
+        "rollback-adapter",
+        "--registry",
+        registry,
+        "--to",
+        adapter_id,
+        "--reason",
+        "rollback-suite",
+        repo_root=repo_root,
+    )
+    assert rollback_res.returncode == 0, rollback_res.stderr
+    rollback = json.loads(rollback_res.stdout)
+    assert rollback["active"]["suite_digest"] == suite["suite_digest"]
+    assert rollback["active"]["eval_report_id"] == suite["suite_id"]
+    assert rollback["audit_event"]["event"] == "adapter_rolled_back"
+    assert rollback["audit_event"]["suite_digest"] == suite["suite_digest"]
+    validate_after = obs_loop.validate_adapter_registry(registry)
+    assert validate_after["valid"] is True
+
+
+def test_eval_robustness_apply_gate_suite_rejections_and_legacy_report_compat(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    full_info = _eval_robustness_make_suite(tmp_path, fx, [0.7, 0.8, 0.9], name="rejfull")
+    full_suite = full_info["suite"]
+    abilities = sorted(full_suite["by_ability"])
+
+    def apply_and_expect(label, suite_path, gate_config, registry=None, expect_exit=1, out_name=None):
+        gate_path = _eval_robustness_write_gate(tmp_path, f"gate-{label}", gate_config)
+        reg = registry or (tmp_path / f"registry-{label}")
+        out_path = tmp_path / f"{out_name or label}-out.json"
+        res = _eval_robustness_cli(
+            "apply-eval-gate",
+            "--registry",
+            reg,
+            "--run",
+            fx["run_dir"],
+            "--report",
+            suite_path,
+            "--gate",
+            gate_path,
+            "--out",
+            out_path,
+            repo_root=repo_root,
+        )
+        assert res.returncode == expect_exit, (label, res.stderr, res.stdout[:400])
+        return res, reg, gate_path, out_path
+
+    single_info = _eval_robustness_make_suite(tmp_path, fx, [0.7], name="rej-single")
+    single_gate_cfg = {
+        "metrics": {"accuracy": {"min": 0.5}},
+        "min_samples_per_ability": 1,
+        "stability": {"min_repeats": 3, "min_ci_low": 0.65},
+    }
+    res, reg, gate_path, out_path = apply_and_expect(
+        "insufficient-repeats", single_info["suite_path"], single_gate_cfg
+    )
+    payload = json.loads(res.stdout)
+    assert payload["passed"] is False
+    assert payload["applied"] is False
+    reasons = payload["gate"]["reasons"]
+    repeats = [r for r in reasons if r["code"] == "insufficient_repeats"]
+    assert len(repeats) == 1
+    assert {key: repeats[0][key] for key in ("code", "scope", "metric", "value", "threshold")} == {
+        "code": "insufficient_repeats",
+        "scope": "suite",
+        "metric": None,
+        "value": 1,
+        "threshold": 3,
+    }
+    assert any(r["code"] == "ci_low_below_min" for r in reasons)
+    assert reasons.index(repeats[0]) < next(
+        i for i, r in enumerate(reasons) if r["code"] == "ci_low_below_min"
+    )
+    assert not (reg / "active.json").exists()
+    assert not (reg / "adapters").exists() or not list((reg / "adapters").glob("*.json"))
+    audit = _eval_robustness_audit(reg)
+    assert len(audit) == 1
+    assert audit[0]["event"] == "promotion_blocked"
+    assert audit[0]["gate_id"] == payload["gate"]["gate_id"]
+    assert audit[0]["eval_report_id"] == single_info["suite"]["suite_id"]
+    assert audit[0]["suite_digest"] == single_info["suite"]["suite_digest"]
+    assert audit[0]["preserved_active"] is None
+    assert audit[0]["rollback_basis"] is None
+    assert audit[0]["reasons"] == reasons
+    assert (reg / "eval-suites" / f"{single_info['suite']['suite_id']}.json").exists()
+    assert (reg / "gates" / f"{payload['gate']['gate_id']}.json").exists()
+    assert json.loads(out_path.read_text(encoding="utf-8")) == payload["gate"]
+    res_repeat, _, _, _ = apply_and_expect(
+        "insufficient-repeats",
+        single_info["suite_path"],
+        single_gate_cfg,
+        registry=reg,
+        out_name="insufficient-repeats-repeat",
+    )
+    assert len(_eval_robustness_audit(reg)) == 1
+
+    res, reg, _, _ = apply_and_expect(
+        "ability-min-samples",
+        full_info["suite_path"],
+        {"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 2},
+    )
+    payload = json.loads(res.stdout)
+    assert payload["passed"] is False
+    min_reasons = [r for r in payload["gate"]["reasons"] if r["code"] == "ability_min_samples"]
+    assert [(r["scope"], r["value"], r["threshold"]) for r in min_reasons] == [
+        (f"ability:{a}", 1, 2) for a in abilities
+    ]
+    assert not (reg / "active.json").exists()
+
+    res, reg, _, _ = apply_and_expect(
+        "metric-missing",
+        full_info["suite_path"],
+        {
+            "metrics": {"accuracy": {"min": 0.5}, "faithfulness": {"min": 0.5}},
+            "min_samples_per_ability": 1,
+        },
+    )
+    payload = json.loads(res.stdout)
+    assert [(r["code"], r["scope"], r["metric"]) for r in payload["gate"]["reasons"]] == [
+        ("metric_missing", "overall", "faithfulness")
+    ] + [("ability_metric_missing", f"ability:{a}", "faithfulness") for a in abilities]
+
+    res, reg, _, _ = apply_and_expect(
+        "ci-low",
+        full_info["suite_path"],
+        {
+            "metrics": {"accuracy": {"min": 0.5}},
+            "min_samples_per_ability": 1,
+            "stability": {"min_ci_low": 0.75},
+        },
+    )
+    payload = json.loads(res.stdout)
+    assert [
+        (r["code"], r["scope"], r["metric"], r["value"], r["threshold"])
+        for r in payload["gate"]["reasons"]
+    ] == [
+        ("ci_low_below_min", "overall", "accuracy", 0.686839, 0.75),
+        *[
+            ("ci_low_below_min", f"ability:{a}", "accuracy", 0.686839, 0.75)
+            for a in abilities
+        ],
+    ]
+    assert not (reg / "active.json").exists()
+
+    pass_registry = tmp_path / "registry-promoted"
+    pass_gate = {
+        "metrics": {"accuracy": {"min": 0.5}},
+        "min_samples_per_ability": 1,
+        "stability": {"min_repeats": 3, "min_ci_low": 0.65},
+    }
+    pass_gate_path = _eval_robustness_write_gate(tmp_path, "gate-promoted", pass_gate)
+    pass_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        pass_registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        full_info["suite_path"],
+        "--gate",
+        pass_gate_path,
+        repo_root=repo_root,
+    )
+    assert pass_res.returncode == 0, pass_res.stderr
+    active_bytes = (pass_registry / "active.json").read_bytes()
+    audit_before = len(_eval_robustness_audit(pass_registry))
+    reject_gate = {
+        "metrics": {"accuracy": {"min": 0.5}},
+        "min_samples_per_ability": 1,
+        "stability": {"min_ci_low": 0.75},
+    }
+    reject_gate_path = _eval_robustness_write_gate(tmp_path, "gate-reject-after-active", reject_gate)
+    reject_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        pass_registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        full_info["suite_path"],
+        "--gate",
+        reject_gate_path,
+        repo_root=repo_root,
+    )
+    assert reject_res.returncode == 1
+    reject_payload = json.loads(reject_res.stdout)
+    assert reject_payload["passed"] is False
+    assert reject_payload["active"] == json.loads(active_bytes.decode("utf-8"))
+    assert (pass_registry / "active.json").read_bytes() == active_bytes
+    audit_after = _eval_robustness_audit(pass_registry)
+    assert len(audit_after) == audit_before + 1
+    blocked = audit_after[-1]
+    assert blocked["event"] == "promotion_blocked"
+    assert blocked["eval_report_id"] == full_suite["suite_id"]
+    assert blocked["suite_digest"] == full_suite["suite_digest"]
+    expected_projection = obs_loop._active_projection(json.loads(active_bytes.decode("utf-8")))
+    assert blocked["preserved_active"] == expected_projection
+    assert blocked["rollback_basis"] == expected_projection
+    assert "suite_digest" not in expected_projection
+    assert len(expected_projection) == 12
+
+    invalid_suite_docs = {
+        "digest": {**full_suite, "suite_digest": "0" * 64},
+        "report_count": _eval_robustness_resign_suite(full_suite, report_count=2),
+    }
+    broken_overall = json.loads(json.dumps(full_suite))
+    del broken_overall["overall"]
+    invalid_suite_docs["missing_overall"] = broken_overall
+    for index, (label, doc) in enumerate(invalid_suite_docs.items()):
+        path = tmp_path / f"invalid-suite-{index}.json"
+        path.write_text(
+            json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        gate_path = _eval_robustness_write_gate(
+            tmp_path,
+            f"gate-invalid-suite-{label}",
+            {"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 1},
+        )
+        reg = tmp_path / f"registry-invalid-suite-{index}"
+        res = _eval_robustness_cli(
+            "apply-eval-gate",
+            "--registry",
+            reg,
+            "--run",
+            fx["run_dir"],
+            "--report",
+            path,
+            "--gate",
+            gate_path,
+            repo_root=repo_root,
+        )
+        assert res.returncode == 1, (label, res.stderr)
+        assert "EVAL_SUITE_INVALID" in res.stderr, (label, res.stderr)
+        assert not reg.exists()
+
+    binding_mutations = {
+        "run_id": "obs-run-other",
+        "job_id": "obs-job-other",
+        "adapter_id": "obs-adapter-other",
+        "adapter_digest": "0" * 64,
+        "package_id": "obs-pkg-other",
+        "dataset_id": "obs-dataset-other",
+        "package_manifest_sha256": "0" * 64,
+    }
+    for field, value in binding_mutations.items():
+        doc = _eval_robustness_resign_suite(full_suite, **{field: value})
+        path = tmp_path / f"mismatch-suite-{field}.json"
+        path.write_text(
+            json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        gate_path = _eval_robustness_write_gate(
+            tmp_path,
+            f"gate-mismatch-{field}",
+            {"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 1},
+        )
+        reg = tmp_path / f"registry-mismatch-{field}"
+        res = _eval_robustness_cli(
+            "apply-eval-gate",
+            "--registry",
+            reg,
+            "--run",
+            fx["run_dir"],
+            "--report",
+            path,
+            "--gate",
+            gate_path,
+            repo_root=repo_root,
+        )
+        assert res.returncode == 1, (field, res.stderr)
+        assert "EVAL_SUITE_MISMATCH" in res.stderr, (field, res.stderr)
+        assert not reg.exists()
+
+    report_path = Path(full_info["report_paths"][0])
+    report_doc = json.loads(report_path.read_text(encoding="utf-8"))
+    legacy_gate_config = {"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 1}
+    legacy_gate_path = _eval_robustness_write_gate(tmp_path, "legacy-gate", legacy_gate_config)
+    legacy_registry = tmp_path / "legacy-registry"
+    legacy_out = tmp_path / "legacy-gate-out.json"
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        legacy_registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        report_path,
+        "--gate",
+        legacy_gate_path,
+        "--out",
+        legacy_out,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 0, res.stderr
+    legacy_payload = json.loads(res.stdout)
+    legacy_gate = legacy_payload["gate"]
+    assert set(legacy_gate.keys()) == {
+        "schema",
+        "gate_id",
+        "passed",
+        "reasons",
+        "checks",
+        "config",
+        "report_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "baseline_report_id",
+        "policy",
+    }
+    assert "suite_id" not in legacy_gate and "suite_digest" not in legacy_gate
+    assert legacy_gate["report_id"] == report_doc["report_id"]
+    assert legacy_gate["config"] == legacy_gate_config
+    legacy_core = {
+        "schema": obs_loop.ADAPTER_GATE_RESULT_SCHEMA,
+        "report_id": report_doc["report_id"],
+        "adapter_id": report_doc["adapter_id"],
+        "adapter_digest": report_doc["adapter_digest"],
+        "package_id": report_doc["package_id"],
+        "dataset_id": report_doc["dataset_id"],
+        "baseline_report_id": None,
+        "config": legacy_gate_config,
+        "reasons": [],
+    }
+    assert legacy_gate["gate_id"] == (
+        "obs-gate-"
+        + hashlib.sha256(_eval_robustness_canonical(legacy_core).encode("utf-8")).hexdigest()[:16]
+    )
+    legacy_record = json.loads(
+        (legacy_registry / "adapters" / f"{report_doc['adapter_id']}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "suite_digest" not in legacy_record
+    assert legacy_record["eval_report_id"] == report_doc["report_id"]
+    assert legacy_record["eval_report_digest"] == _eval_robustness_sha(report_doc)
+    legacy_active = json.loads((legacy_registry / "active.json").read_text(encoding="utf-8"))
+    assert "suite_digest" not in legacy_active
+    assert legacy_active["eval_report_id"] == report_doc["report_id"]
+    legacy_audit = _eval_robustness_audit(legacy_registry)
+    assert len(legacy_audit) == 1 and "suite_digest" not in legacy_audit[0]
+    assert (legacy_registry / "eval-reports" / f"{report_doc['report_id']}.json").exists()
+    assert not (legacy_registry / "eval-suites").exists()
+    legacy_validation = obs_loop.validate_adapter_registry(legacy_registry)
+    assert legacy_validation["valid"] is True
+    assert not any("suite_digest" in check["name"] for check in legacy_validation["checks"])
+    legacy_active_bytes = (legacy_registry / "active.json").read_bytes()
+    legacy_audit_count = len(legacy_audit)
+    repeat_legacy = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        legacy_registry,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        report_path,
+        "--gate",
+        legacy_gate_path,
+        repo_root=repo_root,
+    )
+    assert repeat_legacy.returncode == 0, repeat_legacy.stderr
+    repeat_payload = json.loads(repeat_legacy.stdout)
+    assert repeat_payload["unchanged"] is True
+    assert repeat_payload["applied"] is True
+    assert repeat_payload["audit_event"] is None
+    assert (legacy_registry / "active.json").read_bytes() == legacy_active_bytes
+    assert len(_eval_robustness_audit(legacy_registry)) == legacy_audit_count
+
+
+def test_eval_robustness_registry_tools_rollback_baseline_and_index_compat(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fx = _eval_runner_fixture(tmp_path / "fx", seed=42)
+    suite_info = _eval_robustness_make_suite(tmp_path, fx, [0.7, 0.8, 0.9], name="reg")
+    suite = suite_info["suite"]
+    gate_config = {
+        "metrics": {"accuracy": {"min": 0.5}},
+        "min_samples_per_ability": 1,
+        "stability": {"min_repeats": 3, "min_ci_low": 0.65},
+    }
+    gate_path = _eval_robustness_write_gate(tmp_path, "reg-gate", gate_config)
+    registry = tmp_path / "registry"
+    applied = obs_loop.apply_adapter_gate(registry, fx["run_dir"], suite_info["suite_path"], gate_path)
+    assert applied["passed"] is True
+    adapter_id = suite["adapter_id"]
+
+    bad_record_reg = _eval_robustness_copy_tree(registry, tmp_path / "registry-bad-record")
+    record_path = bad_record_reg / "adapters" / f"{adapter_id}.json"
+    record_doc = json.loads(record_path.read_text(encoding="utf-8"))
+    record_doc["suite_digest"] = "0" * 64
+    record_path.write_text(
+        json.dumps(record_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    bad_validation = obs_loop.validate_adapter_registry(bad_record_reg)
+    assert bad_validation["valid"] is False
+    assert f"adapter_suite_digest_matches:{adapter_id}" in bad_validation["failed_checks"]
+
+    bad_active_reg = _eval_robustness_copy_tree(registry, tmp_path / "registry-bad-active")
+    active_path = bad_active_reg / "active.json"
+    active_doc = json.loads(active_path.read_text(encoding="utf-8"))
+    active_doc["suite_digest"] = "0" * 64
+    active_path.write_text(
+        json.dumps(active_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    bad_active_validation = obs_loop.validate_adapter_registry(bad_active_reg)
+    assert bad_active_validation["valid"] is False
+    assert "active_suite_digest_matches" in bad_active_validation["failed_checks"]
+    status_bad = _eval_robustness_cli("adapter-status", "--registry", bad_active_reg, repo_root=repo_root)
+    assert status_bad.returncode == 1
+    with pytest.raises(obs_loop.TrainingLoopError) as exc:
+        obs_loop.resolve_active_adapter(bad_active_reg, tmp_path / "bad-active-adapter.json")
+    assert exc.value.code == "ACTIVE_ADAPTER_PROVENANCE_MISMATCH"
+
+    corrupt_reg = _eval_robustness_copy_tree(registry, tmp_path / "registry-corrupt-suite")
+    suite_copy_path = corrupt_reg / "eval-suites" / f"{suite['suite_id']}.json"
+    suite_copy_doc = json.loads(suite_copy_path.read_text(encoding="utf-8"))
+    suite_copy_doc["overall"]["accuracy"]["mean"] = 0.99
+    suite_copy_path.write_text(
+        json.dumps(suite_copy_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    corrupt_validation = obs_loop.validate_adapter_registry(corrupt_reg)
+    assert corrupt_validation["valid"] is False
+    assert f"adapter_eval_report_digest:{adapter_id}" in corrupt_validation["failed_checks"]
+    assert f"adapter_suite_digest_matches:{adapter_id}" in corrupt_validation["failed_checks"]
+
+    fx2 = _eval_runner_fixture(tmp_path / "fx2", seed=43)
+    suite2_info = _eval_robustness_make_suite(tmp_path, fx2, [0.82, 0.84, 0.86], name="reg2")
+    applied2 = obs_loop.apply_adapter_gate(registry, fx2["run_dir"], suite2_info["suite_path"], gate_path)
+    assert applied2["passed"] is True
+    assert obs_loop.validate_adapter_registry(registry)["valid"] is True
+    rolled = obs_loop.rollback_adapter(registry, to_adapter_id=adapter_id, reason="suite-rollback")
+    assert rolled["active"]["suite_digest"] == suite["suite_digest"]
+    assert rolled["audit_event"]["suite_digest"] == suite["suite_digest"]
+    assert obs_loop.validate_adapter_registry(registry)["valid"] is True
+
+    resolved_out = tmp_path / "active_adapter.json"
+    resolved_res = _eval_robustness_cli(
+        "resolve-active-adapter", "--registry", registry, "--out", resolved_out, repo_root=repo_root
+    )
+    assert resolved_res.returncode == 0, resolved_res.stderr
+    resolved = json.loads(resolved_out.read_text(encoding="utf-8"))
+    assert set(resolved.keys()) == {
+        "schema",
+        "adapter_id",
+        "adapter_digest",
+        "run_id",
+        "adapter_dir",
+        "base_model",
+        "base_model_revision",
+        "tokenizer",
+        "tokenizer_revision",
+        "adapter_format",
+        "peft_config",
+        "adapter_manifest_digest",
+        "verified_files_digest",
+    }
+    assert resolved["adapter_id"] == adapter_id
+
+    index_root = tmp_path / "index-root"
+    index_root.mkdir()
+    _eval_robustness_copy_tree(registry, index_root / "registry")
+    idx_out1 = tmp_path / "idx1.json"
+    idx_out2 = tmp_path / "idx2.json"
+    res_idx1 = _training_loop_index_cli(index_root, idx_out1)
+    assert res_idx1.returncode == 0, res_idx1.stderr
+    res_idx2 = _training_loop_index_cli(index_root, idx_out2)
+    assert res_idx2.returncode == 0, res_idx2.stderr
+    assert idx_out1.read_bytes() == idx_out2.read_bytes()
+    index_doc = json.loads(idx_out1.read_text(encoding="utf-8"))
+    assert index_doc["schema"] == "bench-observation-training-loop-index.v1"
+    assert index_doc["index_digest"] == _training_loop_index_digest(index_doc)
+    assert not any(entry["kind"] == "unknown" for entry in index_doc["artifacts"])
+    for entry in index_doc["artifacts"]:
+        assert not any("eval-suites" in path for path in entry["paths"])
+    suite_copy_files = list((index_root / "registry" / "eval-suites").glob("*.json"))
+    assert len(suite_copy_files) == 2
+    registry_entry = _training_loop_entry(index_doc, "registry")
+    assert registry_entry["validation"]["valid"] is True
+
+    baseline_fx = _eval_runner_fixture(tmp_path / "fx-baseline", seed=44)
+    baseline_info = _eval_robustness_make_suite(tmp_path, baseline_fx, [0.9], name="baseline")
+    baseline_suite = baseline_info["suite"]
+    baseline_path = tmp_path / "baseline-suite.json"
+    baseline_path.write_text(
+        json.dumps(baseline_suite, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    fresh_reg = tmp_path / "registry-baseline"
+    drop_gate_path = _eval_robustness_write_gate(
+        tmp_path,
+        "gate-drop",
+        {"metrics": {"accuracy": {"min": 0.5, "max_drop": 0.05}}, "min_samples_per_ability": 1},
+    )
+    drop_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        fresh_reg,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_info["suite_path"],
+        "--gate",
+        drop_gate_path,
+        "--baseline-report",
+        baseline_path,
+        repo_root=repo_root,
+    )
+    assert drop_res.returncode == 1, drop_res.stderr
+    drop_payload = json.loads(drop_res.stdout)
+    assert drop_payload["gate"]["baseline_report_id"] == baseline_suite["suite_id"]
+    assert any(r["code"] == "drop_exceeds" for r in drop_payload["gate"]["reasons"])
+    drop_ok_gate_path = _eval_robustness_write_gate(
+        tmp_path,
+        "gate-drop-ok",
+        {"metrics": {"accuracy": {"min": 0.5, "max_drop": 0.15}}, "min_samples_per_ability": 1},
+    )
+    drop_ok_reg = tmp_path / "registry-baseline-ok"
+    drop_ok_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        drop_ok_reg,
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_info["suite_path"],
+        "--gate",
+        drop_ok_gate_path,
+        "--baseline-report",
+        baseline_path,
+        repo_root=repo_root,
+    )
+    assert drop_ok_res.returncode == 0, drop_ok_res.stderr
+    drop_ok_payload = json.loads(drop_ok_res.stdout)
+    assert drop_ok_payload["gate"]["baseline_report_id"] == baseline_suite["suite_id"]
+    assert drop_ok_payload["passed"] is True
+
+    mismatch_baseline_path = tmp_path / "baseline-suite-mismatch.json"
+    mismatch_baseline_path.write_text(
+        json.dumps(
+            _eval_robustness_resign_suite(baseline_suite, eval_set_digest="0" * 64),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        tmp_path / "registry-baseline-mismatch",
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_info["suite_path"],
+        "--gate",
+        drop_gate_path,
+        "--baseline-report",
+        mismatch_baseline_path,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "BASELINE_EVAL_SET_MISMATCH" in res.stderr
+    bad_baseline_path = tmp_path / "baseline-bad-schema.json"
+    bad_baseline_path.write_text(json.dumps({"schema": "nope"}) + "\n", encoding="utf-8")
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        tmp_path / "registry-baseline-bad",
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_info["suite_path"],
+        "--gate",
+        drop_gate_path,
+        "--baseline-report",
+        bad_baseline_path,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 2 and "EVAL_REPORT_INVALID" in res.stderr
+    broken_baseline = json.loads(json.dumps(baseline_suite))
+    broken_baseline["suite_digest"] = "0" * 64
+    broken_baseline_path = tmp_path / "baseline-broken-suite.json"
+    broken_baseline_path.write_text(
+        json.dumps(broken_baseline, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        tmp_path / "registry-baseline-broken",
+        "--run",
+        fx["run_dir"],
+        "--report",
+        suite_info["suite_path"],
+        "--gate",
+        drop_gate_path,
+        "--baseline-report",
+        broken_baseline_path,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "EVAL_SUITE_INVALID" in res.stderr
+
+    auto_reg = tmp_path / "registry-auto-baseline"
+    promoted = obs_loop.apply_adapter_gate(auto_reg, fx["run_dir"], suite_info["suite_path"], gate_path)
+    assert promoted["passed"] is True
+    candidate_fx = _eval_runner_fixture(tmp_path / "fx-candidate", seed=45)
+    candidate_info = _eval_robustness_make_suite(tmp_path, candidate_fx, [0.5, 0.6, 0.7], name="candidate")
+    auto_drop_gate = _eval_robustness_write_gate(
+        tmp_path,
+        "gate-auto-drop",
+        {"metrics": {"accuracy": {"max_drop": 0.05}}, "min_samples_per_ability": 1},
+    )
+    auto_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        auto_reg,
+        "--run",
+        candidate_fx["run_dir"],
+        "--report",
+        candidate_info["suite_path"],
+        "--gate",
+        auto_drop_gate,
+        repo_root=repo_root,
+    )
+    assert auto_res.returncode == 1, auto_res.stderr
+    auto_payload = json.loads(auto_res.stdout)
+    assert auto_payload["gate"]["baseline_report_id"] == suite["suite_id"]
+    assert any(r["code"] == "drop_exceeds" and r["scope"] == "overall" for r in auto_payload["gate"]["reasons"])
+
+    missing_baseline_reg = _eval_robustness_copy_tree(auto_reg, tmp_path / "registry-auto-missing")
+    (missing_baseline_reg / "eval-suites" / f"{suite['suite_id']}.json").unlink()
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        missing_baseline_reg,
+        "--run",
+        candidate_fx["run_dir"],
+        "--report",
+        candidate_info["suite_path"],
+        "--gate",
+        auto_drop_gate,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "REGISTRY_INVALID" in res.stderr
+    wrong_schema_reg = _eval_robustness_copy_tree(auto_reg, tmp_path / "registry-auto-wrong-schema")
+    (wrong_schema_reg / "eval-suites" / f"{suite['suite_id']}.json").write_text(
+        json.dumps({"schema": "wrong"}) + "\n", encoding="utf-8"
+    )
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        wrong_schema_reg,
+        "--run",
+        candidate_fx["run_dir"],
+        "--report",
+        candidate_info["suite_path"],
+        "--gate",
+        auto_drop_gate,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "REGISTRY_INVALID" in res.stderr
+
+    legacy_reg = tmp_path / "registry-legacy-baseline"
+    baseline_report_path = _eval_robustness_build_reports(tmp_path, fx, [0.9], name="legacy-base")[0]
+    baseline_report_doc = json.loads(baseline_report_path.read_text(encoding="utf-8"))
+    legacy_promote_gate = _eval_robustness_write_gate(
+        tmp_path,
+        "gate-legacy-promote",
+        {"metrics": {"accuracy": {"min": 0.5}}, "min_samples_per_ability": 1},
+    )
+    legacy_promoted = obs_loop.apply_adapter_gate(
+        legacy_reg, fx["run_dir"], baseline_report_path, legacy_promote_gate
+    )
+    assert legacy_promoted["passed"] is True
+    assert "suite_digest" not in legacy_promoted["adapter"]
+    legacy_drop_res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        legacy_reg,
+        "--run",
+        candidate_fx["run_dir"],
+        "--report",
+        candidate_info["suite_path"],
+        "--gate",
+        auto_drop_gate,
+        repo_root=repo_root,
+    )
+    assert legacy_drop_res.returncode == 1, legacy_drop_res.stderr
+    legacy_drop_payload = json.loads(legacy_drop_res.stdout)
+    assert legacy_drop_payload["gate"]["baseline_report_id"] == baseline_report_doc["report_id"]
+    assert any(r["code"] == "drop_exceeds" and r["scope"] == "overall" for r in legacy_drop_payload["gate"]["reasons"])
+    legacy_missing_reg = _eval_robustness_copy_tree(legacy_reg, tmp_path / "registry-legacy-missing-report")
+    (legacy_missing_reg / "eval-reports" / f"{baseline_report_doc['report_id']}.json").unlink()
+    res = _eval_robustness_cli(
+        "apply-eval-gate",
+        "--registry",
+        legacy_missing_reg,
+        "--run",
+        candidate_fx["run_dir"],
+        "--report",
+        candidate_info["suite_path"],
+        "--gate",
+        auto_drop_gate,
+        repo_root=repo_root,
+    )
+    assert res.returncode == 1 and "REGISTRY_INVALID" in res.stderr
+
+    legacy_rollback_reg = tmp_path / "registry-legacy-rollback"
+    leg_a = _eval_runner_fixture(tmp_path / "leg-a", seed=42)
+    leg_a_report = _eval_robustness_build_reports(tmp_path, leg_a, [0.8], name="leg-a")[0]
+    leg_a_promoted = obs_loop.apply_adapter_gate(legacy_rollback_reg, leg_a["run_dir"], leg_a_report, legacy_promote_gate)
+    assert leg_a_promoted["passed"] is True
+    leg_a_id = leg_a_promoted["adapter"]["adapter_id"]
+    leg_b = _eval_runner_fixture(tmp_path / "leg-b", seed=43)
+    leg_b_report = _eval_robustness_build_reports(tmp_path, leg_b, [0.9], name="leg-b")[0]
+    leg_b_promoted = obs_loop.apply_adapter_gate(legacy_rollback_reg, leg_b["run_dir"], leg_b_report, legacy_promote_gate)
+    assert leg_b_promoted["passed"] is True
+    legacy_rolled = obs_loop.rollback_adapter(legacy_rollback_reg, to_adapter_id=leg_a_id, reason="legacy-rollback")
+    assert "suite_digest" not in legacy_rolled["active"]
+    assert "suite_digest" not in legacy_rolled["audit_event"]
+    assert legacy_rolled["active"]["eval_report_id"] == json.loads(leg_a_report.read_text(encoding="utf-8"))["report_id"]
+    assert obs_loop.validate_adapter_registry(legacy_rollback_reg)["valid"] is True
+
+
+# ---------------------------------------------------------------------------
+# Production readiness preset: explicit thresholds, label coverage, split audit
+# ---------------------------------------------------------------------------
+
+_PRODUCTION_READINESS_ABILITIES = (
+    "prod-ability-alpha",
+    "prod-ability-beta",
+    "prod-ability-gamma",
+    "prod-ability-delta",
+)
+
+
+def _production_readiness_ability_outcomes():
+    outcomes = []
+    for ability in ("prod-ability-alpha", "prod-ability-beta"):
+        outcomes.extend([(ability, "passed")] * 30)
+    outcomes.extend(
+        ("prod-ability-gamma", "passed" if i < 25 else "unavailable") for i in range(30)
+    )
+    outcomes.extend(
+        ("prod-ability-delta", "passed" if i < 16 else "unavailable") for i in range(30)
+    )
+    return outcomes
+
+
+def _production_readiness_spawn(i: int, ability_id: str, outcome_status: str):
+    prompt = f"Production readiness fixture task {i:03d} for {ability_id}"
+    response = f"Production readiness fixture response {i:03d}"
+    digest = hashlib.sha256(ability_id.encode("utf-8")).hexdigest()
+    return {
+        "spawn_execution_id": f"spawn-prod-{i:03d}",
+        "task_id": f"task-prod-{i:03d}",
+        "bucket": "2026-12-30",
+        "created_at": "2026-12-30T00:00:00.000000Z",
+        "task_input": {"prompt": prompt, "acceptance": None},
+        "execution_transcript": {
+            "entries": [{"prompt": prompt, "response": response}],
+            "truncated": False,
+        },
+        "execution_evidence": {"evidence": [], "ledger": [], "truncated": False},
+        "training_group": {
+            "group_key": f"task:task-prod-{i:03d}",
+            "group_key_basis": "task_id",
+        },
+        "content_fingerprint": {
+            "task_input_sha256": hashlib.sha256(
+                f"task-input-{i:03d}".encode("utf-8")
+            ).hexdigest(),
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        },
+        "ability_attribution": {
+            "schema": "bench-observation-ability-attribution.v1",
+            "primary_ability": {
+                "ability_id": ability_id,
+                "version": "1.0.0",
+                "digest": digest,
+            },
+            "scope": "single_ability",
+            "attributable": True,
+            "ability_versions": [f"{ability_id}@1.0.0"],
+        },
+        "abilities": [
+            {"ability_id": ability_id, "version": "1.0.0", "digest": digest}
+        ],
+        "ability_count": 1,
+        "ability_domains": ["production-fixture"],
+        "ability_lineage_families": ["lineage:prod-fixture@1.0.0"],
+        "harness": "probe-fixture",
+        "mode": "spawn",
+        "outcome": {"status": outcome_status, "scope": "task", "source": "probe.fixture"},
+        "training_sample": {
+            "tier": "complete",
+            "single_ability": True,
+            "flags": [],
+            "outcome_status": (
+                outcome_status if outcome_status in ("passed", "failed") else "unknown"
+            ),
+        },
+        "training_eligibility": {"eligible": True, "exclusion_reasons": []},
+        "training_signals": {"tokens": None, "cost": None, "latency_ms": None},
+    }
+
+
+def _production_readiness_fixture(outcomes=None, seed_prefix="prod-ready-fixture"):
+    outcomes = outcomes or _production_readiness_ability_outcomes()
+    basis = "task_input"
+    seed = None
+    spawns = []
+    for k in range(1, 500):
+        candidate = f"{seed_prefix}-{k}"
+        spawns = [
+            _production_readiness_spawn(i, ability_id, status)
+            for i, (ability_id, status) in enumerate(outcomes)
+        ]
+        components, meta = obs_export._split_group_components(spawns, basis)
+        counts = {"train": 0, "validation": 0, "test": 0}
+        split_infos = []
+        for spawn in spawns:
+            group_key = spawn["training_group"]["group_key"]
+            info = obs_export._training_split(
+                spawn,
+                candidate,
+                0.8,
+                0.1,
+                0.1,
+                split_basis=basis,
+                split_group_key=components[group_key],
+            )
+            split_infos.append(info)
+            counts[info["split"]] += 1
+        if all(counts[name] >= 10 for name in counts):
+            seed = candidate
+            for spawn, info in zip(spawns, split_infos):
+                spawn["training_split"] = info
+            break
+    assert seed is not None
+    rows = [obs_export._training_row(spawn) for spawn in spawns]
+    return {
+        "seed": seed,
+        "basis": basis,
+        "ratios": (0.8, 0.1, 0.1),
+        "spawns": spawns,
+        "rows": rows,
+        "meta": meta,
+    }
+
+
+def _production_readiness_write_export(
+    root,
+    fixture,
+    *,
+    spawns=None,
+    rows=None,
+    split_manifest="auto",
+    manifest_mutator=None,
+):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    spawns = fixture["spawns"] if spawns is None else spawns
+    rows = fixture["rows"] if rows is None else rows
+    files = {}
+    digest = {}
+    counts = {}
+    for file_key, digest_key, count_key in (
+        ("records", "records_jsonl", "records"),
+        ("decisions", "decisions_jsonl", "decisions"),
+        ("decision_summaries", "decision_summaries_jsonl", "decision_summaries"),
+        ("ability_snapshots", "ability_snapshots_jsonl", "ability_snapshots"),
+        ("ability_lineage", "ability_lineage_jsonl", "ability_lineage"),
+    ):
+        name = f"{file_key}.jsonl"
+        (root / name).write_text("", encoding="utf-8")
+        files[file_key] = name
+        digest[digest_key] = hashlib.sha256(b"").hexdigest()
+        counts[count_key] = 0
+    spawn_text, spawn_sha = obs_export._jsonl_digest(spawns)
+    (root / "spawn_executions.jsonl").write_text(spawn_text, encoding="utf-8")
+    files["spawn_executions"] = "spawn_executions.jsonl"
+    digest["spawn_executions_jsonl"] = spawn_sha
+    counts["spawn_executions"] = len(spawns)
+    row_text, row_sha = obs_export._jsonl_digest(rows)
+    (root / "training_rows.jsonl").write_text(row_text, encoding="utf-8")
+    files["training_rows"] = "training_rows.jsonl"
+    digest["training_rows_jsonl"] = row_sha
+    counts["training_rows"] = len(rows)
+    manifest = {
+        "schema": obs_export.TRAINING_MANIFEST_SCHEMA,
+        "contract_version": {"export_contract": "v16"},
+        "dataset_id": f"obs-train-{fixture['seed']}",
+        "generated_at": "2026-12-30T00:00:00Z",
+        "tenant_id": "default",
+        "filters": {
+            "split_seed": fixture["seed"],
+            "split_basis": fixture["basis"],
+            "train_ratio": fixture["ratios"][0],
+            "validation_ratio": fixture["ratios"][1],
+            "test_ratio": fixture["ratios"][2],
+            "min_rows_per_split": 1,
+        },
+        "files": files,
+        "digest": digest,
+        "counts": counts,
+        "training_leakage": obs_export._training_leakage_summary(rows),
+        "normalized_leakage": obs_export._normalized_leakage_summary(rows),
+        "length_profile": obs_export._training_length_profile(rows),
+        "agentic_projection": obs_export._agentic_projection_summary(rows),
+        "split_coverage": obs_export._split_coverage_summary(rows, 1),
+    }
+    if split_manifest == "auto":
+        manifest["split_manifest"] = obs_export._split_manifest(
+            spawns,
+            fixture["seed"],
+            fixture["ratios"][0],
+            fixture["ratios"][1],
+            fixture["ratios"][2],
+            split_basis=fixture["basis"],
+            split_components=fixture["meta"],
+        )
+    elif split_manifest is not None:
+        manifest["split_manifest"] = split_manifest
+    if manifest_mutator is not None:
+        manifest_mutator(manifest)
+    (root / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _production_readiness_check(report, name):
+    for check in report["checks"]:
+        if check["name"] == name:
+            return check
+    raise AssertionError(f"missing readiness check {name}")
+
+
+def _production_readiness_smoke9():
+    outcomes = [
+        ("prod-ability-alpha", "passed"),
+        ("prod-ability-alpha", "passed"),
+        ("prod-ability-alpha", "passed"),
+        ("prod-ability-alpha", "passed"),
+        ("prod-ability-alpha", "passed"),
+        ("prod-ability-beta", "unavailable"),
+        ("prod-ability-beta", "unavailable"),
+        ("prod-ability-gamma", "unavailable"),
+        ("prod-ability-delta", "unavailable"),
+    ]
+    smoke_spawns = [
+        _production_readiness_spawn(i, aid, st) for i, (aid, st) in enumerate(outcomes)
+    ]
+    basis = "prompt"
+    components, meta = obs_export._split_group_components(smoke_spawns, basis)
+    for spawn in smoke_spawns:
+        gk = spawn["training_group"]["group_key"]
+        spawn["training_split"] = obs_export._training_split(
+            spawn,
+            "prod-smoke-fixture-1",
+            0.8,
+            0.1,
+            0.1,
+            split_basis=basis,
+            split_group_key=components[gk],
+        )
+    return {
+        "seed": "prod-smoke-fixture-1",
+        "basis": basis,
+        "ratios": (0.8, 0.1, 0.1),
+        "spawns": smoke_spawns,
+        "rows": [obs_export._training_row(spawn) for spawn in smoke_spawns],
+        "meta": meta,
+    }
+
+
+def test_production_readiness_ready_export_and_thresholds(tmp_path):
+    fixture = _production_readiness_fixture()
+    ready_dir = tmp_path / "ready120"
+    _production_readiness_write_export(ready_dir, fixture)
+    validation = obs_export.validate_training_export(ready_dir)
+    assert validation["valid"] is True, validation["failed_checks"]
+    assert validation["warnings"] == []
+
+    legacy = obs_export.assess_training_readiness(ready_dir)
+    assert legacy["status"] == "ready"
+    assert legacy["policy"]["preset"] == "sft-ready"
+    legacy_thresholds = legacy["policy"]["thresholds"]
+    assert legacy_thresholds["eligible_rows_minimum"] == 1
+    assert legacy_thresholds["split_minimum_rows"] == 1
+    assert legacy_thresholds["samples_per_ability_minimum"] is None
+    assert legacy_thresholds["labeled_outcomes_per_ability_minimum"] is None
+    assert legacy_thresholds["outcome_coverage_ratio_minimum"] is None
+    assert legacy_thresholds["sources"]["eligible_rows_minimum"] == "preset:sft-ready"
+    assert (
+        legacy_thresholds["sources"]["split_minimum_rows"]
+        == "manifest.split_coverage.minimum_rows_per_split"
+    )
+    assert legacy_thresholds["sources"]["samples_per_ability_minimum"] is None
+
+    report = obs_export.assess_training_readiness(ready_dir, preset="production")
+    assert report["status"] == "ready"
+    assert report["ready"] is True
+    assert report["failed_blockers"] == []
+    policy = report["policy"]
+    assert policy["preset"] == "production"
+    thresholds = policy["thresholds"]
+    assert thresholds["eligible_rows_minimum"] == 100
+    assert thresholds["split_minimum_rows"] == 10
+    assert thresholds["samples_per_ability_minimum"] == 20
+    assert thresholds["labeled_outcomes_per_ability_minimum"] == 10
+    assert thresholds["outcome_coverage_ratio_minimum"] == 0.8
+    assert thresholds["sources"] == {
+        "eligible_rows_minimum": "preset:production",
+        "split_minimum_rows": "preset:production",
+        "samples_per_ability_minimum": "preset:production",
+        "labeled_outcomes_per_ability_minimum": "preset:production",
+        "outcome_coverage_ratio_minimum": "preset:production",
+    }
+    manifest = json.loads((ready_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert policy["split_seed"] == manifest["split_manifest"]["seed"]
+    assert policy["split_basis"] == manifest["split_manifest"]["basis"]
+    assert policy["min_samples_per_ability"] == 20
+    assert policy["min_labeled_outcomes_per_ability"] == 10
+    assert policy["min_outcome_coverage_ratio"] == 0.8
+
+    coverage = report["label_coverage"]
+    assert coverage["rows_total"] == 120
+    assert coverage["rows_with_labeled_outcome"] == 101
+    assert coverage["rows_unavailable_outcome"] == 19
+    assert coverage["rows_missing_outcome"] == 0
+    assert coverage["outcome_coverage_ratio"] == pytest.approx(101 / 120)
+    assert coverage["outcome_status_counts"] == {"passed": 101, "unavailable": 19}
+    by_ability = coverage["by_ability"]
+    assert set(by_ability) == {
+        f"{ability}@1.0.0" for ability in _PRODUCTION_READINESS_ABILITIES
+    }
+    assert {key: entry["sample_count"] for key, entry in by_ability.items()} == {
+        f"{ability}@1.0.0": 30 for ability in _PRODUCTION_READINESS_ABILITIES
+    }
+    assert {key: entry["labeled_outcomes"] for key, entry in by_ability.items()} == {
+        "prod-ability-alpha@1.0.0": 30,
+        "prod-ability-beta@1.0.0": 30,
+        "prod-ability-gamma@1.0.0": 25,
+        "prod-ability-delta@1.0.0": 16,
+    }
+
+    split_audit = report["split_audit"]
+    assert split_audit["recomputes"] is True
+    assert split_audit["reason"] is None
+    assert split_audit["source"] == "manifest.split_manifest"
+    assert split_audit["mismatch_count"] == 0
+    assert split_audit["spawns_checked"] == 120
+    assert split_audit["rows_checked"] == 120
+    assert split_audit["declared_spawn_by_split"] == split_audit["recomputed_spawn_by_split"]
+    assert split_audit["declared_spawn_by_split"] == manifest["split_manifest"]["sample_counts"]
+    assert split_audit["declared_row_by_split"] == split_audit["recomputed_row_by_split"]
+    assert split_audit["declared_row_by_split"] == report["summary"]["by_split"]
+    assert split_audit["leakage"] == report["summary"]["leakage"]
+    for split_name in ("train", "validation", "test"):
+        assert split_audit["recomputed_row_by_split"][split_name] >= 10
+
+    split_check = _production_readiness_check(report, "split_assignment_recomputes")
+    assert split_check["severity"] == "blocker"
+    assert split_check["passed"] is True
+    assert split_check["detail"]["recomputes"] is True
+    assert split_check["detail"]["mismatch_count"] == 0
+    samples_check = _production_readiness_check(report, "samples_per_ability_minimum")
+    assert samples_check["passed"] is True
+    assert samples_check["detail"]["minimum"] == 20
+    assert samples_check["detail"]["source"] == "preset:production"
+    assert samples_check["detail"]["ability_count"] == 4
+    assert samples_check["detail"]["failing_abilities"] == []
+    labeled_check = _production_readiness_check(
+        report, "labeled_outcomes_per_ability_minimum"
+    )
+    assert labeled_check["passed"] is True
+    assert labeled_check["detail"]["minimum"] == 10
+    assert labeled_check["detail"]["failing_abilities"] == []
+    coverage_check = _production_readiness_check(report, "outcome_coverage_below_min")
+    assert coverage_check["passed"] is True
+    assert coverage_check["detail"]["minimum"] == 0.8
+    assert coverage_check["detail"]["rows_with_labeled_outcome"] == 101
+    assert coverage_check["detail"]["rows_unavailable_outcome"] == 19
+
+
+def test_production_readiness_smoke_blocked_and_package_refuses(tmp_path):
+    smoke_fixture = _production_readiness_smoke9()
+    smoke_dir = tmp_path / "smoke9"
+    _production_readiness_write_export(smoke_dir, smoke_fixture)
+    validation = obs_export.validate_training_export(smoke_dir)
+    assert validation["valid"] is True, validation["failed_checks"]
+
+    legacy = obs_export.assess_training_readiness(smoke_dir)
+    assert legacy["status"] == "ready"
+    assert legacy["failed_blockers"] == []
+    split_legacy_check = _production_readiness_check(
+        legacy, "split_assignment_recomputes"
+    )
+    assert split_legacy_check["severity"] == "informational"
+    assert split_legacy_check["passed"] is True
+    assert legacy["policy"]["split_seed"] == "prod-smoke-fixture-1"
+    assert legacy["policy"]["split_basis"] == "prompt"
+
+    report = obs_export.assess_training_readiness(smoke_dir, preset="production")
+    assert report["status"] == "blocked"
+    assert report["ready"] is False
+    assert report["failed_blockers"] == [
+        "eligible_rows_minimum",
+        "split_minimum_rows",
+        "samples_per_ability_minimum",
+        "labeled_outcomes_per_ability_minimum",
+        "outcome_coverage_below_min",
+    ]
+    thresholds = report["policy"]["thresholds"]
+    assert thresholds["eligible_rows_minimum"] == 100
+    assert thresholds["split_minimum_rows"] == 10
+    assert thresholds["samples_per_ability_minimum"] == 20
+    assert thresholds["labeled_outcomes_per_ability_minimum"] == 10
+    assert thresholds["outcome_coverage_ratio_minimum"] == 0.8
+    assert report["policy"]["split_seed"] == "prod-smoke-fixture-1"
+    assert report["policy"]["split_basis"] == "prompt"
+    coverage = report["label_coverage"]
+    assert coverage["rows_total"] == 9
+    assert coverage["rows_with_labeled_outcome"] == 5
+    assert coverage["rows_unavailable_outcome"] == 4
+    assert coverage["rows_missing_outcome"] == 0
+    assert coverage["outcome_coverage_ratio"] == pytest.approx(5 / 9)
+    assert coverage["outcome_status_counts"] == {"passed": 5, "unavailable": 4}
+    assert coverage["by_ability"]["prod-ability-alpha@1.0.0"]["labeled_outcomes"] == 5
+    assert coverage["by_ability"]["prod-ability-beta@1.0.0"]["labeled_outcomes"] == 0
+    split_audit = report["split_audit"]
+    assert split_audit["recomputes"] is True
+    assert split_audit["mismatch_count"] == 0
+    assert split_audit["declared_row_by_split"] == report["summary"]["by_split"]
+    assert split_audit["declared_spawn_by_split"] == split_audit["recomputed_spawn_by_split"]
+    assert split_audit["leakage"] == report["summary"]["leakage"]
+
+    samples_detail = _production_readiness_check(
+        report, "samples_per_ability_minimum"
+    )["detail"]
+    failing_samples = {item["ability"]: item for item in samples_detail["failing_abilities"]}
+    assert set(failing_samples) == {
+        "prod-ability-alpha@1.0.0",
+        "prod-ability-beta@1.0.0",
+        "prod-ability-gamma@1.0.0",
+        "prod-ability-delta@1.0.0",
+    }
+    assert {key: item["sample_count"] for key, item in failing_samples.items()} == {
+        "prod-ability-alpha@1.0.0": 5,
+        "prod-ability-beta@1.0.0": 2,
+        "prod-ability-gamma@1.0.0": 1,
+        "prod-ability-delta@1.0.0": 1,
+    }
+    labeled_detail = _production_readiness_check(
+        report, "labeled_outcomes_per_ability_minimum"
+    )["detail"]
+    failing_labeled = {
+        item["ability"]: item for item in labeled_detail["failing_abilities"]
+    }
+    assert set(failing_labeled) == {
+        "prod-ability-alpha@1.0.0",
+        "prod-ability-beta@1.0.0",
+        "prod-ability-gamma@1.0.0",
+        "prod-ability-delta@1.0.0",
+    }
+    assert failing_labeled["prod-ability-alpha@1.0.0"]["labeled_outcomes"] == 5
+    assert failing_labeled["prod-ability-alpha@1.0.0"]["shortfall"] == 5
+    assert failing_labeled["prod-ability-beta@1.0.0"]["labeled_outcomes"] == 0
+    assert failing_labeled["prod-ability-beta@1.0.0"]["minimum"] == 10
+    assert failing_labeled["prod-ability-beta@1.0.0"]["shortfall"] == 10
+
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parent.parent
+    refused_out = tmp_path / "refused-package"
+    refused = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "package-export",
+            "--dir",
+            str(smoke_dir),
+            "--out",
+            str(refused_out),
+            "--require-ready",
+            "--readiness-preset",
+            "production",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode == 2, refused.stderr
+    assert "not training-ready" in refused.stderr
+    for blocker in (
+        "eligible_rows_minimum",
+        "split_minimum_rows",
+        "samples_per_ability_minimum",
+        "labeled_outcomes_per_ability_minimum",
+        "outcome_coverage_below_min",
+    ):
+        assert blocker in refused.stderr
+    assert not refused_out.exists()
+
+    legacy_out = tmp_path / "legacy-package"
+    legacy_pkg = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "package-export",
+            "--dir",
+            str(smoke_dir),
+            "--out",
+            str(legacy_out),
+            "--require-ready",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert legacy_pkg.returncode == 0, legacy_pkg.stderr
+    pkg_manifest = json.loads(
+        (legacy_out / "package_manifest.json").read_text(encoding="utf-8")
+    )
+    assert pkg_manifest["readiness"]["policy"]["preset"] == "sft-ready"
+    assert pkg_manifest["readiness"]["thresholds"]["eligible_rows_minimum"] == 1
+    assert pkg_manifest["readiness"]["thresholds"]["samples_per_ability_minimum"] is None
+
+
+def test_production_readiness_label_coverage_exact_counts(tmp_path):
+    fixture = _production_readiness_fixture()
+    rows = [json.loads(json.dumps(row)) for row in fixture["rows"]]
+    for row in rows[:10]:
+        row["_original_status"] = json.loads(json.dumps(row.get("outcome")))
+    rows[0]["outcome"] = None
+    rows[1]["outcome"] = None
+    rows[2]["outcome"] = None
+    rows[3]["outcome"] = {}
+    rows[4]["outcome"] = {}
+    rows[5]["outcome"] = {}
+    rows[6]["outcome"] = {"status": ""}
+    rows[7]["outcome"] = {"status": ""}
+    rows[8]["outcome"] = {"status": "unknown"}
+    rows[9]["outcome"] = {"status": "unknown"}
+    for row in rows:
+        row.pop("_original_status", None)
+    mutant_dir = tmp_path / "mixed-outcomes"
+    _production_readiness_write_export(mutant_dir, fixture, rows=rows)
+    assert obs_export.validate_training_export(mutant_dir)["valid"] is True
+
+    report = obs_export.assess_training_readiness(mutant_dir, preset="production")
+    assert report["status"] == "blocked"
+    coverage = report["label_coverage"]
+    assert coverage["rows_total"] == 120
+    assert coverage["rows_with_labeled_outcome"] == 91
+    assert coverage["rows_unavailable_outcome"] == 21
+    assert coverage["rows_missing_outcome"] == 8
+    assert coverage["outcome_coverage_ratio"] == pytest.approx(91 / 120)
+    assert coverage["outcome_status_counts"] == {
+        "missing": 8,
+        "passed": 91,
+        "unknown": 2,
+        "unavailable": 19,
+    }
+    assert "failed" not in coverage["outcome_status_counts"]
+    alpha = coverage["by_ability"]["prod-ability-alpha@1.0.0"]
+    assert alpha["sample_count"] == 30
+    assert alpha["labeled_outcomes"] == 20
+    assert alpha["unavailable_outcomes"] == 2
+    assert alpha["missing_outcomes"] == 8
+    assert alpha["outcome_coverage_ratio"] == pytest.approx(20 / 30)
+    assert report["failed_blockers"] == ["outcome_coverage_below_min"]
+    detail = _production_readiness_check(report, "outcome_coverage_below_min")["detail"]
+    assert detail["rows_with_labeled_outcome"] == 91
+    assert detail["rows_unavailable_outcome"] == 21
+    assert detail["rows_missing_outcome"] == 8
+    assert detail["minimum"] == 0.8
+
+    # Fewer than 10 labeled outcomes for delta -> named ability in blocker detail.
+    fixture2 = _production_readiness_fixture()
+    rows2 = [json.loads(json.dumps(row)) for row in fixture2["rows"]]
+    delta_labeled_seen = 0
+    for row in rows2:
+        if (
+            row["ability"]["ability_id"] == "prod-ability-delta"
+            and row["outcome"]["status"] == "passed"
+            and delta_labeled_seen < 8
+        ):
+            row["outcome"] = {"status": "unavailable"}
+            delta_labeled_seen += 1
+    assert delta_labeled_seen == 8
+    delta_dir = tmp_path / "delta-shortfall"
+    _production_readiness_write_export(delta_dir, fixture2, rows=rows2)
+    assert obs_export.validate_training_export(delta_dir)["valid"] is True
+    delta_report = obs_export.assess_training_readiness(delta_dir, preset="production")
+    assert delta_report["status"] == "blocked"
+    assert delta_report["failed_blockers"] == [
+        "labeled_outcomes_per_ability_minimum",
+        "outcome_coverage_below_min",
+    ]
+    delta_coverage = delta_report["label_coverage"]
+    assert delta_coverage["rows_with_labeled_outcome"] == 93
+    assert delta_coverage["rows_unavailable_outcome"] == 27
+    assert delta_coverage["outcome_status_counts"] == {"passed": 93, "unavailable": 27}
+    delta_check = _production_readiness_check(
+        delta_report, "labeled_outcomes_per_ability_minimum"
+    )
+    assert delta_check["severity"] == "blocker"
+    assert delta_check["passed"] is False
+    assert delta_check["detail"]["failing_abilities"] == [
+        {
+            "ability": "prod-ability-delta@1.0.0",
+            "ability_id": "prod-ability-delta",
+            "version": "1.0.0",
+            "sample_count": 30,
+            "labeled_outcomes": 8,
+            "minimum": 10,
+            "shortfall": 2,
+        }
+    ]
+    delta_ability = delta_coverage["by_ability"]["prod-ability-delta@1.0.0"]
+    assert delta_ability["labeled_outcomes"] == 8
+    assert delta_ability["unavailable_outcomes"] == 22
+    assert delta_ability["sample_count"] == 30
+
+
+def test_production_readiness_explicit_overrides(tmp_path):
+    fixture = _production_readiness_fixture()
+    ready_dir = tmp_path / "ready120"
+    _production_readiness_write_export(ready_dir, fixture)
+
+    stricter = obs_export.assess_training_readiness(
+        ready_dir,
+        preset="production",
+        min_samples_per_ability=40,
+        min_labeled_outcomes_per_ability=31,
+        min_outcome_coverage_ratio=0.9,
+    )
+    assert stricter["status"] == "blocked"
+    assert stricter["failed_blockers"] == [
+        "samples_per_ability_minimum",
+        "labeled_outcomes_per_ability_minimum",
+        "outcome_coverage_below_min",
+    ]
+    policy = stricter["policy"]
+    assert policy["min_samples_per_ability"] == 40
+    assert policy["min_labeled_outcomes_per_ability"] == 31
+    assert policy["min_outcome_coverage_ratio"] == 0.9
+    thresholds = policy["thresholds"]
+    assert thresholds["samples_per_ability_minimum"] == 40
+    assert thresholds["labeled_outcomes_per_ability_minimum"] == 31
+    assert thresholds["outcome_coverage_ratio_minimum"] == 0.9
+    assert thresholds["sources"]["samples_per_ability_minimum"] == "policy_override"
+    assert (
+        thresholds["sources"]["labeled_outcomes_per_ability_minimum"]
+        == "policy_override"
+    )
+    assert thresholds["sources"]["outcome_coverage_ratio_minimum"] == "policy_override"
+    assert thresholds["sources"]["eligible_rows_minimum"] == "preset:production"
+    assert thresholds["sources"]["split_minimum_rows"] == "preset:production"
+
+    samples_detail = _production_readiness_check(
+        stricter, "samples_per_ability_minimum"
+    )["detail"]
+    assert samples_detail["minimum"] == 40
+    assert samples_detail["source"] == "policy_override"
+    assert len(samples_detail["failing_abilities"]) == 4
+    assert all(item["shortfall"] == 10 for item in samples_detail["failing_abilities"])
+    labeled_detail = _production_readiness_check(
+        stricter, "labeled_outcomes_per_ability_minimum"
+    )["detail"]
+    assert labeled_detail["minimum"] == 31
+    assert labeled_detail["source"] == "policy_override"
+    assert len(labeled_detail["failing_abilities"]) == 4
+    coverage_detail = _production_readiness_check(
+        stricter, "outcome_coverage_below_min"
+    )["detail"]
+    assert coverage_detail["minimum"] == 0.9
+    assert coverage_detail["source"] == "policy_override"
+    assert coverage_detail["ratio"] == pytest.approx(101 / 120)
+
+    # Relaxing explicit thresholds on a labeled-shortfall export changes the verdict
+    # without fabricating labels or converting unavailable outcomes.
+    fixture2 = _production_readiness_fixture()
+    rows2 = [json.loads(json.dumps(row)) for row in fixture2["rows"]]
+    mutated = 0
+    for row in rows2:
+        if (
+            row["ability"]["ability_id"] == "prod-ability-delta"
+            and row["outcome"]["status"] == "passed"
+            and mutated < 8
+        ):
+            row["outcome"] = {"status": "unavailable"}
+            mutated += 1
+    blocked_dir = tmp_path / "delta-blocked"
+    _production_readiness_write_export(blocked_dir, fixture2, rows=rows2)
+    relaxed = obs_export.assess_training_readiness(
+        blocked_dir,
+        preset="production",
+        min_labeled_outcomes_per_ability=8,
+        min_outcome_coverage_ratio=0.77,
+    )
+    assert relaxed["status"] == "ready"
+    assert relaxed["failed_blockers"] == []
+    assert relaxed["policy"]["thresholds"]["sources"] == {
+        "eligible_rows_minimum": "preset:production",
+        "split_minimum_rows": "preset:production",
+        "samples_per_ability_minimum": "preset:production",
+        "labeled_outcomes_per_ability_minimum": "policy_override",
+        "outcome_coverage_ratio_minimum": "policy_override",
+    }
+    assert relaxed["policy"]["thresholds"]["labeled_outcomes_per_ability_minimum"] == 8
+    assert relaxed["policy"]["thresholds"]["outcome_coverage_ratio_minimum"] == 0.77
+    assert relaxed["label_coverage"]["rows_with_labeled_outcome"] == 93
+    assert relaxed["label_coverage"]["rows_unavailable_outcome"] == 27
+    assert relaxed["label_coverage"]["outcome_status_counts"] == {
+        "passed": 93,
+        "unavailable": 27,
+    }
+    delta_ability = relaxed["label_coverage"]["by_ability"]["prod-ability-delta@1.0.0"]
+    assert delta_ability["labeled_outcomes"] == 8
+    assert delta_ability["unavailable_outcomes"] == 22
+
+    # REQ-PRODREADY-05 worked example: API and CLI agree for 0.5/5/10 overrides.
+    import subprocess
+    import sys
+
+    api_ok = obs_export.assess_training_readiness(
+        ready_dir,
+        preset="production",
+        min_outcome_coverage_ratio=0.5,
+        min_labeled_outcomes_per_ability=5,
+        min_samples_per_ability=10,
+    )
+    repo_root = Path(__file__).resolve().parent.parent
+    cli_ok = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "assess-export",
+            "--dir",
+            str(ready_dir),
+            "--preset",
+            "production",
+            "--min-outcome-coverage-ratio",
+            "0.5",
+            "--min-labeled-outcomes-per-ability",
+            "5",
+            "--min-samples-per-ability",
+            "10",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_ok.returncode == 0, cli_ok.stderr
+    cli_ok_payload = json.loads(cli_ok.stdout)
+    assert api_ok["status"] == "ready" == cli_ok_payload["status"]
+    assert api_ok["failed_blockers"] == [] == cli_ok_payload["failed_blockers"]
+    expected_thresholds = api_ok["policy"]["thresholds"]
+    assert cli_ok_payload["policy"]["thresholds"] == expected_thresholds
+    assert expected_thresholds["outcome_coverage_ratio_minimum"] == 0.5
+    assert expected_thresholds["labeled_outcomes_per_ability_minimum"] == 5
+    assert expected_thresholds["samples_per_ability_minimum"] == 10
+    assert expected_thresholds["sources"]["outcome_coverage_ratio_minimum"] == "policy_override"
+    assert expected_thresholds["sources"]["labeled_outcomes_per_ability_minimum"] == "policy_override"
+    assert expected_thresholds["sources"]["samples_per_ability_minimum"] == "policy_override"
+    assert expected_thresholds["sources"]["eligible_rows_minimum"] == "preset:production"
+    assert expected_thresholds["sources"]["split_minimum_rows"] == "preset:production"
+    assert cli_ok_payload["label_coverage"] == api_ok["label_coverage"]
+
+
+def test_production_readiness_threshold_validation(tmp_path):
+    fixture = _production_readiness_fixture()
+    ready_dir = tmp_path / "ready120"
+    _production_readiness_write_export(ready_dir, fixture)
+    missing = tmp_path / "missing-export"
+    with pytest.raises(ValueError, match="min_samples_per_ability"):
+        obs_export.assess_training_readiness(
+            missing, preset="production", min_samples_per_ability=-1
+        )
+    with pytest.raises(ValueError, match="min_samples_per_ability"):
+        obs_export.assess_training_readiness(
+            ready_dir, preset="production", min_samples_per_ability=True
+        )
+    with pytest.raises(ValueError, match="min_labeled_outcomes_per_ability"):
+        obs_export.assess_training_readiness(
+            ready_dir, preset="production", min_labeled_outcomes_per_ability=-1
+        )
+    with pytest.raises(ValueError, match="min_outcome_coverage_ratio"):
+        obs_export.assess_training_readiness(
+            ready_dir, preset="production", min_outcome_coverage_ratio=1.5
+        )
+    with pytest.raises(ValueError, match="min_outcome_coverage_ratio"):
+        obs_export.assess_training_readiness(
+            ready_dir, preset="production", min_outcome_coverage_ratio=-0.1
+        )
+    with pytest.raises(ValueError, match="min_outcome_coverage_ratio"):
+        obs_export.assess_training_readiness(
+            ready_dir, preset="production", min_outcome_coverage_ratio=True
+        )
+    with pytest.raises(ValueError, match="preset must be one of"):
+        obs_export.assess_training_readiness(ready_dir, preset="production-typo")
+    zero_bound = obs_export.assess_training_readiness(
+        ready_dir,
+        preset="production",
+        min_samples_per_ability=0,
+        min_labeled_outcomes_per_ability=0,
+        min_outcome_coverage_ratio=0,
+    )
+    assert zero_bound["status"] == "ready"
+    one_bound = obs_export.assess_training_readiness(
+        ready_dir,
+        preset="production",
+        min_outcome_coverage_ratio=1,
+    )
+    assert one_bound["status"] == "blocked"
+    assert one_bound["failed_blockers"] == ["outcome_coverage_below_min"]
+    one_detail = _production_readiness_check(one_bound, "outcome_coverage_below_min")["detail"]
+    assert one_detail["minimum"] == 1.0
+    assert one_detail["ratio"] == pytest.approx(101 / 120)
+
+    empty_fixture = {
+        "seed": "prod-empty-fixture",
+        "basis": "task_input",
+        "ratios": (0.8, 0.1, 0.1),
+        "spawns": [],
+        "rows": [],
+        "meta": {},
+    }
+    empty_dir = tmp_path / "empty-export"
+    _production_readiness_write_export(empty_dir, empty_fixture)
+    empty_report = obs_export.assess_training_readiness(empty_dir, preset="production")
+    assert empty_report["status"] == "blocked"
+    assert empty_report["label_coverage"]["rows_total"] == 0
+    assert empty_report["label_coverage"]["outcome_coverage_ratio"] is None
+    empty_check = _production_readiness_check(empty_report, "outcome_coverage_below_min")
+    assert empty_check["passed"] is False
+    assert empty_check["detail"]["ratio"] is None
+    assert empty_check["detail"]["rows_total"] == 0
+
+
+def test_production_readiness_label_coverage_ability_key_fallback():
+    rows = [
+        {"ability": {"ability_id": "a", "version": "1"}, "outcome": {"status": "passed"}},
+        {"ability": {"ability_id": "b"}, "outcome": {"status": "failed"}},
+        {"ability": {}, "outcome": None},
+        {"ability": {"ability_id": "  ", "version": ""}, "outcome": {"status": "unknown"}},
+    ]
+    coverage = obs_export._build_label_coverage(rows)
+    assert coverage["rows_total"] == 4
+    assert coverage["rows_with_labeled_outcome"] == 2
+    assert coverage["rows_unavailable_outcome"] == 1
+    assert coverage["rows_missing_outcome"] == 1
+    assert coverage["outcome_coverage_ratio"] == 0.5
+    assert coverage["outcome_status_counts"] == {
+        "failed": 1,
+        "missing": 1,
+        "passed": 1,
+        "unknown": 1,
+    }
+    assert list(coverage["by_ability"]) == ["<unattributed>", "a@1", "b"]
+    unattributed = coverage["by_ability"]["<unattributed>"]
+    assert unattributed["ability_id"] is None
+    assert unattributed["version"] is None
+    assert unattributed["sample_count"] == 2
+    assert unattributed["labeled_outcomes"] == 0
+    assert unattributed["unavailable_outcomes"] == 1
+    assert unattributed["missing_outcomes"] == 1
+    assert unattributed["outcome_coverage_ratio"] == 0
+    assert coverage["by_ability"]["a@1"]["labeled_outcomes"] == 1
+    assert coverage["by_ability"]["b"]["ability_id"] == "b"
+    assert coverage["by_ability"]["b"]["version"] is None
+    assert coverage["by_ability"]["b"]["labeled_outcomes"] == 1
+    # Per-ability buckets reconcile with top-level counts.
+    assert sum(item["sample_count"] for item in coverage["by_ability"].values()) == 4
+    assert sum(item["labeled_outcomes"] for item in coverage["by_ability"].values()) == 2
+    assert sum(item["unavailable_outcomes"] for item in coverage["by_ability"].values()) == 1
+    assert sum(item["missing_outcomes"] for item in coverage["by_ability"].values()) == 1
+
+
+def test_production_readiness_split_assignment_audit(tmp_path):
+    fixture = _production_readiness_fixture()
+    # Spawn declared split mismatch: pushed into another split but recomputes elsewhere.
+    spawns = json.loads(json.dumps(fixture["spawns"]))
+    original_split = spawns[0]["training_split"]["split"]
+    wrong_split = "validation" if original_split != "validation" else "test"
+    spawns[0]["training_split"]["split"] = wrong_split
+    rows = [obs_export._training_row(spawn) for spawn in spawns]
+    mismatch_dir = tmp_path / "split-mismatch"
+    _production_readiness_write_export(
+        mismatch_dir, fixture, spawns=spawns, rows=rows
+    )
+    assert obs_export.validate_training_export(mismatch_dir)["valid"] is True
+    mismatch_report = obs_export.assess_training_readiness(
+        mismatch_dir, preset="production"
+    )
+    assert mismatch_report["status"] == "blocked"
+    assert mismatch_report["failed_blockers"] == ["split_assignment_recomputes"]
+    audit = mismatch_report["split_audit"]
+    assert audit["recomputes"] is False
+    assert audit["reason"] == "mismatch"
+    assert audit["spawn_mismatch_count"] == 1
+    assert audit["row_mismatch_count"] == 1
+    assert audit["mismatch_count"] == 2
+    assert audit["declared_spawn_by_split"][wrong_split] == (
+        audit["recomputed_spawn_by_split"][wrong_split] + 1
+    )
+    assert {item["kind"] for item in audit["mismatches"]} == {"spawn", "row"}
+    spawn_mismatch = next(
+        item for item in audit["mismatches"] if item["kind"] == "spawn"
+    )
+    assert spawn_mismatch["sample_key"] == "spawn-prod-000"
+    assert spawn_mismatch["declared_split"] == wrong_split
+    assert spawn_mismatch["recomputed_split"] == original_split
+    assert (
+        spawn_mismatch["recomputed_split_group_key"]
+        == spawns[0]["training_group"]["group_key"]
+    )
+    check = _production_readiness_check(mismatch_report, "split_assignment_recomputes")
+    assert check["severity"] == "blocker"
+    assert check["passed"] is False
+    assert check["detail"]["reason"] == "mismatch"
+    assert check["detail"]["mismatch_count"] == 2
+    assert len(check["detail"]["mismatches"]) == 2
+
+    # Row-only split tamper: spawn side stays clean, row side fails recompute.
+    fixture_row = _production_readiness_fixture()
+    rows_only = [json.loads(json.dumps(row)) for row in fixture_row["rows"]]
+    rows_only[0]["split"] = "validation" if rows_only[0]["split"] != "validation" else "test"
+    row_only_dir = tmp_path / "split-row-only-mismatch"
+    _production_readiness_write_export(row_only_dir, fixture_row, rows=rows_only)
+    row_only_task = obs_export.assess_training_readiness(
+        row_only_dir, preset="production"
+    )
+    row_only_audit = row_only_task["split_audit"]
+    assert row_only_audit["recomputes"] is False
+    assert row_only_audit["reason"] == "mismatch"
+    assert row_only_audit["spawn_mismatch_count"] == 0
+    assert row_only_audit["row_mismatch_count"] == 1
+    assert row_only_audit["mismatch_count"] == 1
+    assert row_only_audit["mismatches"][0]["kind"] == "row"
+    assert "split_assignment_recomputes" in row_only_task["failed_blockers"]
+
+    # Declared split_group_key mismatch on spawn + row.
+    fixture2 = _production_readiness_fixture()
+    spawns2 = json.loads(json.dumps(fixture2["spawns"]))
+    spawns2[0]["training_split"]["split_group_key"] = "wrong-component"
+    rows2 = [obs_export._training_row(spawn) for spawn in spawns2]
+    component_dir = tmp_path / "split-component-mismatch"
+    _production_readiness_write_export(
+        component_dir, fixture2, spawns=spawns2, rows=rows2
+    )
+    assert obs_export.validate_training_export(component_dir)["valid"] is True
+    component_report = obs_export.assess_training_readiness(
+        component_dir, preset="production"
+    )
+    assert component_report["status"] == "blocked"
+    assert component_report["failed_blockers"] == ["split_assignment_recomputes"]
+    component_audit = component_report["split_audit"]
+    assert component_audit["reason"] == "mismatch"
+    assert component_audit["spawn_mismatch_count"] == 1
+    assert component_audit["row_mismatch_count"] == 1
+    assert component_audit["mismatch_count"] == 2
+    assert {
+        item["kind"] for item in component_audit["mismatches"]
+    } == {"spawn", "row"}
+    for item in component_audit["mismatches"]:
+        assert item["declared_split_group_key"] == "wrong-component"
+        assert item["recomputed_split_group_key"] == spawns2[0]["training_group"]["group_key"]
+        assert item["declared_split"] == item["recomputed_split"]
+
+    # Legacy export without manifest split config (seed/basis/ratios missing).
+    fixture3 = _production_readiness_fixture()
+    legacy_dir = tmp_path / "split-config-missing"
+    _production_readiness_write_export(
+        legacy_dir,
+        fixture3,
+        split_manifest=None,
+        manifest_mutator=lambda manifest: manifest.pop("filters", None),
+    )
+    assert obs_export.validate_training_export(legacy_dir)["valid"] is True
+    legacy_report = obs_export.assess_training_readiness(legacy_dir, preset="production")
+    legacy_audit = legacy_report["split_audit"]
+    assert legacy_audit["split_seed"] is None
+    assert legacy_audit["split_basis"] is None
+    assert legacy_audit["ratios"] is None
+    assert legacy_audit["source"] == "missing"
+    assert legacy_audit["recomputes"] is False
+    assert legacy_audit["reason"] == "split_manifest_missing"
+    assert legacy_report["failed_blockers"] == ["split_assignment_recomputes"]
+    sft_legacy = obs_export.assess_training_readiness(legacy_dir)
+    assert sft_legacy["status"] == "ready"
+    sft_check = _production_readiness_check(sft_legacy, "split_assignment_recomputes")
+    assert sft_check["severity"] == "informational"
+    assert sft_check["passed"] is False
+
+    # Unsupported split basis.
+    fixture4 = _production_readiness_fixture()
+    bad_basis_dir = tmp_path / "split-basis-unsupported"
+    _production_readiness_write_export(
+        bad_basis_dir,
+        fixture4,
+        manifest_mutator=lambda manifest: manifest["split_manifest"].__setitem__(
+            "basis", "bogus-basis"
+        ),
+    )
+    bad_basis_report = obs_export.assess_training_readiness(
+        bad_basis_dir, preset="production"
+    )
+    bad_basis_audit = bad_basis_report["split_audit"]
+    assert bad_basis_audit["recomputes"] is False
+    assert bad_basis_audit["reason"] == "unsupported_split_basis"
+    assert bad_basis_audit["split_basis"] == "bogus-basis"
+    assert "split_assignment_recomputes" in bad_basis_report["failed_blockers"]
+
+    # Missing group_key on a row (priority over mismatch).
+    fixture5 = _production_readiness_fixture()
+    rows5 = [json.loads(json.dumps(row)) for row in fixture5["rows"]]
+    rows5[0]["group_key"] = None
+    missing_gk_dir = tmp_path / "split-group-key-missing"
+    _production_readiness_write_export(missing_gk_dir, fixture5, rows=rows5)
+    missing_gk_report = obs_export.assess_training_readiness(
+        missing_gk_dir, preset="production"
+    )
+    missing_gk_audit = missing_gk_report["split_audit"]
+    assert missing_gk_audit["recomputes"] is False
+    assert missing_gk_audit["reason"] == "missing_group_key"
+    assert "split_assignment_recomputes" in missing_gk_report["failed_blockers"]
+
+    # Missing spawn file is handled as an empty spawn list (no new errors entry).
+    fixture6 = _production_readiness_fixture()
+    no_spawns_dir = tmp_path / "spawn-file-missing"
+    _production_readiness_write_export(no_spawns_dir, fixture6)
+    (no_spawns_dir / "spawn_executions.jsonl").unlink()
+    no_spawns_report = obs_export.assess_training_readiness(
+        no_spawns_dir, preset="production"
+    )
+    assert no_spawns_report["errors"] == []
+    no_spawns_audit = no_spawns_report["split_audit"]
+    assert no_spawns_audit["spawns_checked"] == 0
+    assert no_spawns_audit["rows_checked"] == 120
+    assert no_spawns_audit["recomputes"] is False
+    assert no_spawns_audit["reason"] == "missing_group_key"
+    assert "split_assignment_recomputes" in no_spawns_report["failed_blockers"]
+
+
+def test_production_readiness_compact_and_package_integration(tmp_path):
+    fixture = _production_readiness_fixture()
+    ready_dir = tmp_path / "ready120"
+    _production_readiness_write_export(ready_dir, fixture)
+    full = obs_export.assess_training_readiness(ready_dir, preset="production")
+    compact = obs_export._compact_readiness_report(full)
+    assert set(compact) == {
+        "schema",
+        "policy",
+        "status",
+        "ready",
+        "blocked",
+        "failed_blockers",
+        "warnings_count",
+        "thresholds",
+    }
+    assert compact["thresholds"] == full["policy"]["thresholds"]
+    assert compact["thresholds"] == {
+        "eligible_rows_minimum": 100,
+        "split_minimum_rows": 10,
+        "samples_per_ability_minimum": 20,
+        "labeled_outcomes_per_ability_minimum": 10,
+        "outcome_coverage_ratio_minimum": 0.8,
+        "sources": {
+            "eligible_rows_minimum": "preset:production",
+            "split_minimum_rows": "preset:production",
+            "samples_per_ability_minimum": "preset:production",
+            "labeled_outcomes_per_ability_minimum": "preset:production",
+            "outcome_coverage_ratio_minimum": "preset:production",
+        },
+    }
+    assert "label_coverage" not in compact
+    assert "split_audit" not in compact
+
+    pkg_dir = tmp_path / "production-package"
+    pkg = obs_export.build_training_package(
+        ready_dir, pkg_dir, require_ready=True, readiness_preset="production"
+    )
+    readiness = pkg["manifest"]["readiness"]
+    assert readiness["policy"]["preset"] == "production"
+    assert readiness["status"] == "ready"
+    assert readiness["failed_blockers"] == []
+    assert readiness["thresholds"] == compact["thresholds"]
+    validated = obs_export.validate_training_package(pkg_dir)
+    assert validated["valid"] is True, validated.get("failed_checks")
+
+    legacy_pkg_dir = tmp_path / "legacy-package"
+    legacy_pkg = obs_export.build_training_package(ready_dir, legacy_pkg_dir)
+    legacy_readiness = legacy_pkg["manifest"]["readiness"]
+    assert legacy_readiness["policy"]["preset"] == "sft-ready"
+    assert legacy_readiness["status"] == "ready"
+    assert legacy_readiness["thresholds"]["eligible_rows_minimum"] == 1
+    assert legacy_readiness["thresholds"]["samples_per_ability_minimum"] is None
+    assert obs_export.validate_training_package(legacy_pkg_dir)["valid"] is True
+
+    smoke_fixture = _production_readiness_smoke9()
+    smoke_dir = tmp_path / "smoke9"
+    _production_readiness_write_export(smoke_dir, smoke_fixture)
+    refused_dir = tmp_path / "production-refused"
+    with pytest.raises(ValueError) as excinfo:
+        obs_export.build_training_package(
+            smoke_dir, refused_dir, require_ready=True, readiness_preset="production"
+        )
+    message = str(excinfo.value)
+    for blocker in (
+        "eligible_rows_minimum",
+        "split_minimum_rows",
+        "samples_per_ability_minimum",
+        "labeled_outcomes_per_ability_minimum",
+        "outcome_coverage_below_min",
+    ):
+        assert blocker in message
+    assert not refused_dir.exists()
+    with pytest.raises(ValueError, match="preset must be one of"):
+        obs_export.build_training_package(
+            ready_dir, tmp_path / "bad-preset", readiness_preset="bogus"
+        )
+    assert not (tmp_path / "bad-preset").exists()
+
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parent.parent
+    cli = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "assess-export",
+            "--dir",
+            str(ready_dir),
+            "--preset",
+            "production",
+            "--min-outcome-coverage-ratio",
+            "0.9",
+            "--min-samples-per-ability",
+            "30",
+            "--min-labeled-outcomes-per-ability",
+            "10",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli.returncode == 1, cli.stderr
+    cli_payload = json.loads(cli.stdout)
+    assert cli_payload["status"] == "blocked"
+    assert cli_payload["failed_blockers"] == ["outcome_coverage_below_min"]
+    cli_thresholds = cli_payload["policy"]["thresholds"]
+    assert cli_thresholds["outcome_coverage_ratio_minimum"] == 0.9
+    assert cli_thresholds["samples_per_ability_minimum"] == 30
+    assert cli_thresholds["labeled_outcomes_per_ability_minimum"] == 10
+    assert cli_thresholds["sources"]["outcome_coverage_ratio_minimum"] == "policy_override"
+    assert cli_thresholds["sources"]["samples_per_ability_minimum"] == "policy_override"
+    assert (
+        cli_thresholds["sources"]["labeled_outcomes_per_ability_minimum"]
+        == "policy_override"
+    )
+
+    bad_out = tmp_path / "should-not-write.json"
+    cli_bad_threshold = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "assess-export",
+            "--dir",
+            str(ready_dir),
+            "--preset",
+            "production",
+            "--min-samples-per-ability",
+            "-1",
+            "--out",
+            str(bad_out),
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_bad_threshold.returncode == 2
+    assert "assess-export:" in cli_bad_threshold.stderr
+    assert "min_samples_per_ability" in cli_bad_threshold.stderr
+    assert not bad_out.exists()
+
+    cli_bad_preset = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "package-export",
+            "--dir",
+            str(ready_dir),
+            "--out",
+            str(tmp_path / "bad-preset-pkg"),
+            "--readiness-preset",
+            "unknown",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_bad_preset.returncode == 2
+    assert not (tmp_path / "bad-preset-pkg").exists()
+
+    cli_help = subprocess.run(
+        [sys.executable, "scripts/bench_obs.py", "package-export", "--help"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_help.returncode == 0
+    assert "--readiness-preset" in cli_help.stdout
+    assert "production" in cli_help.stdout
+
+    cli_prod_pkg_dir = tmp_path / "cli-production-package"
+    cli_pkg = subprocess.run(
+        [
+            sys.executable,
+            "scripts/bench_obs.py",
+            "package-export",
+            "--dir",
+            str(ready_dir),
+            "--out",
+            str(cli_prod_pkg_dir),
+            "--require-ready",
+            "--readiness-preset",
+            "production",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_pkg.returncode == 0, cli_pkg.stderr
+    cli_pkg_manifest = json.loads(
+        (cli_prod_pkg_dir / "package_manifest.json").read_text(encoding="utf-8")
+    )
+    assert cli_pkg_manifest["readiness"]["policy"]["preset"] == "production"
+    assert cli_pkg_manifest["readiness"]["thresholds"]["eligible_rows_minimum"] == 100
+    assert cli_pkg_manifest["readiness"]["thresholds"]["outcome_coverage_ratio_minimum"] == 0.8

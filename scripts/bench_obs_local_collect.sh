@@ -35,6 +35,22 @@ fi
 PYTHON_BIN="${BENCH_OBS_PYTHON:-python3}"
 TIDE_DSN="${TIDE_DSN:-postgresql://chengsishi@127.0.0.1:5432/tide}"
 FACET_DSN="${FACET_DSN:-postgresql://chengsishi@127.0.0.1:5432/facet}"
+# The running FACET runtime writes its packs/ability ledger to the shared PG
+# configured by roles.env (FACET_PG_URI). Collect ability facts from that same
+# database instead of a stale local facet copy; explicit FACET_ABILITY_DSN wins.
+FACET_ABILITY_DSN="${FACET_ABILITY_DSN:-}"
+if [[ -z "$FACET_ABILITY_DSN" && -f "$HOME/.config/fd-shared-pg/roles.env" ]]; then
+  FACET_ABILITY_DSN="$(
+    set -a
+    # shellcheck disable=SC1090
+    . "$HOME/.config/fd-shared-pg/roles.env"
+    set +a
+    printf '%s' "${FACET_PG_URI:-}"
+  )"
+fi
+if [[ -z "$FACET_ABILITY_DSN" ]]; then
+  FACET_ABILITY_DSN="$FACET_DSN"
+fi
 FACET_WORK_DSN="${FACET_WORK_DSN:-postgresql://chengsishi@127.0.0.1:5432/facet_work}"
 FACET_OPS_BASE_URL="${FACET_OPS_BASE_URL:-http://127.0.0.1:3155}"
 FACET_CLI="${FACET_CLI:-$HOME/.facet/runtime/current/facet/cli/facet.js}"
@@ -73,7 +89,7 @@ run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-collab --facet-
 
 run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-solution-ops --base-url "$FACET_OPS_BASE_URL"
 run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-pack-agent --base-url "$FACET_OPS_BASE_URL"
-run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-ability --facet-dsn "$FACET_DSN" --days 30
+run_step "$PYTHON_BIN" "$REPO_ROOT/scripts/bench_obs.py" collect-ability --facet-dsn "$FACET_ABILITY_DSN" --days 30
 WORK_DSN="$FACET_WORK_DSN"
 case "$WORK_DSN" in
   *\?*) WORK_DSN="$WORK_DSN&schema=fleet" ;;

@@ -13,6 +13,9 @@ Snapshots are computed from the obs facts, never directly from Tide tables.
 
 from __future__ import annotations
 
+import glob
+import json
+import os
 import time
 import uuid
 from collections import Counter
@@ -531,6 +534,156 @@ def collect_tide(
         source_counts["tide_eval_v2_snapshots"] = len(eval_snap_rows)
     else:
         source_counts["tide_eval_v2_snapshots_missing_table"] = 1
+
+    # 3.5) Tide sprint packets: link observed facet.chat sessions to their sprint
+    # packet identity, and emit terminal packet gate outcomes when the packet
+    # reached a definitive passed/failed status.  Sprint audits live in
+    # ~/.facet/sprint/*.json (or FACET_SPRINT_DIR); only session_id + terminal
+    # gate outcome are copied, never prompt/transcript content.
+    sprint_dir = (os.environ.get("FACET_SPRINT_DIR") or "").strip()
+    sprint_files = sorted(glob.glob(os.path.join(sprint_dir, "sprint-*.json"))) if sprint_dir else []
+    sprint_packets_seen = 0
+    sprint_terminal = 0
+    sprint_status_map = {
+        "integrated": "pass",
+        "failed": "fail",
+        "verify_failed": "fail",
+        "blocked": "fail",
+    }
+    for sprint_file in sprint_files:
+        try:
+            with open(sprint_file, "r", encoding="utf-8") as fh:
+                sprint_obj = json.load(fh)
+        except Exception:
+            continue
+        sprint_id = str(sprint_obj.get("sprintId") or "").strip()
+        if not sprint_id:
+            continue
+        sprint_updated = sprint_obj.get("updatedAt") or sprint_obj.get("createdAt")
+        for packet in sprint_obj.get("packets") or []:
+            if not isinstance(packet, dict):
+                continue
+            sprint_packets_seen += 1
+            packet_id = str(packet.get("id") or "").strip()
+            if not packet_id:
+                continue
+            task_id = f"sprint:{sprint_id}:{packet_id}"
+            session_id = str(packet.get("sessionId") or "").strip()
+            started_ms = packet.get("startedAt") or packet.get("createdAt") or sprint_obj.get("createdAt")
+            if session_id and started_ms:
+                try:
+                    started_int = int(started_ms)
+                except Exception:
+                    started_int = None
+                if started_int:
+                    produced.append(
+                        _base_fact(
+                            tenant_id=tenant_id,
+                            schema_name="tide.session_opened",
+                            fact_id=f"tide.sprint_session_opened:{sprint_id}:{packet_id}:{session_id}",
+                            event_id=f"facet.sprint_session:{sprint_id}:{packet_id}:{session_id}",
+                            occurred_ms=started_int,
+                            payload={
+                                "session_id": session_id,
+                                "task_id": task_id,
+                                "opened_at_ms": started_int,
+                                "sprint_id": sprint_id,
+                                "packet_id": packet_id,
+                                "source": "facet.sprint",
+                            },
+                            subject_kind="session",
+                            subject_key=f"session:{session_id}",
+                            source_table="facet.sprint_file",
+                            record_key=f"{sprint_id}:{packet_id}",
+                        )
+                    )
+                    counts["sprint_session_opened"] += 1
+            status = str(packet.get("status") or "").strip()
+            verdict = sprint_status_map.get(status)
+            if not verdict:
+                continue
+            settled_ms = packet.get("finishedAt") or sprint_updated
+            try:
+                settled_int = int(settled_ms) if settled_ms else None
+            except Exception:
+                settled_int = None
+            if not settled_int:
+                continue
+            produced.append(
+                _base_fact(
+                    tenant_id=tenant_id,
+                    schema_name="tide.task_event",
+                    fact_id=f"tide.sprint_task_gate:{sprint_id}:{packet_id}:{status}",
+                    event_id=f"facet.sprint_gate:{sprint_id}:{packet_id}:{status}",
+                    occurred_ms=settled_int,
+                    payload={
+                        "event_type": "task.gate_settled",
+                        "task_id": task_id,
+                        "at_ms": settled_int,
+                        "verdict": verdict,
+                        "ci_bad": False,
+                        "sprint_id": sprint_id,
+                        "packet_id": packet_id,
+                        "packet_status": status,
+                        "source": "facet.sprint",
+                    },
+                    subject_kind="task",
+                    subject_key=f"task:{task_id}",
+                    source_table="facet.sprint_file",
+                    record_key=f"{sprint_id}:{packet_id}:{status}",
+                )
+            )
+            counts["sprint_gate_settled"] += 1
+            sprint_terminal += 1
+            scope = packet.get("scope")
+            if isinstance(scope, dict):
+                scope = scope.get("files") or scope.get("paths") or list(scope.keys())
+            if not isinstance(scope, list):
+                scope = []
+            acceptance = packet.get("acceptance")
+            acceptance_ids = []
+            if isinstance(acceptance, list):
+                for acc in acceptance:
+                    if isinstance(acc, dict):
+                        aid = acc.get("id") or acc.get("name")
+                        if aid:
+                            acceptance_ids.append(str(aid))
+            produced.append(
+                _base_fact(
+                    tenant_id=tenant_id,
+                    schema_name="tide.sprint_packet",
+                    fact_id=f"tide.sprint_packet:{sprint_id}:{packet_id}:{status}",
+                    event_id=f"facet.sprint_packet:{sprint_id}:{packet_id}:{status}",
+                    occurred_ms=settled_int,
+                    payload={
+                        "sprint_id": sprint_id,
+                        "packet_id": packet_id,
+                        "task_id": task_id,
+                        "status": status,
+                        "outcome_status": "passed" if verdict == "pass" else "failed",
+                        "bucket": datetime.fromtimestamp(settled_int / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d"),
+                        "title": str(packet.get("title") or ""),
+                        "objective": str(packet.get("objective") or ""),
+                        "scope": [str(x) for x in scope][:40],
+                        "acceptance_ids": acceptance_ids[:40],
+                        "change_id": packet.get("changeId"),
+                        "story_id": packet.get("storyId"),
+                        "group": packet.get("group"),
+                        "candidate_id": packet.get("candidateId"),
+                        "blueprint": packet.get("blueprint"),
+                        "packet_source": packet.get("source"),
+                        "sprint_mode": sprint_obj.get("mode"),
+                        "source": "facet.sprint",
+                    },
+                    subject_kind="task",
+                    subject_key=f"task:{task_id}",
+                    source_table="facet.sprint_file",
+                    record_key=f"{sprint_id}:{packet_id}:{status}",
+                )
+            )
+            counts["sprint_packet"] += 1
+    source_counts["sprint_packets"] = sprint_packets_seen
+    source_counts["sprint_packets_terminal"] = sprint_terminal
 
     # 4) Persist facts (idempotent; ON CONFLICT DO NOTHING in store)
     for chunk in _chunks(produced):

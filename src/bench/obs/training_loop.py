@@ -45,6 +45,7 @@ TRAINING_JOB_SCHEMA = "bench-observation-training-job.v1"
 TRAINING_RUN_SCHEMA = "bench-observation-training-run.v1"
 ADAPTER_MANIFEST_SCHEMA = "bench-observation-adapter-manifest.v1"
 EVAL_REPORT_SCHEMA = "bench-observation-eval-report.v1"
+EVAL_RUN_SCHEMA = "bench-observation-eval-run.v1"
 ADAPTER_GATE_RESULT_SCHEMA = "bench-observation-adapter-gate.v1"
 ADAPTER_RECORD_SCHEMA = "bench-observation-adapter.v1"
 ADAPTER_REGISTRY_SCHEMA = "bench-observation-adapter-registry.v1"
@@ -81,6 +82,12 @@ EVAL_REPORT_POLICY = {
     "scope": "aggregate per-sample evaluator output over one fixed eval set; does not call models or invent labels",
     "metrics": "overall and per-ability metric entries carry value (mean of numeric observations or null), n (numeric observations), null (explicit nulls), absent (result rows without that metric key); missing eval samples are listed explicitly",
     "identity": "report binds run_id / adapter_id / adapter_digest / package_id / dataset_id / eval_set digest; report_id deterministically hashes these fields and the aggregated metrics",
+}
+EVAL_RUN_POLICY = {
+    "scope": "execute an external evaluator command against one training run/adapter and one frozen held-out eval set; never invents metrics or labels and never retries",
+    "inputs": "the evaluator receives BENCH_OBS_RUN_DIR, BENCH_OBS_ADAPTER_DIR, BENCH_OBS_EVAL_SET_FILE, BENCH_OBS_RESULTS_FILE, BENCH_OBS_RUN_ID and BENCH_OBS_ADAPTER_ID and must write per-sample results JSONL to BENCH_OBS_RESULTS_FILE",
+    "integrity": "validate-eval-set leakage checks run before the evaluator starts; the adapter file list/digest is re-verified after the evaluator exits and any change fails with ADAPTER_MUTATED; failures never write or overwrite eval_run.json or eval_report.json",
+    "identity": "eval_run_id, command_digest and results_digest deterministically bind run/adapter/package/eval-set digests, the evaluator label, argv and result bytes; no timestamps or host info are stored",
 }
 EVAL_SET_MANIFEST_SCHEMA = "bench-observation-eval-set-manifest.v1"
 EVAL_SET_EXPORT_SCHEMA = "bench-observation-eval-set-export.v1"
@@ -565,7 +572,7 @@ def _validate_run_provenance(run: dict[str, Any]) -> dict[str, Any]:
     return provenance
 
 
-def _verify_run_adapter(run: dict[str, Any]) -> None:
+def _verify_run_adapter(run: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], str]:
     adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
     adapter_dir = run.get("adapter_dir")
     if not isinstance(adapter_dir, str) or not adapter_dir.strip():
@@ -579,6 +586,7 @@ def _verify_run_adapter(run: dict[str, Any]) -> None:
         )
     if files != adapter.get("files"):
         raise TrainingLoopError("ADAPTER_MUTATED", "adapter file list no longer matches training run record")
+    return files, digest
 
 
 def _load_training_run(run_dir: str | Path) -> dict[str, Any]:
@@ -707,6 +715,7 @@ def run_training_job(
         "adapter_manifest_digest": manifest_info["adapter_manifest_digest"],
         "adapter_provenance": manifest_info["adapter_provenance"],
         "adapter_dir": str(adapter_path),
+        "package_dir": actual_package_dir,
         "trainer": trainer,
         "evidence": evidence,
         "policy": TRAINING_RUN_POLICY,
@@ -824,24 +833,15 @@ def _summarize_metric_rows(
     return summary
 
 
-def build_eval_report(
-    run_dir: str | Path,
-    eval_set_path: str | Path,
-    results_path: str | Path,
-    out_path: str | Path | None = None,
+def _assemble_eval_report_document(
+    run: dict[str, Any],
+    eval_rows: list[dict[str, Any]],
+    eval_by_key: dict[str, dict[str, Any]],
+    eval_meta: dict[str, Any],
+    frozen: Optional[dict[str, Any]],
+    result_rows: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Aggregate per-sample results over a fixed eval set into a bound report."""
-    run = _load_training_run(run_dir)
-    _verify_run_adapter(run)
-    normalized_eval_path = _normalize_path(eval_set_path)
-    frozen: Optional[dict[str, Any]] = None
-    if normalized_eval_path.is_dir():
-        eval_rows, eval_by_key, eval_meta, frozen = _load_frozen_eval_set_for_report(
-            normalized_eval_path, run
-        )
-    else:
-        eval_rows, eval_by_key, eval_meta = load_eval_set(eval_set_path)
-    result_rows = _load_eval_results(results_path, eval_by_key)
+    """Pure aggregation + report_id hashing shared by build-eval-report and run-eval."""
     result_by_key = {row["sample_key"]: row for row in result_rows}
     missing_keys = sorted(set(eval_by_key) - set(result_by_key))
     metric_names = sorted({name for row in result_rows for name in row["metrics"]})
@@ -894,7 +894,7 @@ def build_eval_report(
     report_id = "obs-eval-" + _sha256_text(
         _canonical_json({"schema": EVAL_REPORT_SCHEMA, **core})
     )[:16]
-    report: dict[str, Any] = {
+    return {
         "schema": EVAL_REPORT_SCHEMA,
         "report_id": report_id,
         **core,
@@ -907,6 +907,29 @@ def build_eval_report(
         "by_ability": by_ability,
         "policy": EVAL_REPORT_POLICY,
     }
+
+
+def build_eval_report(
+    run_dir: str | Path,
+    eval_set_path: str | Path,
+    results_path: str | Path,
+    out_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Aggregate per-sample results over a fixed eval set into a bound report."""
+    run = _load_training_run(run_dir)
+    _verify_run_adapter(run)
+    normalized_eval_path = _normalize_path(eval_set_path)
+    frozen: Optional[dict[str, Any]] = None
+    if normalized_eval_path.is_dir():
+        eval_rows, eval_by_key, eval_meta, frozen = _load_frozen_eval_set_for_report(
+            normalized_eval_path, run
+        )
+    else:
+        eval_rows, eval_by_key, eval_meta = load_eval_set(eval_set_path)
+    result_rows = _load_eval_results(results_path, eval_by_key)
+    report = _assemble_eval_report_document(
+        run, eval_rows, eval_by_key, eval_meta, frozen, result_rows
+    )
     destination = _normalize_path(out_path) if out_path is not None else _resolve_run_dir(run_dir) / "eval_report.json"
     _write_json(destination, report)
     return {**report, "report_path": str(destination)}
@@ -1613,6 +1636,192 @@ def _load_frozen_eval_set_for_report(
 
 
 # ---------------------------------------------------------------------------
+# 3c. External evaluator run contract (run-eval)
+# ---------------------------------------------------------------------------
+
+
+def run_eval(
+    run_dir: str | Path,
+    eval_set_dir: str | Path,
+    evaluator_command: str,
+    evaluator_label: str,
+    out_dir: str | Path,
+    *,
+    timeout: Optional[float] = None,
+) -> dict[str, Any]:
+    """Execute an external evaluator against one run/adapter and one frozen held-out eval set."""
+    if not isinstance(evaluator_label, str) or not evaluator_label.strip():
+        raise TrainingLoopError("USAGE", "evaluator_label must be a non-empty string")
+    if not isinstance(evaluator_command, str):
+        raise TrainingLoopError("USAGE", "evaluator_command must be a string")
+    try:
+        argv = shlex.split(evaluator_command)
+    except ValueError as exc:
+        raise TrainingLoopError(
+            "USAGE", f"evaluator_command is not valid shell syntax: {exc}"
+        ) from exc
+    if not argv:
+        raise TrainingLoopError("USAGE", "evaluator_command must not be empty")
+    if out_dir is None or not str(out_dir).strip():
+        raise TrainingLoopError("USAGE", "out_dir must be a non-empty path")
+
+    run = _load_training_run(run_dir)
+    package_dir = run.get("package_dir")
+    if not isinstance(package_dir, str) or not package_dir.strip():
+        raise TrainingLoopError(
+            "PACKAGE_DIR_MISSING",
+            "training run record has no package_dir",
+            {"run_id": run.get("run_id")},
+        )
+    before_files, before_digest = _verify_run_adapter(run)
+    validation = validate_eval_set(package_dir, eval_set_dir)
+    if validation.get("valid") is not True:
+        errors = validation.get("errors") if isinstance(validation.get("errors"), list) else []
+        error_codes = [
+            item.get("code") for item in errors if isinstance(item, dict) and item.get("code")
+        ]
+        details = {
+            "failed_checks": validation.get("failed_checks"),
+            "errors": errors,
+        }
+        if "EVAL_SET_LEAKAGE" in error_codes:
+            raise TrainingLoopError(
+                "EVAL_SET_LEAKAGE", "frozen eval set leaks train/validation samples", details
+            )
+        if "PACKAGE_INVALID" in error_codes:
+            raise TrainingLoopError(
+                "PACKAGE_INVALID", "training package referenced by the run is invalid", details
+            )
+        raise TrainingLoopError("EVAL_SET_INVALID", "frozen eval set is invalid", details)
+
+    out_path = _normalize_path(out_dir)
+    try:
+        out_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise TrainingLoopError("USAGE", f"cannot create output directory: {exc}") from exc
+    results_path = out_path / "eval_results.jsonl"
+    run_path = out_path / "eval_run.json"
+    report_path = out_path / "eval_report.json"
+    if results_path.is_dir() and not results_path.is_symlink():
+        raise TrainingLoopError(
+            "EVAL_RESULTS_INVALID", f"results path is a directory: {results_path}"
+        )
+    if results_path.exists() or results_path.is_symlink():
+        results_path.unlink()
+
+    adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
+    child_env = dict(os.environ)
+    child_env.update(
+        {
+            "BENCH_OBS_RUN_DIR": str(_resolve_run_dir(run_dir)),
+            "BENCH_OBS_ADAPTER_DIR": str(_normalize_path(run["adapter_dir"])),
+            "BENCH_OBS_EVAL_SET_FILE": str(_normalize_path(eval_set_dir) / EVAL_SET_FILE),
+            "BENCH_OBS_RESULTS_FILE": str(results_path),
+            "BENCH_OBS_RUN_ID": str(run.get("run_id")),
+            "BENCH_OBS_ADAPTER_ID": str(adapter.get("adapter_id")),
+        }
+    )
+    try:
+        completed = subprocess.run(
+            argv,
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TrainingLoopError(
+            "EVALUATOR_FAILED",
+            f"evaluator command timed out after {timeout} seconds",
+            {"timeout": timeout},
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - subprocess/timeout errors
+        raise TrainingLoopError(
+            "EVALUATOR_FAILED", f"evaluator command failed to start: {exc}"
+        ) from exc
+    if completed.returncode != 0:
+        raise TrainingLoopError(
+            "EVALUATOR_FAILED",
+            f"evaluator command exited with code {completed.returncode}",
+            {"exit_code": completed.returncode, "stderr": (completed.stderr or "")[-2000:]},
+        )
+
+    try:
+        after_files, after_digest = _adapter_files(Path(run["adapter_dir"]))
+    except TrainingLoopError as exc:
+        if exc.code in ("ADAPTER_MISSING", "ADAPTER_EMPTY"):
+            raise TrainingLoopError(
+                "ADAPTER_MUTATED",
+                "adapter directory changed while the evaluator was running",
+                {"reason": exc.code},
+            ) from exc
+        raise
+    if (
+        after_digest != before_digest
+        or after_files != before_files
+        or after_digest != adapter.get("adapter_digest")
+        or after_files != adapter.get("files")
+    ):
+        raise TrainingLoopError(
+            "ADAPTER_MUTATED",
+            "adapter directory changed while the evaluator was running",
+            {"expected": before_digest, "actual": after_digest},
+        )
+
+    eval_rows, eval_by_key, eval_meta, frozen = _load_frozen_eval_set_for_report(
+        _normalize_path(eval_set_dir), run
+    )
+    result_rows = _load_eval_results(results_path, eval_by_key)
+    report_doc = _assemble_eval_report_document(
+        run, eval_rows, eval_by_key, eval_meta, frozen, result_rows
+    )
+    report_id = report_doc["report_id"]
+    package = run.get("package") if isinstance(run.get("package"), dict) else {}
+    command_digest = _sha256_text(_canonical_json(argv))
+    results_digest = _sha256_file(results_path)
+    eval_set_manifest_sha256 = frozen["manifest_sha256"]
+    eval_set_digest = eval_meta["digest"]
+    binding = {
+        "run_id": run.get("run_id"),
+        "adapter_id": adapter.get("adapter_id"),
+        "adapter_digest": adapter.get("adapter_digest"),
+        "package_id": package.get("package_id"),
+        "dataset_id": package.get("dataset_id"),
+        "eval_set_digest": eval_set_digest,
+        "eval_set_manifest_sha256": eval_set_manifest_sha256,
+        "evaluator_label": evaluator_label,
+        "command_digest": command_digest,
+        "results_digest": results_digest,
+        "report_id": report_id,
+    }
+    eval_run_id = "obs-evalrun-" + _sha256_text(
+        _canonical_json({"schema": EVAL_RUN_SCHEMA, **binding})
+    )[:16]
+    eval_run_document = {
+        "schema": EVAL_RUN_SCHEMA,
+        "eval_run_id": eval_run_id,
+        **binding,
+        "evaluator": {
+            "mode": "command",
+            "command": argv,
+            "label": evaluator_label,
+            "exit_code": 0,
+        },
+        "policy": EVAL_RUN_POLICY,
+    }
+    report_doc["eval_run_id"] = eval_run_id
+    _write_json(report_path, report_doc)
+    _write_json(run_path, eval_run_document)
+    return {
+        **eval_run_document,
+        "eval_run_path": str(run_path),
+        "report_path": str(report_path),
+        "results_path": str(results_path),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 4. Gate policy evaluation
 # ---------------------------------------------------------------------------
 
@@ -1653,9 +1862,41 @@ def _validate_gate_config(gate_config: Any) -> dict[str, Any]:
         raise TrainingLoopError(
             "GATE_CONFIG_INVALID", "min_samples_per_ability must be a non-negative integer"
         )
+    stability: Optional[dict[str, Any]] = None
+    if "stability" in gate_config:
+        stability_raw = gate_config.get("stability")
+        if not isinstance(stability_raw, dict):
+            raise TrainingLoopError("GATE_CONFIG_INVALID", "gate config stability must be a JSON object")
+        unknown_stability = sorted(set(stability_raw) - {"min_repeats", "min_ci_low"})
+        if unknown_stability:
+            raise TrainingLoopError(
+                "GATE_CONFIG_INVALID",
+                f"gate stability has unsupported keys: {unknown_stability}",
+            )
+        stability = {"min_repeats": None, "min_ci_low": None}
+        if "min_repeats" in stability_raw:
+            min_repeats = stability_raw.get("min_repeats")
+            if (
+                not isinstance(min_repeats, int)
+                or isinstance(min_repeats, bool)
+                or min_repeats < 0
+            ):
+                raise TrainingLoopError(
+                    "GATE_CONFIG_INVALID",
+                    "stability.min_repeats must be a non-negative integer",
+                )
+            stability["min_repeats"] = min_repeats
+        if "min_ci_low" in stability_raw:
+            min_ci_low = stability_raw.get("min_ci_low")
+            if not _is_number(min_ci_low):
+                raise TrainingLoopError(
+                    "GATE_CONFIG_INVALID", "stability.min_ci_low must be a finite number"
+                )
+            stability["min_ci_low"] = float(min_ci_low)
     return {
         "metrics": normalized_metrics,
         "min_samples_per_ability": min_samples,
+        "stability": stability,
     }
 
 
@@ -1742,34 +1983,48 @@ def evaluate_adapter_gate(
     baseline_report: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Evaluate configured thresholds and return a deterministic gate result."""
-    if not isinstance(report, dict) or report.get("schema") != EVAL_REPORT_SCHEMA:
+    suite_mode = isinstance(report, dict) and report.get("schema") == EVAL_SUITE_SCHEMA
+    if not isinstance(report, dict) or report.get("schema") not in (EVAL_REPORT_SCHEMA, EVAL_SUITE_SCHEMA):
         raise TrainingLoopError("EVAL_REPORT_INVALID", "eval report schema mismatch")
+    if suite_mode:
+        _validate_eval_suite_document(report)
     config = _validate_gate_config(gate_config)
     if baseline_report is not None:
-        if not isinstance(baseline_report, dict) or baseline_report.get("schema") != EVAL_REPORT_SCHEMA:
+        if not isinstance(baseline_report, dict) or baseline_report.get("schema") not in (
+            EVAL_REPORT_SCHEMA,
+            EVAL_SUITE_SCHEMA,
+        ):
             raise TrainingLoopError("EVAL_REPORT_INVALID", "baseline report schema mismatch")
-        if baseline_report.get("eval_set", {}).get("digest") != report.get("eval_set", {}).get("digest"):
+        if baseline_report.get("schema") == EVAL_SUITE_SCHEMA:
+            _validate_eval_suite_document(baseline_report)
+        if _eval_doc_eval_set_digest(baseline_report) != _eval_doc_eval_set_digest(report):
             raise TrainingLoopError(
                 "BASELINE_EVAL_SET_MISMATCH",
                 "baseline report eval_set digest differs from candidate report",
             )
     reasons: list[dict[str, Any]] = []
     checks: list[dict[str, Any]] = []
-    report_metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
-    baseline_metrics = (
-        baseline_report.get("metrics")
-        if isinstance(baseline_report, dict) and isinstance(baseline_report.get("metrics"), dict)
+    report_by_ability = report.get("by_ability") if isinstance(report.get("by_ability"), dict) else {}
+    baseline_by_ability = (
+        baseline_report.get("by_ability")
+        if isinstance(baseline_report, dict) and isinstance(baseline_report.get("by_ability"), dict)
         else {}
     )
     baseline_provided = baseline_report is not None
     for metric in sorted(config["metrics"]):
         rules = config["metrics"][metric]
+        candidate_view = _eval_doc_metric_view(report, "overall", None, metric)
+        baseline_view = (
+            _eval_doc_metric_view(baseline_report, "overall", None, metric)
+            if baseline_provided
+            else None
+        )
         scope_reasons = _metric_reasons(
             scope="overall",
             metric=metric,
             rules=rules,
-            candidate=report_metrics.get(metric),
-            baseline=baseline_metrics.get(metric),
+            candidate=candidate_view,
+            baseline=baseline_view,
             baseline_provided=baseline_provided,
         )
         reasons.extend(scope_reasons)
@@ -1779,15 +2034,9 @@ def evaluate_adapter_gate(
                 "metric": metric,
                 "passed": not scope_reasons,
                 "rules": rules,
-                "value": (report_metrics.get(metric) or {}).get("value") if isinstance(report_metrics.get(metric), dict) else None,
+                "value": candidate_view.get("value") if isinstance(candidate_view, dict) else None,
             }
         )
-    report_by_ability = report.get("by_ability") if isinstance(report.get("by_ability"), dict) else {}
-    baseline_by_ability = (
-        baseline_report.get("by_ability")
-        if isinstance(baseline_report, dict) and isinstance(baseline_report.get("by_ability"), dict)
-        else {}
-    )
     min_samples = int(config["min_samples_per_ability"] or 0)
     for ability in sorted(report_by_ability):
         entry = report_by_ability.get(ability) if isinstance(report_by_ability.get(ability), dict) else {}
@@ -1803,17 +2052,20 @@ def evaluate_adapter_gate(
                     "threshold": min_samples,
                 }
             )
-        ability_metrics = entry.get("metrics") if isinstance(entry.get("metrics"), dict) else {}
-        base_entry = baseline_by_ability.get(ability) if isinstance(baseline_by_ability.get(ability), dict) else {}
-        base_metrics = base_entry.get("metrics") if isinstance(base_entry.get("metrics"), dict) else {}
         for metric in sorted(config["metrics"]):
             rules = config["metrics"][metric]
+            candidate_view = _eval_doc_metric_view(report, "ability", ability, metric)
+            baseline_view = (
+                _eval_doc_metric_view(baseline_report, "ability", ability, metric)
+                if baseline_provided
+                else None
+            )
             scope_reasons = _metric_reasons(
                 scope=f"ability:{ability}",
                 metric=metric,
                 rules=rules,
-                candidate=ability_metrics.get(metric),
-                baseline=base_metrics.get(metric),
+                candidate=candidate_view,
+                baseline=baseline_view,
                 baseline_provided=baseline_provided and ability in baseline_by_ability,
             )
             if baseline_provided and ability not in baseline_by_ability:
@@ -1833,39 +2085,82 @@ def evaluate_adapter_gate(
                     "metric": metric,
                     "passed": not scope_reasons,
                     "rules": rules,
-                    "value": (ability_metrics.get(metric) or {}).get("value")
-                    if isinstance(ability_metrics.get(metric), dict)
-                    else None,
+                    "value": candidate_view.get("value") if isinstance(candidate_view, dict) else None,
                 }
             )
+    stability = config.get("stability")
+    if stability is not None:
+        repeat_count = int(report.get("report_count") or 0) if suite_mode else 1
+        min_repeats = stability.get("min_repeats")
+        if min_repeats is not None and repeat_count < min_repeats:
+            reasons.append(
+                {
+                    "code": "insufficient_repeats",
+                    "scope": "suite",
+                    "metric": None,
+                    "message": f"suite repeat_count={repeat_count} < min_repeats {min_repeats}",
+                    "value": repeat_count,
+                    "threshold": min_repeats,
+                }
+            )
+        min_ci_low = stability.get("min_ci_low")
+        if min_ci_low is not None:
+            ability_names = sorted(report_by_ability)
+            scope_specs: list[tuple[str, Optional[str]]] = [("overall", None)] + [
+                ("ability", ability) for ability in ability_names
+            ]
+            for metric in sorted(config["metrics"]):
+                for scope_kind, ability in scope_specs:
+                    scope_name = "overall" if scope_kind == "overall" else f"ability:{ability}"
+                    ci_low = _eval_suite_ci_low(report, scope_kind, ability, metric)
+                    if not _is_number(ci_low) or float(ci_low) < min_ci_low:
+                        value = float(ci_low) if _is_number(ci_low) else None
+                        reasons.append(
+                            {
+                                "code": "ci_low_below_min",
+                                "scope": scope_name,
+                                "metric": metric,
+                                "message": f"{scope_name}:{metric} ci_low {value} < min_ci_low {min_ci_low}",
+                                "value": value,
+                                "threshold": min_ci_low,
+                            }
+                        )
+    baseline_report_id = _eval_doc_identity(baseline_report)
     gate_core = {
-        "report_id": report.get("report_id"),
+        "report_id": None if suite_mode else report.get("report_id"),
         "adapter_id": report.get("adapter_id"),
         "adapter_digest": report.get("adapter_digest"),
         "package_id": report.get("package_id"),
         "dataset_id": report.get("dataset_id"),
-        "baseline_report_id": baseline_report.get("report_id") if isinstance(baseline_report, dict) else None,
+        "baseline_report_id": baseline_report_id,
         "config": gate_config,
         "reasons": reasons,
     }
+    if suite_mode:
+        gate_core["suite_id"] = report.get("suite_id")
+        gate_core["suite_digest"] = report.get("suite_digest")
     gate_id = "obs-gate-" + _sha256_text(
         _canonical_json({"schema": ADAPTER_GATE_RESULT_SCHEMA, **gate_core})
     )[:16]
-    return {
+    gate: dict[str, Any] = {
         "schema": ADAPTER_GATE_RESULT_SCHEMA,
         "gate_id": gate_id,
         "passed": not reasons,
         "reasons": reasons,
         "checks": checks,
         "config": gate_config,
-        "report_id": report.get("report_id"),
+        "report_id": None if suite_mode else report.get("report_id"),
         "adapter_id": report.get("adapter_id"),
         "adapter_digest": report.get("adapter_digest"),
         "package_id": report.get("package_id"),
         "dataset_id": report.get("dataset_id"),
-        "baseline_report_id": baseline_report.get("report_id") if isinstance(baseline_report, dict) else None,
+        "baseline_report_id": baseline_report_id,
         "policy": ADAPTER_GATE_POLICY,
     }
+    if suite_mode:
+        gate["suite_id"] = report.get("suite_id")
+        gate["suite_digest"] = report.get("suite_digest")
+    return gate
 
 
 # ---------------------------------------------------------------------------
@@ -1879,6 +2174,7 @@ def _registry_paths(registry_dir: str | Path) -> dict[str, Path]:
         "root": root,
         "adapters": root / "adapters",
         "reports": root / "eval-reports",
+        "suites": root / "eval-suites",
         "gates": root / "gates",
         "active": root / "active.json",
         "audit": root / "audit.jsonl",
@@ -1949,26 +2245,59 @@ def apply_adapter_gate(
     _verify_run_adapter(run)
     provenance = _validate_run_provenance(run)
     report = _read_json(_normalize_path(report_path), "EVAL_REPORT_INVALID", "eval report")
-    if report.get("schema") != EVAL_REPORT_SCHEMA:
-        raise TrainingLoopError("EVAL_REPORT_INVALID", f"unexpected eval report schema: {report.get('schema')}")
     adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
     package = run.get("package") if isinstance(run.get("package"), dict) else {}
-    if report.get("run_id") != run.get("run_id") or report.get("adapter_digest") != adapter.get("adapter_digest"):
-        raise TrainingLoopError(
-            "EVAL_REPORT_MISMATCH",
-            "eval report does not belong to this run/adapter digest",
-            {
-                "run_id": run.get("run_id"),
-                "adapter_digest": adapter.get("adapter_digest"),
-                "report_run_id": report.get("run_id"),
-                "report_adapter_digest": report.get("adapter_digest"),
-            },
+    suite_mode = False
+    suite_digest_value: Optional[str] = None
+    if report.get("schema") == EVAL_SUITE_SCHEMA:
+        _validate_eval_suite_document(report)
+        suite_bindings = (
+            ("run_id", run.get("run_id"), report.get("run_id")),
+            ("job_id", run.get("job_id"), report.get("job_id")),
+            ("adapter_id", adapter.get("adapter_id"), report.get("adapter_id")),
+            ("adapter_digest", adapter.get("adapter_digest"), report.get("adapter_digest")),
+            ("package_id", package.get("package_id"), report.get("package_id")),
+            ("dataset_id", package.get("dataset_id"), report.get("dataset_id")),
+            (
+                "package_manifest_sha256",
+                package.get("package_manifest_sha256"),
+                report.get("package_manifest_sha256"),
+            ),
         )
-    if (
-        report.get("package_id") != package.get("package_id")
-        or report.get("dataset_id") != package.get("dataset_id")
-    ):
-        raise TrainingLoopError("EVAL_REPORT_MISMATCH", "eval report package/dataset binding mismatch")
+        mismatches = {
+            field: {"expected": expected, "actual": actual}
+            for field, expected, actual in suite_bindings
+            if expected != actual
+        }
+        if mismatches:
+            raise TrainingLoopError(
+                "EVAL_SUITE_MISMATCH",
+                "eval suite does not belong to this run/adapter/package",
+                mismatches,
+            )
+        suite_mode = True
+        eval_report_id_value = report.get("suite_id")
+        suite_digest_value = report.get("suite_digest")
+    elif report.get("schema") == EVAL_REPORT_SCHEMA:
+        if report.get("run_id") != run.get("run_id") or report.get("adapter_digest") != adapter.get("adapter_digest"):
+            raise TrainingLoopError(
+                "EVAL_REPORT_MISMATCH",
+                "eval report does not belong to this run/adapter digest",
+                {
+                    "run_id": run.get("run_id"),
+                    "adapter_digest": adapter.get("adapter_digest"),
+                    "report_run_id": report.get("run_id"),
+                    "report_adapter_digest": report.get("adapter_digest"),
+                },
+            )
+        if (
+            report.get("package_id") != package.get("package_id")
+            or report.get("dataset_id") != package.get("dataset_id")
+        ):
+            raise TrainingLoopError("EVAL_REPORT_MISMATCH", "eval report package/dataset binding mismatch")
+        eval_report_id_value = report.get("report_id")
+    else:
+        raise TrainingLoopError("EVAL_REPORT_INVALID", f"unexpected eval report schema: {report.get('schema')}")
     gate_config = _read_json(_normalize_path(gate_path), "GATE_CONFIG_INVALID", "gate config")
     registry = _read_registry(registry_dir)
     active = registry["active"]
@@ -1977,11 +2306,21 @@ def apply_adapter_gate(
         baseline_report = _read_json(
             _normalize_path(baseline_report_path), "EVAL_REPORT_INVALID", "baseline eval report"
         )
-        if baseline_report.get("schema") != EVAL_REPORT_SCHEMA:
+        baseline_schema = baseline_report.get("schema")
+        if baseline_schema == EVAL_SUITE_SCHEMA:
+            _validate_eval_suite_document(baseline_report)
+        elif baseline_schema != EVAL_REPORT_SCHEMA:
             raise TrainingLoopError("EVAL_REPORT_INVALID", "baseline report schema mismatch")
     elif active is not None and active.get("adapter_id") != adapter.get("adapter_id"):
-        stored_report = paths["reports"] / f"{active.get('eval_report_id')}.json"
-        baseline_report = _read_json(stored_report, "REGISTRY_INVALID", "active eval report")
+        active_suite_digest = active.get("suite_digest")
+        if isinstance(active_suite_digest, str) and active_suite_digest:
+            stored_suite = paths["suites"] / f"{active.get('eval_report_id')}.json"
+            baseline_report = _read_json(stored_suite, "REGISTRY_INVALID", "active eval suite")
+            if baseline_report.get("schema") != EVAL_SUITE_SCHEMA:
+                raise TrainingLoopError("REGISTRY_INVALID", "active eval suite schema mismatch")
+        else:
+            stored_report = paths["reports"] / f"{active.get('eval_report_id')}.json"
+            baseline_report = _read_json(stored_report, "REGISTRY_INVALID", "active eval report")
     gate = evaluate_adapter_gate(report, gate_config, baseline_report=baseline_report)
     paths["gates"].mkdir(parents=True, exist_ok=True)
     gate_file = paths["gates"] / f"{gate['gate_id']}.json"
@@ -1992,14 +2331,24 @@ def apply_adapter_gate(
     else:
         _write_json(gate_file, gate)
     report_digest = _sha256_text(_canonical_json(report))
-    paths["reports"].mkdir(parents=True, exist_ok=True)
-    report_file = paths["reports"] / f"{report.get('report_id')}.json"
-    if report_file.exists():
-        existing_report = json.loads(report_file.read_text(encoding="utf-8"))
-        if _sha256_text(_canonical_json(existing_report)) != report_digest:
-            raise TrainingLoopError("EVAL_REPORT_CONFLICT", f"eval report conflict: {report_file.name}")
+    if suite_mode:
+        paths["suites"].mkdir(parents=True, exist_ok=True)
+        suite_file = paths["suites"] / f"{report.get('suite_id')}.json"
+        if suite_file.exists():
+            existing_suite = json.loads(suite_file.read_text(encoding="utf-8"))
+            if _sha256_text(_canonical_json(existing_suite)) != report_digest:
+                raise TrainingLoopError("EVAL_SUITE_CONFLICT", f"eval suite conflict: {suite_file.name}")
+        else:
+            _write_json(suite_file, report)
     else:
-        _write_json(report_file, report)
+        paths["reports"].mkdir(parents=True, exist_ok=True)
+        report_file = paths["reports"] / f"{report.get('report_id')}.json"
+        if report_file.exists():
+            existing_report = json.loads(report_file.read_text(encoding="utf-8"))
+            if _sha256_text(_canonical_json(existing_report)) != report_digest:
+                raise TrainingLoopError("EVAL_REPORT_CONFLICT", f"eval report conflict: {report_file.name}")
+        else:
+            _write_json(report_file, report)
     audit_events = registry["audit"]
     next_seq = (max((int(event.get("seq") or 0) for event in audit_events), default=0)) + 1
     previous_active = _active_projection(active)
@@ -2010,6 +2359,7 @@ def apply_adapter_gate(
             and last_event.get("event") == "promotion_blocked"
             and last_event.get("gate_id") == gate["gate_id"]
             and _active_projection(active) == previous_active
+            and (not suite_mode or last_event.get("suite_digest") == suite_digest_value)
         ):
             audit_event = last_event
         else:
@@ -2022,11 +2372,13 @@ def apply_adapter_gate(
                 "run_id": run.get("run_id"),
                 "package_id": package.get("package_id"),
                 "dataset_id": package.get("dataset_id"),
-                "eval_report_id": report.get("report_id"),
+                "eval_report_id": eval_report_id_value,
                 "reasons": gate["reasons"],
                 "preserved_active": previous_active,
                 "rollback_basis": previous_active,
             }
+            if suite_mode:
+                audit_event["suite_digest"] = suite_digest_value
             _append_audit(registry_dir, audit_event)
         result = {
             "ok": True,
@@ -2066,13 +2418,15 @@ def apply_adapter_gate(
         "adapter_format": provenance.get("adapter_format"),
         "peft_config": provenance.get("peft_config"),
         "adapter_manifest_digest": run.get("adapter_manifest_digest"),
-        "eval_report_id": report.get("report_id"),
+        "eval_report_id": eval_report_id_value,
         "eval_report_digest": report_digest,
         "gate_id": gate["gate_id"],
         "gate_passed": True,
         "adapter_files": adapter.get("files"),
         "policy": ADAPTER_REGISTRY_POLICY,
     }
+    if suite_mode:
+        record["suite_digest"] = suite_digest_value
     paths["adapters"].mkdir(parents=True, exist_ok=True)
     record_file = paths["adapters"] / f"{adapter_id}.json"
     if record_file.exists():
@@ -2084,8 +2438,9 @@ def apply_adapter_gate(
     if (
         isinstance(active, dict)
         and active.get("adapter_id") == adapter_id
-        and active.get("eval_report_id") == report.get("report_id")
+        and active.get("eval_report_id") == eval_report_id_value
         and active.get("package_id") == package.get("package_id")
+        and (not suite_mode or active.get("suite_digest") == suite_digest_value)
     ):
         result = {
             "ok": True,
@@ -2110,7 +2465,7 @@ def apply_adapter_gate(
         "job_id": run.get("job_id"),
         "package_id": package.get("package_id"),
         "dataset_id": package.get("dataset_id"),
-        "eval_report_id": report.get("report_id"),
+        "eval_report_id": eval_report_id_value,
         "gate_id": gate["gate_id"],
         "base_model": provenance.get("base_model"),
         "base_model_revision": provenance.get("base_model_revision"),
@@ -2119,6 +2474,8 @@ def apply_adapter_gate(
         "previous_adapter_id": active.get("adapter_id") if isinstance(active, dict) else None,
         "seq": next_seq,
     }
+    if suite_mode:
+        new_active["suite_digest"] = suite_digest_value
     _write_json(paths["active"], new_active)
     audit_event = {
         "seq": next_seq,
@@ -2131,11 +2488,13 @@ def apply_adapter_gate(
         "dataset_id": package.get("dataset_id"),
         "config_hash": run.get("config_hash"),
         "seed": run.get("seed"),
-        "eval_report_id": report.get("report_id"),
+        "eval_report_id": eval_report_id_value,
         "gate_id": gate["gate_id"],
         "previous_adapter_id": active.get("adapter_id") if isinstance(active, dict) else None,
         "rollback_basis": previous_active,
     }
+    if suite_mode:
+        audit_event["suite_digest"] = suite_digest_value
     _append_audit(registry_dir, audit_event)
     result = {
         "ok": True,
@@ -2195,6 +2554,9 @@ def rollback_adapter(
         "rolled_back_from": current_id,
         "seq": next_seq,
     }
+    target_suite_digest = target_record.get("suite_digest")
+    if isinstance(target_suite_digest, str) and target_suite_digest:
+        new_active["suite_digest"] = target_suite_digest
     _write_json(paths["active"], new_active)
     audit_event = {
         "seq": next_seq,
@@ -2207,6 +2569,8 @@ def rollback_adapter(
         "eval_report_id": target_record.get("eval_report_id"),
         "reason": reason,
     }
+    if isinstance(target_suite_digest, str) and target_suite_digest:
+        audit_event["suite_digest"] = target_suite_digest
     _append_audit(registry_dir, audit_event)
     return {
         "ok": True,
@@ -2244,7 +2608,13 @@ def validate_adapter_registry(registry_dir: str | Path) -> dict[str, Any]:
     for record in registry["adapters"]:
         adapter_id = record.get("adapter_id")
         add(f"adapter_id_matches_filename:{adapter_id}", (paths["adapters"] / f"{adapter_id}.json").exists())
-        report_file = paths["reports"] / f"{record.get('eval_report_id')}.json"
+        suite_record = "suite_digest" in record
+        if suite_record:
+            report_file = paths["suites"] / f"{record.get('eval_report_id')}.json"
+            expected_schema = EVAL_SUITE_SCHEMA
+        else:
+            report_file = paths["reports"] / f"{record.get('eval_report_id')}.json"
+            expected_schema = EVAL_REPORT_SCHEMA
         report = None
         if report_file.exists():
             try:
@@ -2253,13 +2623,29 @@ def validate_adapter_registry(registry_dir: str | Path) -> dict[str, Any]:
                 report = None
         add(
             f"adapter_eval_report_present:{adapter_id}",
-            isinstance(report, dict) and report.get("schema") == EVAL_REPORT_SCHEMA,
+            isinstance(report, dict) and report.get("schema") == expected_schema,
         )
         add(
             f"adapter_eval_report_digest:{adapter_id}",
             isinstance(report, dict)
             and _sha256_text(_canonical_json(report)) == record.get("eval_report_digest"),
         )
+        if suite_record:
+            suite_matches = False
+            if isinstance(report, dict):
+                try:
+                    _validate_eval_suite_document(report)
+                except TrainingLoopError:
+                    suite_matches = False
+                else:
+                    record_suite_digest = record.get("suite_digest")
+                    suite_matches = (
+                        isinstance(record_suite_digest, str)
+                        and bool(record_suite_digest)
+                        and report.get("suite_id") == record.get("eval_report_id")
+                        and report.get("suite_digest") == record_suite_digest
+                    )
+            add(f"adapter_suite_digest_matches:{adapter_id}", suite_matches)
         gate_file = paths["gates"] / f"{record.get('gate_id')}.json"
         gate = json.loads(gate_file.read_text(encoding="utf-8")) if gate_file.exists() else None
         add(
@@ -2302,6 +2688,8 @@ def validate_adapter_registry(registry_dir: str | Path) -> dict[str, Any]:
     if isinstance(active, dict):
         target = paths["adapters"] / f"{active.get('adapter_id')}.json"
         add("active_adapter_exists", target.exists())
+        active_suite_digest = active.get("suite_digest")
+        has_active_suite_digest = isinstance(active_suite_digest, str) and bool(active_suite_digest)
         if target.exists():
             record = json.loads(target.read_text(encoding="utf-8"))
             add("active_adapter_digest_matches", record.get("adapter_digest") == active.get("adapter_digest"))
@@ -2311,6 +2699,11 @@ def validate_adapter_registry(registry_dir: str | Path) -> dict[str, Any]:
                 and (record.get("package") or {}).get("dataset_id") == active.get("dataset_id"),
             )
             add("active_eval_report_matches", record.get("eval_report_id") == active.get("eval_report_id"))
+            if has_active_suite_digest:
+                add(
+                    "active_suite_digest_matches",
+                    record.get("suite_digest") == active_suite_digest,
+                )
             active_provenance_ok = all(
                 isinstance(record.get(key), str)
                 and bool(record.get(key).strip())
@@ -2321,6 +2714,8 @@ def validate_adapter_registry(registry_dir: str | Path) -> dict[str, Any]:
             ) == record.get("adapter_manifest_digest")
             add("active_provenance_matches", active_provenance_ok)
         else:
+            if has_active_suite_digest:
+                add("active_suite_digest_matches", False)
             add("active_provenance_matches", False)
         seqs = [event.get("seq") for event in registry["audit"]]
         add("audit_seq_monotonic", seqs == list(range(1, len(seqs) + 1)), seqs)
@@ -2567,6 +2962,7 @@ def _resolve_active_adapter_document(registry_dir: str | Path) -> dict[str, Any]
         ("job_id", active.get("job_id"), record.get("job_id")),
         ("package_id", active.get("package_id"), package.get("package_id")),
         ("dataset_id", active.get("dataset_id"), package.get("dataset_id")),
+        ("suite_digest", active.get("suite_digest"), record.get("suite_digest")),
     )
     for field, actual, expected in active_bindings:
         if actual != expected:
@@ -2597,3 +2993,2370 @@ def resolve_active_adapter(registry_dir: str | Path, out_path: str | Path) -> di
     document = _resolve_active_adapter_document(registry_dir)
     _write_json(_normalize_path(out_path), document)
     return document
+
+
+# ---------------------------------------------------------------------------
+# 7. Training-loop read-only index (deterministic index + read-only views)
+#
+# Single read-only implementation shared by the CLI (`index-training-loop`)
+# and the bench_obs HTTP read API (`/api/v1/obs/training-loop*`). The index is
+# built from the loop root only: no file outside the root is read, no file is
+# written (except the explicit CLI --out file), no database is touched and no
+# timestamps/mtime/host values are emitted, so the same tree always yields the
+# same bytes.
+# ---------------------------------------------------------------------------
+
+TRAINING_LOOP_INDEX_SCHEMA = "bench-observation-training-loop-index.v1"
+TRAINING_LOOP_RUN_DETAIL_SCHEMA = "bench-observation-training-loop-run-detail.v1"
+TRAINING_LOOP_ACTIVE_ADAPTER_SCHEMA = "bench-observation-training-loop-active-adapter.v1"
+TRAINING_LOOP_ADAPTERS_SCHEMA = "bench-observation-training-loop-adapters.v1"
+TRAINING_LOOP_KIND_RANK = {
+    "job": 0,
+    "run": 1,
+    "eval_set": 2,
+    "eval_run": 3,
+    "eval_report": 4,
+    "gate": 5,
+    "adapter": 6,
+    "registry": 7,
+    "unknown": 8,
+}
+TRAINING_LOOP_CANONICAL_FILENAMES = {
+    "training_job.json": "job",
+    "training_run.json": "run",
+    "eval_set_manifest.json": "eval_set",
+    "eval_run.json": "eval_run",
+}
+TRAINING_LOOP_REGISTRY_SUBDIRS = (
+    ("adapters", "adapter"),
+    ("eval-reports", "eval_report"),
+    ("gates", "gate"),
+)
+TRAINING_LOOP_SLOT_SCHEMAS = {
+    "adapter": ADAPTER_RECORD_SCHEMA,
+    "eval_report": EVAL_REPORT_SCHEMA,
+    "gate": ADAPTER_GATE_RESULT_SCHEMA,
+}
+TRAINING_LOOP_EVAL_RUN_SCHEMA_PREFIX = "bench-observation-eval-run"
+TRAINING_LOOP_BINDING_KEYS: dict[str, tuple[str, ...]] = {
+    "job": (
+        "job_id",
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "config_hash",
+        "seed",
+        "status",
+    ),
+    "run": (
+        "run_id",
+        "job_id",
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "config_hash",
+        "seed",
+        "adapter_id",
+        "adapter_digest",
+        "adapter_manifest_digest",
+    ),
+    "eval_set": (
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "split",
+        "row_count",
+        "eval_set_digest",
+        "eval_set_manifest_sha256",
+        "eval_set_file_sha256",
+    ),
+    "eval_run": (
+        "eval_run_id",
+        "run_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "eval_set_digest",
+        "report_id",
+        "evaluator_label",
+        "command_digest",
+        "results_digest",
+    ),
+    "eval_report": (
+        "report_id",
+        "run_id",
+        "job_id",
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "config_hash",
+        "seed",
+        "adapter_id",
+        "adapter_digest",
+        "eval_set_digest",
+        "eval_set_manifest_sha256",
+        "sample_count",
+        "result_count",
+        "missing_sample_count",
+    ),
+    "gate": (
+        "gate_id",
+        "report_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "baseline_report_id",
+        "passed",
+    ),
+    "adapter": (
+        "adapter_id",
+        "adapter_digest",
+        "run_id",
+        "job_id",
+        "package_id",
+        "dataset_id",
+        "eval_report_id",
+        "gate_id",
+        "gate_passed",
+        "eval_report_digest",
+        "adapter_manifest_digest",
+        "base_model",
+        "base_model_revision",
+        "tokenizer",
+        "tokenizer_revision",
+        "adapter_format",
+        "peft_config",
+    ),
+    "registry": (
+        "active_adapter_id",
+        "active_adapter_digest",
+        "active_run_id",
+        "active_job_id",
+        "active_package_id",
+        "active_dataset_id",
+        "active_eval_report_id",
+        "active_gate_id",
+        "active_base_model",
+        "active_base_model_revision",
+        "active_adapter_format",
+        "active_adapter_manifest_digest",
+        "active_seq",
+        "adapter_count",
+        "eval_report_count",
+        "gate_count",
+        "audit_count",
+    ),
+    "unknown": (),
+}
+
+
+def _index_error(code: str, message: str, **extra: Any) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    for key, value in extra.items():
+        error[key] = value
+    return error
+
+
+def _index_missing_field(field: str) -> dict[str, Any]:
+    return {
+        "code": "ARTIFACT_REQUIRED_FIELD_MISSING",
+        "message": f"required field missing: {field}",
+        "field": field,
+    }
+
+
+def _loop_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _loop_chain(doc: Any, *keys: str) -> Any:
+    current: Any = doc
+    for key in keys:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
+
+
+def _loop_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _loop_bindings_skeleton(kind: str) -> dict[str, Any]:
+    return {key: None for key in TRAINING_LOOP_BINDING_KEYS.get(kind, ())}
+
+
+def _loop_files_sha_map(files: Any) -> Optional[dict[str, str]]:
+    if not isinstance(files, dict) or not files:
+        return None
+    out: dict[str, str] = {}
+    for name, entry in files.items():
+        if not isinstance(name, str) or not name:
+            return None
+        if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+            return None
+        out[name] = entry["sha256"]
+    return out
+
+
+def _loop_files_digest(files: Any) -> Optional[str]:
+    sha_map = _loop_files_sha_map(files)
+    if sha_map is None:
+        return None
+    return _sha256_text(_canonical_json(sha_map))
+
+
+def _loop_doc_primary_id(kind: str, doc: dict[str, Any]) -> Optional[str]:
+    if kind == "job":
+        value = doc.get("job_id")
+    elif kind == "run":
+        value = doc.get("run_id")
+    elif kind == "eval_set":
+        value = _loop_chain(doc, "eval_set", "digest")
+    elif kind == "eval_run":
+        value = doc.get("eval_run_id")
+    elif kind == "eval_report":
+        value = doc.get("report_id")
+    elif kind == "gate":
+        value = doc.get("gate_id")
+    elif kind == "adapter":
+        value = doc.get("adapter_id")
+    else:
+        value = None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _loop_extract_bindings(
+    kind: str,
+    doc: dict[str, Any],
+    *,
+    manifest_path: Optional[Path] = None,
+    manifest_sha256: Optional[str] = None,
+) -> dict[str, Any]:
+    bindings = _loop_bindings_skeleton(kind)
+    if kind == "job":
+        bindings.update(
+            {
+                "job_id": doc.get("job_id"),
+                "package_id": _loop_chain(doc, "package", "package_id"),
+                "dataset_id": _loop_chain(doc, "package", "dataset_id"),
+                "package_manifest_sha256": _loop_chain(doc, "package", "package_manifest_sha256"),
+                "config_hash": doc.get("config_hash"),
+                "seed": doc.get("seed"),
+                "status": doc.get("status"),
+            }
+        )
+    elif kind == "run":
+        bindings.update(
+            {
+                "run_id": doc.get("run_id"),
+                "job_id": doc.get("job_id"),
+                "package_id": _loop_chain(doc, "package", "package_id"),
+                "dataset_id": _loop_chain(doc, "package", "dataset_id"),
+                "package_manifest_sha256": _loop_chain(doc, "package", "package_manifest_sha256"),
+                "config_hash": doc.get("config_hash"),
+                "seed": doc.get("seed"),
+                "adapter_id": _loop_chain(doc, "adapter", "adapter_id"),
+                "adapter_digest": _loop_chain(doc, "adapter", "adapter_digest"),
+                "adapter_manifest_digest": doc.get("adapter_manifest_digest"),
+            }
+        )
+    elif kind == "eval_set":
+        ev = _loop_dict(doc.get("eval_set"))
+        file_name = ev.get("file") if isinstance(ev.get("file"), str) and ev.get("file").strip() else EVAL_SET_FILE
+        eval_file_sha256: Optional[str] = None
+        if manifest_path is not None:
+            eval_path = manifest_path.parent / file_name
+            if eval_path.is_file() and not eval_path.is_symlink():
+                try:
+                    eval_file_sha256 = _sha256_file(eval_path)
+                except OSError:
+                    eval_file_sha256 = None
+        bindings.update(
+            {
+                "package_id": doc.get("package_id"),
+                "dataset_id": doc.get("dataset_id"),
+                "package_manifest_sha256": doc.get("package_manifest_sha256"),
+                "split": doc.get("split"),
+                "row_count": doc.get("row_count"),
+                "eval_set_digest": ev.get("digest"),
+                "eval_set_manifest_sha256": manifest_sha256,
+                "eval_set_file_sha256": eval_file_sha256,
+            }
+        )
+    elif kind == "eval_run":
+        for key in TRAINING_LOOP_BINDING_KEYS["eval_run"]:
+            bindings[key] = doc.get(key)
+    elif kind == "eval_report":
+        for key in TRAINING_LOOP_BINDING_KEYS["eval_report"]:
+            bindings[key] = doc.get(key)
+    elif kind == "gate":
+        for key in TRAINING_LOOP_BINDING_KEYS["gate"]:
+            bindings[key] = doc.get(key)
+    elif kind == "adapter":
+        for key in (
+            "adapter_id",
+            "adapter_digest",
+            "run_id",
+            "job_id",
+            "eval_report_id",
+            "gate_id",
+            "gate_passed",
+            "eval_report_digest",
+            "adapter_manifest_digest",
+            "base_model",
+            "base_model_revision",
+            "tokenizer",
+            "tokenizer_revision",
+            "adapter_format",
+            "peft_config",
+        ):
+            bindings[key] = doc.get(key)
+        bindings["package_id"] = _loop_chain(doc, "package", "package_id")
+        bindings["dataset_id"] = _loop_chain(doc, "package", "dataset_id")
+    return bindings
+
+
+def _loop_registry_bindings(registry_dir: Path) -> dict[str, Any]:
+    bindings = _loop_bindings_skeleton("registry")
+    active: Optional[dict[str, Any]] = None
+    active_path = registry_dir / "active.json"
+    if active_path.is_file() and not active_path.is_symlink():
+        try:
+            parsed = json.loads(active_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - unreadable pointer surfaces via registry validation
+            parsed = None
+        if isinstance(parsed, dict):
+            active = parsed
+    if active is not None:
+        bindings.update(
+            {
+                "active_adapter_id": active.get("adapter_id"),
+                "active_adapter_digest": active.get("adapter_digest"),
+                "active_run_id": active.get("run_id"),
+                "active_job_id": active.get("job_id"),
+                "active_package_id": active.get("package_id"),
+                "active_dataset_id": active.get("dataset_id"),
+                "active_eval_report_id": active.get("eval_report_id"),
+                "active_gate_id": active.get("gate_id"),
+                "active_base_model": active.get("base_model"),
+                "active_base_model_revision": active.get("base_model_revision"),
+                "active_adapter_format": active.get("adapter_format"),
+                "active_adapter_manifest_digest": active.get("adapter_manifest_digest"),
+                "active_seq": active.get("seq"),
+            }
+        )
+
+    def _count_files(sub: str) -> int:
+        directory = registry_dir / sub
+        if not directory.is_dir():
+            return 0
+        return sum(1 for p in directory.glob("*.json") if p.is_file() and not p.is_symlink())
+
+    bindings["adapter_count"] = _count_files("adapters")
+    bindings["eval_report_count"] = _count_files("eval-reports")
+    bindings["gate_count"] = _count_files("gates")
+    audit_count = 0
+    audit_path = registry_dir / "audit.jsonl"
+    if audit_path.is_file() and not audit_path.is_symlink():
+        try:
+            audit_count = sum(
+                1 for line in audit_path.read_text(encoding="utf-8").splitlines() if line.strip()
+            )
+        except OSError:
+            audit_count = 0
+    bindings["audit_count"] = audit_count
+    return bindings
+
+
+def _loop_registry_digest(registry_dir: Path) -> str:
+    files: dict[str, str] = {}
+    for path in sorted(registry_dir.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(registry_dir).as_posix()
+        files[relative] = _sha256_file(path)
+    return _sha256_text(_canonical_json(files))
+
+
+def _loop_is_registry_dir(path: Path) -> bool:
+    if (path / "active.json").is_file() or (path / "audit.jsonl").is_file():
+        return True
+    return any((path / sub).is_dir() for sub, _kind in TRAINING_LOOP_REGISTRY_SUBDIRS)
+
+
+def _loop_registry_dirs(root: Path) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+
+    def walk(directory: Path, rel_dir: str) -> None:
+        if _loop_is_registry_dir(directory):
+            found[rel_dir or "."] = directory
+        try:
+            entries = sorted(directory.iterdir(), key=lambda item: item.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            child_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            walk(entry, child_rel)
+
+    walk(root, "")
+    return found
+
+
+def _loop_index_candidates(
+    root: Path, exclude_paths: Iterable[str | Path] = ()
+) -> list[str]:
+    excluded = {Path(item).expanduser().resolve() for item in exclude_paths}
+    candidates: list[str] = []
+
+    def walk(directory: Path, rel_dir: str) -> None:
+        try:
+            entries = sorted(directory.iterdir(), key=lambda item: item.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_symlink():
+                continue
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            if entry.is_dir():
+                walk(entry, rel)
+            elif entry.is_file() and entry.name.endswith(".json"):
+                try:
+                    resolved = entry.resolve()
+                except OSError:
+                    continue
+                if resolved in excluded:
+                    continue
+                candidates.append(rel)
+
+    walk(root, "")
+    return sorted(candidates)
+
+
+def _loop_slot_kind(rel: str, registry_dirs: dict[str, Path]) -> Optional[str]:
+    for reg_rel in registry_dirs:
+        prefix = "" if reg_rel == "." else reg_rel + "/"
+        for sub, kind in TRAINING_LOOP_REGISTRY_SUBDIRS:
+            slot_prefix = prefix + sub + "/"
+            if rel.startswith(slot_prefix):
+                rest = rel[len(slot_prefix):]
+                if rest and "/" not in rest and rest.endswith(".json"):
+                    return kind
+    return None
+
+
+def _loop_classify(
+    rel: str, parsed: Optional[dict[str, Any]], registry_dirs: dict[str, Path]
+) -> Optional[dict[str, Any]]:
+    """Classify one candidate JSON file into a training-loop artifact kind.
+
+    Returns None when the document is valid JSON with an unrecognized schema
+    (non-artifact config/threshold/validate files are ignored entirely).
+    """
+    filename = rel.rsplit("/", 1)[-1]
+    stem = filename[:-5] if filename.endswith(".json") else filename
+    slot_kind = _loop_slot_kind(rel, registry_dirs)
+    if parsed is None:
+        errors = [
+            _index_error("ARTIFACT_JSON_INVALID", f"artifact is not a valid JSON object: {rel}")
+        ]
+        if slot_kind is not None:
+            return {"kind": slot_kind, "id": stem, "schema": None, "errors": errors}
+        canonical_kind = TRAINING_LOOP_CANONICAL_FILENAMES.get(filename)
+        if canonical_kind is not None:
+            return {"kind": canonical_kind, "id": None, "schema": None, "errors": errors}
+        return {"kind": "unknown", "id": None, "schema": None, "errors": errors}
+    schema = parsed.get("schema")
+    schema_str = schema if isinstance(schema, str) else None
+    if slot_kind is not None:
+        expected = TRAINING_LOOP_SLOT_SCHEMAS[slot_kind]
+        primary = _loop_doc_primary_id(slot_kind, parsed)
+        if schema != expected:
+            return {
+                "kind": slot_kind,
+                "id": primary or stem,
+                "schema": schema_str,
+                "errors": [
+                    _index_error(
+                        "ARTIFACT_SCHEMA_INVALID",
+                        f"unexpected schema for {slot_kind} slot {rel}: {schema!r}",
+                        expected=expected,
+                        actual=schema,
+                    )
+                ],
+            }
+        return {"kind": slot_kind, "id": primary, "schema": schema_str, "errors": []}
+    kind: Optional[str] = None
+    if schema == TRAINING_JOB_SCHEMA:
+        kind = "job"
+    elif schema == TRAINING_RUN_SCHEMA:
+        kind = "run"
+    elif schema == EVAL_SET_MANIFEST_SCHEMA:
+        kind = "eval_set"
+    elif isinstance(schema, str) and schema.startswith(TRAINING_LOOP_EVAL_RUN_SCHEMA_PREFIX):
+        kind = "eval_run"
+    elif schema == EVAL_REPORT_SCHEMA:
+        kind = "eval_report"
+    elif schema == ADAPTER_GATE_RESULT_SCHEMA:
+        kind = "gate"
+    elif schema == ADAPTER_RECORD_SCHEMA:
+        kind = "adapter"
+    if kind is not None:
+        return {
+            "kind": kind,
+            "id": _loop_doc_primary_id(kind, parsed),
+            "schema": schema_str,
+            "errors": [],
+        }
+    canonical_kind = TRAINING_LOOP_CANONICAL_FILENAMES.get(filename)
+    if canonical_kind is not None:
+        expected = {
+            "job": TRAINING_JOB_SCHEMA,
+            "run": TRAINING_RUN_SCHEMA,
+            "eval_set": EVAL_SET_MANIFEST_SCHEMA,
+            "eval_run": EVAL_RUN_SCHEMA,
+        }[canonical_kind]
+        return {
+            "kind": canonical_kind,
+            "id": _loop_doc_primary_id(canonical_kind, parsed),
+            "schema": schema_str,
+            "errors": [
+                _index_error(
+                    "ARTIFACT_SCHEMA_INVALID",
+                    f"unexpected schema for {canonical_kind} file {rel}: {schema!r}",
+                    expected=expected,
+                    actual=schema,
+                )
+            ],
+        }
+    return None
+
+
+def _loop_artifact_entry(
+    kind: str,
+    schema: Optional[str],
+    artifact_id: Optional[str],
+    digest: str,
+    path: str,
+    paths: list[str],
+    doc: Optional[dict[str, Any]],
+    registry_dir: Optional[Path],
+    *,
+    manifest_path: Optional[Path] = None,
+    manifest_sha256: Optional[str] = None,
+) -> dict[str, Any]:
+    if kind == "registry" and registry_dir is not None:
+        bindings = _loop_registry_bindings(registry_dir)
+    elif doc is not None:
+        bindings = _loop_extract_bindings(
+            kind, doc, manifest_path=manifest_path, manifest_sha256=manifest_sha256
+        )
+    else:
+        bindings = _loop_bindings_skeleton(kind)
+    return {
+        "kind": kind,
+        "schema": schema,
+        "id": artifact_id,
+        "digest": digest,
+        "path": path,
+        "paths": list(paths),
+        "bindings": bindings,
+        "validation": {"valid": False, "errors": []},
+    }
+
+
+def _loop_fold_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    folded: list[dict[str, Any]] = []
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for entry in entries:
+        artifact_id = entry.get("id")
+        if not isinstance(artifact_id, str) or not artifact_id:
+            folded.append(entry)
+            continue
+        groups.setdefault((entry["kind"], artifact_id), []).append(entry)
+    for (kind, artifact_id), group in groups.items():
+        if len(group) == 1:
+            folded.append(group[0])
+            continue
+        group_sorted = sorted(group, key=lambda item: item.get("path") or "")
+        paths = [item["path"] for item in group_sorted]
+        digests = {item.get("digest") for item in group_sorted}
+        if len(digests) == 1:
+            merged = dict(group_sorted[0])
+            merged["paths"] = paths
+            merged["path"] = paths[0]
+            folded.append(merged)
+            continue
+        paths_map = {item["path"]: item.get("digest") for item in group_sorted}
+        conflict_digest = _sha256_text(_canonical_json(paths_map))
+        folded.append(
+            {
+                "kind": kind,
+                "schema": None,
+                "id": artifact_id,
+                "digest": conflict_digest,
+                "path": paths[0],
+                "paths": paths,
+                "bindings": _loop_bindings_skeleton(kind),
+                "validation": {
+                    "valid": False,
+                    "errors": [
+                        _index_error(
+                            "ARTIFACT_ID_CONFLICT",
+                            f"multiple {kind} artifacts share id {artifact_id} with different digests",
+                            paths=paths_map,
+                        )
+                    ],
+                },
+            }
+        )
+    return folded
+
+
+def _index_validate_job(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for field in ("job_id", "status", "package", "config_hash", "seed", "evidence"):
+        if field not in doc:
+            errors.append(_index_missing_field(field))
+    evidence = _loop_dict(doc.get("evidence"))
+    package = _loop_dict(doc.get("package"))
+    job_id = doc.get("job_id")
+    if isinstance(job_id, str):
+        recomputed = "obs-job-" + _sha256_text(
+            _canonical_json(
+                {
+                    "schema": TRAINING_JOB_SCHEMA,
+                    "package_id": evidence.get("package_id"),
+                    "dataset_id": evidence.get("dataset_id"),
+                    "package_manifest_sha256": evidence.get("package_manifest_sha256"),
+                    "input_files_sha256": evidence.get("input_files_sha256"),
+                    "config_hash": evidence.get("config_hash"),
+                    "seed": evidence.get("seed"),
+                }
+            )
+        )[:16]
+        if job_id != recomputed:
+            errors.append(
+                _index_error(
+                    "JOB_ID_MISMATCH",
+                    f"job_id does not match recomputed id: {job_id} != {recomputed}",
+                )
+            )
+    expected_evidence = {
+        "package_id": package.get("package_id"),
+        "dataset_id": package.get("dataset_id"),
+        "package_manifest_sha256": package.get("package_manifest_sha256"),
+        "config_hash": doc.get("config_hash"),
+        "seed": doc.get("seed"),
+    }
+    if any(evidence.get(key) != value for key, value in expected_evidence.items()):
+        errors.append(
+            _index_error(
+                "JOB_EVIDENCE_MISMATCH",
+                "job evidence does not match top-level package/config_hash/seed",
+            )
+        )
+    return errors
+
+
+def _index_validate_run(
+    doc: dict[str, Any], by_key: dict[tuple[str, str], dict[str, Any]]
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for field in (
+        "run_id",
+        "job_id",
+        "status",
+        "package",
+        "config_hash",
+        "seed",
+        "adapter",
+        "adapter_manifest_digest",
+        "adapter_provenance",
+        "evidence",
+    ):
+        if field not in doc:
+            errors.append(_index_missing_field(field))
+    adapter = _loop_dict(doc.get("adapter"))
+    for sub in ("adapter_id", "adapter_digest", "files"):
+        if sub not in adapter:
+            errors.append(_index_missing_field(f"adapter.{sub}"))
+    package = _loop_dict(doc.get("package"))
+    run_id = doc.get("run_id")
+    adapter_digest = adapter.get("adapter_digest")
+    adapter_id = adapter.get("adapter_id")
+    if isinstance(run_id, str):
+        recomputed = "obs-run-" + _sha256_text(
+            _canonical_json(
+                {
+                    "schema": TRAINING_RUN_SCHEMA,
+                    "job_id": doc.get("job_id"),
+                    "adapter_digest": adapter_digest,
+                }
+            )
+        )[:16]
+        if run_id != recomputed:
+            errors.append(
+                _index_error(
+                    "RUN_ID_MISMATCH",
+                    f"run_id does not match recomputed id: {run_id} != {recomputed}",
+                )
+            )
+    if isinstance(adapter_digest, str) and adapter_id != "obs-adapter-" + adapter_digest[:16]:
+        errors.append(
+            _index_error(
+                "RUN_ADAPTER_ID_MISMATCH",
+                f"adapter_id does not derive from adapter_digest: {adapter_id}",
+            )
+        )
+    files_digest = _loop_files_digest(adapter.get("files"))
+    if files_digest is None or files_digest != adapter_digest:
+        errors.append(
+            _index_error(
+                "RUN_ADAPTER_FILES_DIGEST_MISMATCH",
+                "adapter.files sha256 map does not reproduce adapter_digest",
+            )
+        )
+    manifest_sha = _loop_chain(adapter, "files", "adapter_manifest.json", "sha256")
+    if not isinstance(manifest_sha, str) or doc.get("adapter_manifest_digest") != manifest_sha:
+        errors.append(
+            _index_error(
+                "RUN_ADAPTER_MANIFEST_DIGEST_MISMATCH",
+                "adapter_manifest_digest does not equal adapter.files['adapter_manifest.json'].sha256",
+            )
+        )
+    provenance = doc.get("adapter_provenance")
+    provenance_ok = (
+        isinstance(provenance, dict)
+        and all(key in provenance for key in ADAPTER_PROVENANCE_KEYS)
+        and all(
+            isinstance(provenance.get(key), str) and bool(provenance.get(key).strip())
+            for key in ("base_model", "base_model_revision", "adapter_format")
+        )
+    )
+    if not provenance_ok:
+        errors.append(
+            _index_error(
+                "RUN_PROVENANCE_INVALID",
+                "adapter_provenance is missing keys or non-empty base_model/base_model_revision/adapter_format",
+            )
+        )
+    if doc.get("status") != "completed":
+        errors.append(
+            _index_error("RUN_STATUS_INVALID", f"run status must be completed: {doc.get('status')!r}")
+        )
+    evidence = _loop_dict(doc.get("evidence"))
+    expected_evidence = {
+        "job_id": doc.get("job_id"),
+        "package_id": package.get("package_id"),
+        "dataset_id": package.get("dataset_id"),
+        "package_manifest_sha256": package.get("package_manifest_sha256"),
+        "input_files_sha256": package.get("input_files_sha256"),
+        "config_hash": doc.get("config_hash"),
+        "seed": doc.get("seed"),
+        "adapter_id": adapter_id,
+        "adapter_digest": adapter_digest,
+        "adapter_manifest_digest": doc.get("adapter_manifest_digest"),
+    }
+    if any(evidence.get(key) != value for key, value in expected_evidence.items()):
+        errors.append(
+            _index_error(
+                "RUN_EVIDENCE_MISMATCH",
+                "run evidence does not match top-level binding fields",
+            )
+        )
+    job_id = doc.get("job_id")
+    job = by_key.get(("job", job_id)) if isinstance(job_id, str) else None
+    if job is None:
+        errors.append(
+            _index_error("RUN_JOB_MISSING", f"no job artifact with id {job_id!r} for run")
+        )
+    else:
+        job_bindings = job.get("bindings") or {}
+        mismatch = (
+            job_bindings.get("package_id") != package.get("package_id")
+            or job_bindings.get("dataset_id") != package.get("dataset_id")
+            or job_bindings.get("package_manifest_sha256") != package.get("package_manifest_sha256")
+            or job_bindings.get("config_hash") != doc.get("config_hash")
+            or job_bindings.get("seed") != doc.get("seed")
+        )
+        if mismatch:
+            errors.append(
+                _index_error(
+                    "RUN_JOB_MISMATCH",
+                    "job bindings (package/config_hash/seed) do not match run",
+                )
+            )
+    return errors
+
+
+def _index_validate_eval_set(
+    doc: dict[str, Any], manifest_path: Path, manifest_sha256: str
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    ev = _loop_dict(doc.get("eval_set"))
+    file_name = ev.get("file") if isinstance(ev.get("file"), str) and ev.get("file").strip() else EVAL_SET_FILE
+    eval_path = manifest_path.parent / file_name
+    if not eval_path.is_file() or eval_path.is_symlink():
+        errors.append(_index_error("EVAL_SET_FILE_MISSING", f"eval set file missing: {file_name}"))
+        return errors
+    try:
+        raw = eval_path.read_bytes()
+    except OSError as exc:  # noqa: BLE001
+        errors.append(_index_error("EVAL_SET_FILE_MISSING", f"eval set file unreadable: {exc}"))
+        return errors
+    if _sha256_bytes(raw) != ev.get("sha256") or len(raw) != ev.get("bytes"):
+        errors.append(
+            _index_error(
+                "EVAL_SET_FILE_DIGEST_MISMATCH",
+                "eval set file sha256/bytes do not match manifest eval_set",
+            )
+        )
+    rows_ok = True
+    rows: list[dict[str, Any]] = []
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        errors.append(_index_error("EVAL_SET_ROW_INVALID", "eval set file is not valid UTF-8"))
+        return errors
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except Exception:  # noqa: BLE001
+            errors.append(_index_error("EVAL_SET_ROW_INVALID", f"eval set row {line_no} is not valid JSON"))
+            rows_ok = False
+            continue
+        if not isinstance(value, dict):
+            errors.append(_index_error("EVAL_SET_ROW_INVALID", f"eval set row {line_no} must be a JSON object"))
+            rows_ok = False
+            continue
+        bad_field = None
+        for field in ("sample_key", "ability_id", "ability_version"):
+            candidate = value.get(field)
+            if not isinstance(candidate, str) or not candidate.strip():
+                bad_field = field
+                break
+        if bad_field is not None:
+            errors.append(
+                _index_error(
+                    "EVAL_SET_ROW_INVALID",
+                    f"eval set row {line_no} requires non-empty string {bad_field}",
+                )
+            )
+            rows_ok = False
+            continue
+        rows.append(value)
+    seen: set[str] = set()
+    duplicate = False
+    for row in rows:
+        if row["sample_key"] in seen:
+            duplicate = True
+        seen.add(row["sample_key"])
+    if duplicate:
+        errors.append(
+            _index_error("EVAL_SET_DUPLICATE_SAMPLE_KEY", "eval set contains duplicate sample_key values")
+        )
+        rows_ok = False
+    if not rows_ok:
+        return errors
+    counts: list[int] = []
+    if _loop_int(doc.get("row_count")):
+        counts.append(doc["row_count"])
+    if _loop_int(ev.get("rows")):
+        counts.append(ev["rows"])
+    if not counts or any(count != len(rows) for count in counts):
+        errors.append(
+            _index_error(
+                "EVAL_SET_ROW_COUNT_MISMATCH",
+                f"manifest row count does not match eval set rows: {len(rows)}",
+            )
+        )
+    ability_keys = sorted({_ability_key(row) for row in rows})
+    if doc.get("ability_keys") != ability_keys:
+        errors.append(
+            _index_error(
+                "EVAL_SET_ABILITY_KEYS_MISMATCH",
+                "manifest ability_keys do not match recomputed ability keys",
+            )
+        )
+    digest = _jsonl_canonical_digest([{**row, "ability_key": _ability_key(row)} for row in rows])
+    if digest != ev.get("digest"):
+        errors.append(
+            _index_error(
+                "EVAL_SET_DIGEST_MISMATCH",
+                "manifest eval_set.digest does not match recomputed canonical digest",
+            )
+        )
+    return errors
+
+
+def _index_validate_eval_run(
+    doc: dict[str, Any],
+    by_key: dict[tuple[str, str], dict[str, Any]],
+    eval_set_by_digest: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for field in (
+        "eval_run_id",
+        "run_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "eval_set_digest",
+        "report_id",
+        "evaluator_label",
+        "command_digest",
+        "results_digest",
+    ):
+        if field not in doc:
+            errors.append(_index_missing_field(field))
+    run_id = doc.get("run_id")
+    run = by_key.get(("run", run_id)) if isinstance(run_id, str) else None
+    if run is None:
+        errors.append(
+            _index_error("EVAL_RUN_RUN_MISSING", f"no run artifact with id {run_id!r} for eval_run")
+        )
+    else:
+        rb = run.get("bindings") or {}
+        if (
+            rb.get("run_id") != doc.get("run_id")
+            or rb.get("adapter_id") != doc.get("adapter_id")
+            or rb.get("adapter_digest") != doc.get("adapter_digest")
+            or rb.get("package_id") != doc.get("package_id")
+            or rb.get("dataset_id") != doc.get("dataset_id")
+        ):
+            errors.append(
+                _index_error("EVAL_RUN_RUN_MISMATCH", "eval_run run/adapter/package bindings do not match run")
+            )
+    eval_set_digest = doc.get("eval_set_digest")
+    eval_set = (
+        eval_set_by_digest.get(eval_set_digest) if isinstance(eval_set_digest, str) else None
+    )
+    if eval_set is None:
+        errors.append(
+            _index_error(
+                "EVAL_RUN_EVAL_SET_MISSING",
+                f"no eval_set artifact with digest {eval_set_digest!r} for eval_run",
+            )
+        )
+    else:
+        esb = eval_set.get("bindings") or {}
+        recorded = doc.get("eval_set_manifest_sha256")
+        if recorded is not None and recorded != esb.get("eval_set_manifest_sha256"):
+            errors.append(
+                _index_error(
+                    "EVAL_RUN_EVAL_SET_MISMATCH",
+                    "eval_run eval_set_manifest_sha256 does not match eval_set artifact",
+                )
+            )
+    report_id = doc.get("report_id")
+    report = by_key.get(("eval_report", report_id)) if isinstance(report_id, str) else None
+    if report is None:
+        errors.append(
+            _index_error(
+                "EVAL_RUN_REPORT_MISSING",
+                f"no eval_report artifact with id {report_id!r} for eval_run",
+            )
+        )
+    else:
+        rp = report.get("bindings") or {}
+        if (
+            rp.get("report_id") != doc.get("report_id")
+            or rp.get("run_id") != doc.get("run_id")
+            or rp.get("adapter_digest") != doc.get("adapter_digest")
+            or rp.get("eval_set_digest") != doc.get("eval_set_digest")
+        ):
+            errors.append(
+                _index_error("EVAL_RUN_REPORT_MISMATCH", "eval_run bindings do not match referenced eval_report")
+            )
+    return errors
+
+
+_EVAL_REPORT_ID_CORE_KEYS = (
+    "run_id",
+    "job_id",
+    "package_id",
+    "dataset_id",
+    "package_manifest_sha256",
+    "config_hash",
+    "seed",
+    "adapter_id",
+    "adapter_digest",
+    "eval_set_digest",
+    "metrics",
+    "by_ability",
+)
+
+
+def _index_validate_eval_report(
+    doc: dict[str, Any],
+    by_key: dict[tuple[str, str], dict[str, Any]],
+    eval_set_by_digest: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for field in (
+        "report_id",
+        "run_id",
+        "job_id",
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "config_hash",
+        "seed",
+        "adapter_id",
+        "adapter_digest",
+        "eval_set_digest",
+        "metrics",
+        "by_ability",
+    ):
+        if field not in doc:
+            errors.append(_index_missing_field(field))
+    report_id = doc.get("report_id")
+    if isinstance(report_id, str):
+        core = {key: doc.get(key) for key in _EVAL_REPORT_ID_CORE_KEYS}
+        if doc.get("eval_set_manifest_sha256") is not None:
+            core["eval_set_manifest_sha256"] = doc["eval_set_manifest_sha256"]
+        recomputed = "obs-eval-" + _sha256_text(
+            _canonical_json({"schema": EVAL_REPORT_SCHEMA, **core})
+        )[:16]
+        if report_id != recomputed:
+            errors.append(
+                _index_error(
+                    "EVAL_REPORT_ID_MISMATCH",
+                    f"report_id does not match recomputed id: {report_id} != {recomputed}",
+                )
+            )
+    run_id = doc.get("run_id")
+    run = by_key.get(("run", run_id)) if isinstance(run_id, str) else None
+    if run is None:
+        errors.append(
+            _index_error("EVAL_REPORT_RUN_MISSING", f"no run artifact with id {run_id!r} for eval_report")
+        )
+    else:
+        rb = run.get("bindings") or {}
+        mismatch = any(
+            rb.get(key) != doc.get(key)
+            for key in (
+                "run_id",
+                "job_id",
+                "package_id",
+                "dataset_id",
+                "config_hash",
+                "seed",
+                "adapter_id",
+                "adapter_digest",
+            )
+        )
+        if mismatch:
+            errors.append(
+                _index_error(
+                    "EVAL_REPORT_RUN_MISMATCH",
+                    "eval_report run/adapter/config bindings do not match run",
+                )
+            )
+    eval_set_digest = doc.get("eval_set_digest")
+    eval_set = (
+        eval_set_by_digest.get(eval_set_digest) if isinstance(eval_set_digest, str) else None
+    )
+    if eval_set is None:
+        errors.append(
+            _index_error(
+                "EVAL_REPORT_EVAL_SET_MISSING",
+                f"no eval_set artifact with digest {eval_set_digest!r} for eval_report",
+            )
+        )
+    else:
+        esb = eval_set.get("bindings") or {}
+        recorded = doc.get("eval_set_manifest_sha256")
+        if recorded is not None and recorded != esb.get("eval_set_manifest_sha256"):
+            errors.append(
+                _index_error(
+                    "EVAL_REPORT_EVAL_SET_MISMATCH",
+                    "eval_report eval_set_manifest_sha256 does not match eval_set artifact",
+                )
+            )
+    counts_ok = True
+    sample_count = doc.get("sample_count")
+    result_count = doc.get("result_count")
+    missing_count = doc.get("missing_sample_count")
+    missing_keys = doc.get("missing_sample_keys")
+    if not _loop_int(sample_count) or not _loop_int(result_count) or not _loop_int(missing_count):
+        counts_ok = False
+    if not isinstance(missing_keys, list):
+        counts_ok = False
+    elif _loop_int(missing_count) and missing_count != len(missing_keys):
+        counts_ok = False
+    if counts_ok and eval_set is not None:
+        es_row_count = (eval_set.get("bindings") or {}).get("row_count")
+        if _loop_int(es_row_count) and sample_count != es_row_count:
+            counts_ok = False
+    by_ability = doc.get("by_ability")
+    if counts_ok:
+        if not isinstance(by_ability, dict):
+            counts_ok = False
+        else:
+            total_samples = 0
+            total_results = 0
+            for item in by_ability.values():
+                if not isinstance(item, dict):
+                    counts_ok = False
+                    break
+                ability_samples = item.get("samples")
+                ability_results = item.get("results")
+                if not _loop_int(ability_samples) or not _loop_int(ability_results):
+                    counts_ok = False
+                    break
+                if ability_results > ability_samples:
+                    counts_ok = False
+                    break
+                total_samples += ability_samples
+                total_results += ability_results
+            if counts_ok and (total_samples != sample_count or total_results != result_count):
+                counts_ok = False
+    if counts_ok and result_count + missing_count != sample_count:
+        counts_ok = False
+    if not counts_ok:
+        errors.append(
+            _index_error(
+                "EVAL_REPORT_COUNTS_MISMATCH",
+                "eval_report sample/result/missing counts are not self-consistent",
+            )
+        )
+    return errors
+
+
+def _index_validate_gate(
+    doc: dict[str, Any], by_key: dict[tuple[str, str], dict[str, Any]]
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for field in (
+        "gate_id",
+        "report_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "config",
+        "reasons",
+        "passed",
+        "baseline_report_id",
+    ):
+        if field not in doc:
+            errors.append(_index_missing_field(field))
+    gate_id = doc.get("gate_id")
+    if isinstance(gate_id, str):
+        gate_core = {
+            "report_id": doc.get("report_id"),
+            "adapter_id": doc.get("adapter_id"),
+            "adapter_digest": doc.get("adapter_digest"),
+            "package_id": doc.get("package_id"),
+            "dataset_id": doc.get("dataset_id"),
+            "baseline_report_id": doc.get("baseline_report_id"),
+            "config": doc.get("config"),
+            "reasons": doc.get("reasons"),
+        }
+        recomputed = "obs-gate-" + _sha256_text(
+            _canonical_json({"schema": ADAPTER_GATE_RESULT_SCHEMA, **gate_core})
+        )[:16]
+        if gate_id != recomputed:
+            errors.append(
+                _index_error(
+                    "GATE_ID_MISMATCH",
+                    f"gate_id does not match recomputed id: {gate_id} != {recomputed}",
+                )
+            )
+    report_id = doc.get("report_id")
+    report = by_key.get(("eval_report", report_id)) if isinstance(report_id, str) else None
+    if report is None:
+        errors.append(
+            _index_error("GATE_REPORT_MISSING", f"no eval_report artifact with id {report_id!r} for gate")
+        )
+    else:
+        rp = report.get("bindings") or {}
+        if (
+            rp.get("report_id") != doc.get("report_id")
+            or rp.get("adapter_id") != doc.get("adapter_id")
+            or rp.get("adapter_digest") != doc.get("adapter_digest")
+            or rp.get("package_id") != doc.get("package_id")
+            or rp.get("dataset_id") != doc.get("dataset_id")
+        ):
+            errors.append(
+                _index_error("GATE_REPORT_MISMATCH", "gate bindings do not match referenced eval_report")
+            )
+    baseline = doc.get("baseline_report_id")
+    if baseline:
+        if by_key.get(("eval_report", baseline)) is None:
+            errors.append(
+                _index_error(
+                    "GATE_BASELINE_REPORT_MISSING",
+                    f"no eval_report artifact for baseline_report_id {baseline!r}",
+                )
+            )
+    return errors
+
+
+def _index_validate_adapter(
+    doc: dict[str, Any], by_key: dict[tuple[str, str], dict[str, Any]]
+) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for field in (
+        "adapter_id",
+        "adapter_digest",
+        "run_id",
+        "job_id",
+        "package",
+        "eval_report_id",
+        "eval_report_digest",
+        "gate_id",
+        "gate_passed",
+        "adapter_files",
+        "adapter_manifest_digest",
+        "base_model",
+        "base_model_revision",
+        "adapter_format",
+    ):
+        if field not in doc:
+            errors.append(_index_missing_field(field))
+    adapter_digest = doc.get("adapter_digest")
+    adapter_id = doc.get("adapter_id")
+    if isinstance(adapter_digest, str) and adapter_id != "obs-adapter-" + adapter_digest[:16]:
+        errors.append(
+            _index_error(
+                "ADAPTER_ID_MISMATCH",
+                f"adapter_id does not derive from adapter_digest: {adapter_id}",
+            )
+        )
+    files = doc.get("adapter_files")
+    if _loop_files_digest(files) != adapter_digest:
+        errors.append(
+            _index_error(
+                "ADAPTER_FILES_DIGEST_MISMATCH",
+                "adapter_files sha256 map does not reproduce adapter_digest",
+            )
+        )
+    manifest_sha = _loop_chain(files, "adapter_manifest.json", "sha256")
+    if not isinstance(manifest_sha, str) or doc.get("adapter_manifest_digest") != manifest_sha:
+        errors.append(
+            _index_error(
+                "ADAPTER_MANIFEST_DIGEST_MISMATCH",
+                "adapter_manifest_digest does not equal adapter_files['adapter_manifest.json'].sha256",
+            )
+        )
+    provenance_ok = all(
+        isinstance(doc.get(key), str) and bool(doc.get(key).strip())
+        for key in ("base_model", "base_model_revision", "adapter_format")
+    ) and _is_sha256_hex(doc.get("adapter_manifest_digest"))
+    if not provenance_ok:
+        errors.append(
+            _index_error(
+                "ADAPTER_PROVENANCE_MISSING",
+                "adapter provenance requires non-empty base_model/base_model_revision/adapter_format and sha256 adapter_manifest_digest",
+            )
+        )
+    run_id = doc.get("run_id")
+    run = by_key.get(("run", run_id)) if isinstance(run_id, str) else None
+    if run is None:
+        errors.append(
+            _index_error("ADAPTER_RUN_MISSING", f"no run artifact with id {run_id!r} for adapter")
+        )
+    else:
+        rb = run.get("bindings") or {}
+        package = _loop_dict(doc.get("package"))
+        mismatch = (
+            rb.get("run_id") != doc.get("run_id")
+            or rb.get("job_id") != doc.get("job_id")
+            or rb.get("package_id") != package.get("package_id")
+            or rb.get("dataset_id") != package.get("dataset_id")
+            or rb.get("package_manifest_sha256") != package.get("package_manifest_sha256")
+            or rb.get("adapter_id") != doc.get("adapter_id")
+            or rb.get("adapter_digest") != doc.get("adapter_digest")
+        )
+        if mismatch:
+            errors.append(
+                _index_error("ADAPTER_RUN_MISMATCH", "adapter record bindings do not match run")
+            )
+    report_id = doc.get("eval_report_id")
+    report = by_key.get(("eval_report", report_id)) if isinstance(report_id, str) else None
+    if report is None:
+        errors.append(
+            _index_error(
+                "ADAPTER_REPORT_MISSING",
+                f"no eval_report artifact with id {report_id!r} for adapter",
+            )
+        )
+    elif doc.get("eval_report_digest") != report.get("digest"):
+        errors.append(
+            _index_error(
+                "ADAPTER_REPORT_MISMATCH",
+                "adapter eval_report_digest does not match referenced eval_report digest",
+            )
+        )
+    gate_id = doc.get("gate_id")
+    gate = by_key.get(("gate", gate_id)) if isinstance(gate_id, str) else None
+    if gate is None:
+        errors.append(
+            _index_error("ADAPTER_GATE_MISSING", f"no gate artifact with id {gate_id!r} for adapter")
+        )
+    else:
+        gb = gate.get("bindings") or {}
+        if (
+            gb.get("passed") is not True
+            or doc.get("gate_passed") is not True
+            or gb.get("report_id") != doc.get("eval_report_id")
+            or gb.get("adapter_id") != doc.get("adapter_id")
+        ):
+            errors.append(
+                _index_error(
+                    "ADAPTER_GATE_MISMATCH",
+                    "adapter gate binding does not match a passed gate for this report/adapter",
+                )
+            )
+    return errors
+
+
+def _index_validate_registry(registry_dir: Optional[Path]) -> dict[str, Any]:
+    if registry_dir is None:
+        return {
+            "valid": False,
+            "errors": [
+                _index_error(
+                    "REGISTRY_CHECK_FAILED",
+                    "adapter registry directory is missing",
+                    check="registry_parse",
+                )
+            ],
+        }
+    validation = validate_adapter_registry(registry_dir)
+    errors: list[dict[str, Any]] = []
+    for name in validation.get("failed_checks") or []:
+        errors.append(
+            _index_error(
+                "REGISTRY_CHECK_FAILED",
+                f"adapter registry check failed: {name}",
+                check=name,
+            )
+        )
+    return {"valid": not errors, "errors": errors}
+
+
+def _validate_loop_artifacts(
+    entries: list[dict[str, Any]],
+    docs_by_path: dict[str, dict[str, Any]],
+    registry_dirs: dict[str, Path],
+    root: Path,
+) -> None:
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    eval_set_by_digest: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        artifact_id = entry.get("id")
+        if isinstance(artifact_id, str) and artifact_id:
+            by_key.setdefault((entry["kind"], artifact_id), entry)
+        if entry["kind"] == "eval_set":
+            value = (entry.get("bindings") or {}).get("eval_set_digest")
+            if isinstance(value, str) and value:
+                eval_set_by_digest.setdefault(value, entry)
+    for entry in entries:
+        kind = entry["kind"]
+        if kind == "registry":
+            entry["validation"] = _index_validate_registry(registry_dirs.get(entry["id"]))
+            continue
+        if entry["validation"]["errors"]:
+            continue
+        doc = docs_by_path.get(entry["path"])
+        if doc is None:
+            continue
+        if kind == "job":
+            errors = _index_validate_job(doc)
+        elif kind == "run":
+            errors = _index_validate_run(doc, by_key)
+        elif kind == "eval_set":
+            manifest_path = root / entry["path"]
+            try:
+                manifest_sha256 = _sha256_file(manifest_path)
+            except OSError:
+                manifest_sha256 = ""
+            errors = _index_validate_eval_set(doc, manifest_path, manifest_sha256)
+        elif kind == "eval_run":
+            errors = _index_validate_eval_run(doc, by_key, eval_set_by_digest)
+        elif kind == "eval_report":
+            errors = _index_validate_eval_report(doc, by_key, eval_set_by_digest)
+        elif kind == "gate":
+            errors = _index_validate_gate(doc, by_key)
+        elif kind == "adapter":
+            errors = _index_validate_adapter(doc, by_key)
+        else:
+            errors = []
+        entry["validation"] = {"valid": not errors, "errors": errors}
+
+
+def _index_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    by_kind: dict[str, dict[str, int]] = {}
+    valid_count = 0
+    invalid_count = 0
+    for entry in entries:
+        bucket = by_kind.setdefault(entry["kind"], {"total": 0, "valid": 0, "invalid": 0})
+        bucket["total"] += 1
+        if (entry.get("validation") or {}).get("valid") is True:
+            bucket["valid"] += 1
+            valid_count += 1
+        else:
+            bucket["invalid"] += 1
+            invalid_count += 1
+    active_adapter_id: Optional[str] = None
+    for entry in entries:
+        if entry["kind"] != "registry":
+            continue
+        value = (entry.get("bindings") or {}).get("active_adapter_id")
+        if isinstance(value, str) and value:
+            active_adapter_id = value
+            break
+    return {
+        "total": len(entries),
+        "valid": valid_count,
+        "invalid": invalid_count,
+        "by_kind": by_kind,
+        "active_adapter_id": active_adapter_id,
+    }
+
+
+def build_training_loop_index(
+    root: str | Path, *, exclude_paths: Iterable[str | Path] = ()
+) -> dict[str, Any]:
+    """Build the deterministic read-only training-loop index for one root directory."""
+    root_path = _normalize_path(root)
+    if not root_path.is_dir():
+        raise TrainingLoopError(
+            "TRAINING_LOOP_ROOT_NOT_FOUND",
+            f"training loop root is not a directory: {root_path}",
+            {"root": str(root_path)},
+        )
+    registry_dirs = _loop_registry_dirs(root_path)
+    candidates = _loop_index_candidates(root_path, exclude_paths)
+    entries: list[dict[str, Any]] = []
+    docs_by_path: dict[str, dict[str, Any]] = {}
+
+    for reg_rel in sorted(registry_dirs):
+        reg_path = registry_dirs[reg_rel]
+        digest = _loop_registry_digest(reg_path)
+        schema_value: Optional[str] = None
+        active_path = reg_path / "active.json"
+        if active_path.is_file() and not active_path.is_symlink():
+            try:
+                active_doc = json.loads(active_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 - unreadable pointer surfaces via registry validation
+                active_doc = None
+            if isinstance(active_doc, dict) and isinstance(active_doc.get("schema"), str):
+                schema_value = active_doc["schema"]
+        entries.append(
+            _loop_artifact_entry(
+                "registry", schema_value, reg_rel, digest, reg_rel, [reg_rel], None, reg_path
+            )
+        )
+
+    for rel in candidates:
+        abs_path = root_path / rel
+        try:
+            raw = abs_path.read_bytes()
+        except OSError:
+            continue
+        raw_sha = _sha256_bytes(raw)
+        try:
+            parsed: Any = json.loads(raw.decode("utf-8"))
+        except Exception:  # noqa: BLE001 - invalid JSON becomes an invalid entry
+            parsed = None
+        doc = parsed if isinstance(parsed, dict) else None
+        classification = _loop_classify(rel, doc, registry_dirs)
+        if classification is None:
+            continue
+        kind = classification["kind"]
+        if doc is not None:
+            digest = _sha256_text(_canonical_json(doc))
+            docs_by_path[rel] = doc
+        else:
+            digest = raw_sha
+        entry = _loop_artifact_entry(
+            kind,
+            classification["schema"],
+            classification["id"],
+            digest,
+            rel,
+            [rel],
+            doc,
+            None,
+            manifest_path=abs_path,
+            manifest_sha256=raw_sha,
+        )
+        errors = list(classification["errors"])
+        entry["validation"] = {"valid": not errors, "errors": errors}
+        entries.append(entry)
+
+    folded = _loop_fold_entries(entries)
+    folded.sort(
+        key=lambda item: (
+            TRAINING_LOOP_KIND_RANK.get(item["kind"], 99),
+            item.get("id") or "",
+            item.get("path") or "",
+        )
+    )
+    _validate_loop_artifacts(folded, docs_by_path, registry_dirs, root_path)
+    document: dict[str, Any] = {
+        "schema": TRAINING_LOOP_INDEX_SCHEMA,
+        "root": str(root_path),
+        "summary": _index_summary(folded),
+        "artifacts": folded,
+    }
+    document["index_digest"] = _sha256_text(_canonical_json(document))
+    return document
+
+
+def training_loop_index_text(document: dict[str, Any]) -> str:
+    return json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def write_training_loop_index(
+    root: str | Path, out: str | Path
+) -> tuple[dict[str, Any], str]:
+    raw_out = str(out)
+    if raw_out.endswith(".json"):
+        out_path = Path(out).expanduser().resolve()
+    else:
+        out_path = Path(out, "training_loop_index.json").expanduser().resolve()
+    document = build_training_loop_index(root, exclude_paths=[out_path])
+    text = training_loop_index_text(document)
+    _write_json(out_path, document)
+    return document, text
+
+
+def _training_loop_index_by_key(index: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in index.get("artifacts") or []:
+        artifact_id = entry.get("id")
+        if isinstance(artifact_id, str) and artifact_id:
+            by_key.setdefault((entry.get("kind"), artifact_id), entry)
+    return by_key
+
+
+def training_loop_run_detail(index: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Derive the read-only run detail view purely from an index document."""
+    artifacts = index.get("artifacts") or []
+    by_key = _training_loop_index_by_key(index)
+    run = by_key.get(("run", run_id))
+    if run is None:
+        raise TrainingLoopError(
+            "TRAINING_LOOP_RUN_NOT_FOUND",
+            f"training run not found in index: {run_id}",
+            {"run_id": run_id},
+        )
+    rb = run.get("bindings") or {}
+    package = {
+        "package_id": rb.get("package_id"),
+        "dataset_id": rb.get("dataset_id"),
+        "package_manifest_sha256": rb.get("package_manifest_sha256"),
+        "config_hash": rb.get("config_hash"),
+        "seed": rb.get("seed"),
+    }
+    job_id = rb.get("job_id")
+    job = by_key.get(("job", job_id)) if isinstance(job_id, str) else None
+    adapter_id = rb.get("adapter_id")
+    record = by_key.get(("adapter", adapter_id)) if isinstance(adapter_id, str) else None
+    record_bindings = (record or {}).get("bindings") or {}
+    provenance = {
+        key: (record_bindings.get(key) if record is not None else None)
+        for key in ADAPTER_PROVENANCE_KEYS
+    }
+    adapter_view = {
+        "adapter_id": rb.get("adapter_id"),
+        "adapter_digest": rb.get("adapter_digest"),
+        "adapter_manifest_digest": rb.get("adapter_manifest_digest"),
+        "provenance": provenance,
+        "record": record,
+    }
+    eval_runs = sorted(
+        [
+            entry
+            for entry in artifacts
+            if entry.get("kind") == "eval_run"
+            and (entry.get("bindings") or {}).get("run_id") == run_id
+        ],
+        key=lambda entry: (entry.get("id") or "", entry.get("path") or ""),
+    )
+    eval_reports = sorted(
+        [
+            entry
+            for entry in artifacts
+            if entry.get("kind") == "eval_report"
+            and (entry.get("bindings") or {}).get("run_id") == run_id
+        ],
+        key=lambda entry: (entry.get("id") or "", entry.get("path") or ""),
+    )
+    eval_set_digests: set[str] = set()
+    for entry in list(eval_runs) + list(eval_reports):
+        value = (entry.get("bindings") or {}).get("eval_set_digest")
+        if isinstance(value, str) and value:
+            eval_set_digests.add(value)
+    eval_set_candidates = [
+        entry
+        for entry in artifacts
+        if entry.get("kind") == "eval_set"
+        and (entry.get("bindings") or {}).get("eval_set_digest") in eval_set_digests
+    ]
+    eval_set_entry = (
+        min(eval_set_candidates, key=lambda entry: (entry.get("id") or "", entry.get("path") or ""))
+        if eval_set_candidates
+        else None
+    )
+    report_ids = {
+        entry.get("id") for entry in eval_reports if isinstance(entry.get("id"), str)
+    }
+    gates = sorted(
+        [
+            entry
+            for entry in artifacts
+            if entry.get("kind") == "gate"
+            and (
+                (entry.get("bindings") or {}).get("report_id") in report_ids
+                or (
+                    isinstance(adapter_id, str)
+                    and bool(adapter_id)
+                    and (entry.get("bindings") or {}).get("adapter_id") == adapter_id
+                )
+            )
+        ],
+        key=lambda entry: (entry.get("id") or "", entry.get("path") or ""),
+    )
+    validation = run.get("validation") or {"valid": False, "errors": []}
+    return {
+        "schema": TRAINING_LOOP_RUN_DETAIL_SCHEMA,
+        "index_digest": index.get("index_digest"),
+        "run_id": run_id,
+        "run": run,
+        "package": package,
+        "job": job,
+        "adapter": adapter_view,
+        "eval_set": eval_set_entry,
+        "eval_runs": eval_runs,
+        "eval_reports": eval_reports,
+        "gates": gates,
+        "validation": validation,
+    }
+
+
+def training_loop_active_adapter(index: dict[str, Any]) -> dict[str, Any]:
+    """Derive the read-only active-adapter view purely from an index document."""
+    artifacts = index.get("artifacts") or []
+    by_key = _training_loop_index_by_key(index)
+    registry_entry = next(
+        (entry for entry in artifacts if entry.get("kind") == "registry"), None
+    )
+    active_id = (
+        (registry_entry.get("bindings") or {}).get("active_adapter_id")
+        if registry_entry is not None
+        else None
+    )
+    if not isinstance(active_id, str) or not active_id:
+        raise TrainingLoopError(
+            "TRAINING_LOOP_ACTIVE_ADAPTER_NOT_FOUND",
+            "adapter registry has no active adapter pointer in the index",
+        )
+    registry_bindings = (registry_entry or {}).get("bindings") or {}
+    record = by_key.get(("adapter", active_id))
+    derived_errors: list[dict[str, Any]] = []
+    if record is None:
+        derived_errors.append(
+            _index_error(
+                "ACTIVE_ADAPTER_RECORD_MISSING",
+                f"active adapter record is missing from the index: {active_id}",
+            )
+        )
+        fields = {
+            "adapter_id": registry_bindings.get("active_adapter_id"),
+            "adapter_digest": registry_bindings.get("active_adapter_digest"),
+            "run_id": registry_bindings.get("active_run_id"),
+            "job_id": registry_bindings.get("active_job_id"),
+            "package_id": registry_bindings.get("active_package_id"),
+            "dataset_id": registry_bindings.get("active_dataset_id"),
+            "eval_report_id": registry_bindings.get("active_eval_report_id"),
+            "gate_id": registry_bindings.get("active_gate_id"),
+            "base_model": registry_bindings.get("active_base_model"),
+            "base_model_revision": registry_bindings.get("active_base_model_revision"),
+            "tokenizer": None,
+            "tokenizer_revision": None,
+            "adapter_format": registry_bindings.get("active_adapter_format"),
+            "peft_config": None,
+            "adapter_manifest_digest": registry_bindings.get("active_adapter_manifest_digest"),
+        }
+    else:
+        record_bindings = record.get("bindings") or {}
+        fields = {
+            key: record_bindings.get(key)
+            for key in (
+                "adapter_id",
+                "adapter_digest",
+                "run_id",
+                "job_id",
+                "package_id",
+                "dataset_id",
+                "eval_report_id",
+                "gate_id",
+                "base_model",
+                "base_model_revision",
+                "tokenizer",
+                "tokenizer_revision",
+                "adapter_format",
+                "peft_config",
+                "adapter_manifest_digest",
+            )
+        }
+        pointer_fields = (
+            ("adapter_digest", "active_adapter_digest"),
+            ("run_id", "active_run_id"),
+            ("package_id", "active_package_id"),
+            ("dataset_id", "active_dataset_id"),
+            ("eval_report_id", "active_eval_report_id"),
+            ("gate_id", "active_gate_id"),
+            ("base_model", "active_base_model"),
+            ("base_model_revision", "active_base_model_revision"),
+            ("adapter_format", "active_adapter_format"),
+            ("adapter_manifest_digest", "active_adapter_manifest_digest"),
+        )
+        for field, pointer_key in pointer_fields:
+            if record_bindings.get(field) != registry_bindings.get(pointer_key):
+                derived_errors.append(
+                    _index_error(
+                        "ACTIVE_ADAPTER_MISMATCH",
+                        f"active adapter pointer {pointer_key} does not match adapter record {field}",
+                        field=field,
+                    )
+                )
+    validation_errors: list[dict[str, Any]] = []
+    if registry_entry is not None:
+        validation_errors.extend((registry_entry.get("validation") or {}).get("errors") or [])
+    if record is not None:
+        validation_errors.extend((record.get("validation") or {}).get("errors") or [])
+    validation_errors.extend(derived_errors)
+    provenance = {
+        "base_model": fields.get("base_model"),
+        "base_model_revision": fields.get("base_model_revision"),
+        "tokenizer": fields.get("tokenizer"),
+        "tokenizer_revision": fields.get("tokenizer_revision"),
+        "adapter_format": fields.get("adapter_format"),
+        "peft_config": fields.get("peft_config"),
+        "adapter_manifest_digest": fields.get("adapter_manifest_digest"),
+    }
+    return {
+        "schema": TRAINING_LOOP_ACTIVE_ADAPTER_SCHEMA,
+        "index_digest": index.get("index_digest"),
+        "adapter_id": fields.get("adapter_id"),
+        "adapter_digest": fields.get("adapter_digest"),
+        "run_id": fields.get("run_id"),
+        "job_id": fields.get("job_id"),
+        "package_id": fields.get("package_id"),
+        "dataset_id": fields.get("dataset_id"),
+        "eval_report_id": fields.get("eval_report_id"),
+        "gate_id": fields.get("gate_id"),
+        "base_model": fields.get("base_model"),
+        "base_model_revision": fields.get("base_model_revision"),
+        "tokenizer": fields.get("tokenizer"),
+        "tokenizer_revision": fields.get("tokenizer_revision"),
+        "adapter_format": fields.get("adapter_format"),
+        "peft_config": fields.get("peft_config"),
+        "adapter_manifest_digest": fields.get("adapter_manifest_digest"),
+        "provenance": provenance,
+        "validation": {"valid": not validation_errors, "errors": validation_errors},
+    }
+
+
+def training_loop_adapters(index: dict[str, Any]) -> dict[str, Any]:
+    """Derive the read-only adapters list view purely from an index document."""
+    artifacts = index.get("artifacts") or []
+    registry_entry = next(
+        (entry for entry in artifacts if entry.get("kind") == "registry"), None
+    )
+    active_adapter_id = (
+        (registry_entry.get("bindings") or {}).get("active_adapter_id")
+        if registry_entry is not None
+        else None
+    )
+    adapter_entries = sorted(
+        [entry for entry in artifacts if entry.get("kind") == "adapter"],
+        key=lambda entry: (entry.get("id") or "", entry.get("path") or ""),
+    )
+    adapters: list[dict[str, Any]] = []
+    for entry in adapter_entries:
+        bindings = entry.get("bindings") or {}
+        item = {
+            key: bindings.get(key)
+            for key in (
+                "adapter_id",
+                "adapter_digest",
+                "run_id",
+                "job_id",
+                "package_id",
+                "dataset_id",
+                "eval_report_id",
+                "gate_id",
+                "base_model",
+                "base_model_revision",
+                "tokenizer",
+                "tokenizer_revision",
+                "adapter_format",
+                "peft_config",
+                "adapter_manifest_digest",
+            )
+        }
+        item["digest"] = entry.get("digest")
+        item["validation"] = entry.get("validation")
+        adapters.append(item)
+    return {
+        "schema": TRAINING_LOOP_ADAPTERS_SCHEMA,
+        "index_digest": index.get("index_digest"),
+        "active_adapter_id": active_adapter_id,
+        "adapters": adapters,
+    }
+
+# ---------------------------------------------------------------------------
+# 8. Multi-report eval suite + stability gate
+# ---------------------------------------------------------------------------
+
+EVAL_SUITE_SCHEMA = "bench-observation-eval-suite.v1"
+EVAL_SUITE_TOP_LEVEL_KEYS = (
+    "schema",
+    "suite_id",
+    "suite_digest",
+    "run_id",
+    "job_id",
+    "adapter_id",
+    "adapter_digest",
+    "package_id",
+    "dataset_id",
+    "package_manifest_sha256",
+    "eval_set_digest",
+    "eval_set_manifest_sha256",
+    "report_count",
+    "sample_count",
+    "reports",
+    "overall",
+    "by_ability",
+)
+EVAL_SUITE_REPORT_KEYS = (
+    "report_id",
+    "report_digest",
+    "sample_count",
+    "result_count",
+    "missing_sample_count",
+    "missing_sample_keys",
+)
+EVAL_SUITE_STAT_KEYS = (
+    "n_reports",
+    "mean",
+    "sample_stddev",
+    "ci_low",
+    "ci_high",
+    "missing",
+    "null",
+    "absent",
+    "n",
+)
+EVAL_SUITE_CI_Z = 1.96
+
+
+def _eval_suite_validate_report_shape(report: Any) -> None:
+    if not isinstance(report, dict):
+        raise TrainingLoopError("EVAL_REPORT_INVALID", "eval report must be a JSON object")
+    report_id = report.get("report_id")
+    if not isinstance(report_id, str) or not report_id.strip():
+        raise TrainingLoopError("EVAL_REPORT_INVALID", "eval report requires non-empty report_id")
+    for field in ("sample_count", "result_count", "missing_sample_count"):
+        value = report.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise TrainingLoopError(
+                "EVAL_REPORT_INVALID", f"eval report {field} must be a non-negative integer"
+            )
+    missing_keys = report.get("missing_sample_keys")
+    if not isinstance(missing_keys, list) or not all(isinstance(item, str) for item in missing_keys):
+        raise TrainingLoopError(
+            "EVAL_REPORT_INVALID", "eval report missing_sample_keys must be a list of strings"
+        )
+    if not isinstance(report.get("metrics"), dict):
+        raise TrainingLoopError("EVAL_REPORT_INVALID", "eval report metrics must be an object")
+    by_ability = report.get("by_ability")
+    if not isinstance(by_ability, dict):
+        raise TrainingLoopError("EVAL_REPORT_INVALID", "eval report by_ability must be an object")
+    for ability, entry in by_ability.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("metrics"), dict):
+            raise TrainingLoopError(
+                "EVAL_REPORT_INVALID",
+                f"eval report by_ability[{ability}] requires a metrics object",
+            )
+
+
+def _eval_suite_report_digest(report: dict[str, Any]) -> str:
+    return _sha256_text(_canonical_json(report))
+
+
+def _eval_suite_assert_report_binding(
+    report: dict[str, Any],
+    run: dict[str, Any],
+    eval_meta: dict[str, Any],
+    frozen: dict[str, Any],
+) -> None:
+    adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
+    package = run.get("package") if isinstance(run.get("package"), dict) else {}
+    eval_set_block = report.get("eval_set") if isinstance(report.get("eval_set"), dict) else {}
+    expected_fields: list[tuple[str, Any, Any]] = [
+        ("run_id", run.get("run_id"), report.get("run_id")),
+        ("adapter_id", adapter.get("adapter_id"), report.get("adapter_id")),
+        ("adapter_digest", adapter.get("adapter_digest"), report.get("adapter_digest")),
+        ("package_id", package.get("package_id"), report.get("package_id")),
+        ("dataset_id", package.get("dataset_id"), report.get("dataset_id")),
+        (
+            "package_manifest_sha256",
+            package.get("package_manifest_sha256"),
+            report.get("package_manifest_sha256"),
+        ),
+        ("eval_set_digest", eval_meta.get("digest"), report.get("eval_set_digest")),
+        ("eval_set.digest", eval_meta.get("digest"), eval_set_block.get("digest")),
+    ]
+    if "eval_set_manifest_sha256" in report:
+        expected_fields.append(
+            (
+                "eval_set_manifest_sha256",
+                frozen.get("manifest_sha256"),
+                report.get("eval_set_manifest_sha256"),
+            )
+        )
+    mismatches = {
+        field: {"expected": expected, "actual": actual}
+        for field, expected, actual in expected_fields
+        if expected != actual
+    }
+    if mismatches:
+        raise TrainingLoopError(
+            "EVAL_SUITE_MISMATCH",
+            "eval report binding does not match run/frozen eval set",
+            mismatches,
+        )
+
+
+def _eval_suite_metric_names(reports: list[dict[str, Any]]) -> list[str]:
+    names: set[str] = set()
+    for report in reports:
+        metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
+        names.update(metrics.keys())
+        by_ability = report.get("by_ability") if isinstance(report.get("by_ability"), dict) else {}
+        for entry in by_ability.values():
+            if isinstance(entry, dict) and isinstance(entry.get("metrics"), dict):
+                names.update(entry["metrics"].keys())
+    return sorted(names)
+
+
+def _eval_suite_ability_names(reports: list[dict[str, Any]], eval_meta: dict[str, Any]) -> list[str]:
+    names: set[str] = set(eval_meta.get("abilities") or [])
+    for report in reports:
+        by_ability = report.get("by_ability") if isinstance(report.get("by_ability"), dict) else {}
+        names.update(by_ability.keys())
+    return sorted(names)
+
+
+def _eval_suite_stat_entry(
+    values: list[float],
+    report_count: int,
+    null_count: int,
+    absent_count: int,
+    n_count: int,
+) -> dict[str, Any]:
+    n_reports = len(values)
+    mean: Optional[float]
+    sample_stddev: Optional[float]
+    ci_low: Optional[float]
+    ci_high: Optional[float]
+    if n_reports == 0:
+        mean = None
+        sample_stddev = None
+        ci_low = None
+        ci_high = None
+    elif n_reports == 1:
+        mean = _round6(values[0])
+        sample_stddev = None
+        ci_low = None
+        ci_high = None
+    else:
+        raw_mean = sum(values) / n_reports
+        raw_sd = math.sqrt(
+            sum((value - raw_mean) ** 2 for value in values) / (n_reports - 1)
+        )
+        half = EVAL_SUITE_CI_Z * raw_sd / math.sqrt(n_reports)
+        mean = _round6(raw_mean)
+        sample_stddev = _round6(raw_sd)
+        ci_low = _round6(raw_mean - half)
+        ci_high = _round6(raw_mean + half)
+    return {
+        "n_reports": n_reports,
+        "mean": mean,
+        "sample_stddev": sample_stddev,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "missing": report_count - n_reports,
+        "null": null_count,
+        "absent": absent_count,
+        "n": n_count,
+    }
+
+
+def _eval_suite_count_value(value: Any) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return 0
+
+
+def _eval_suite_scope_stats(
+    reports: list[dict[str, Any]], ability_or_none: Optional[str], metric: str
+) -> dict[str, Any]:
+    values: list[float] = []
+    null_count = 0
+    absent_count = 0
+    n_count = 0
+    for report in reports:
+        if ability_or_none is None:
+            metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
+            entry = metrics.get(metric)
+        else:
+            by_ability = report.get("by_ability") if isinstance(report.get("by_ability"), dict) else {}
+            ability_entry = by_ability.get(ability_or_none)
+            if isinstance(ability_entry, dict) and isinstance(ability_entry.get("metrics"), dict):
+                entry = ability_entry["metrics"].get(metric)
+            else:
+                entry = None
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("value")
+        if _is_number(value):
+            values.append(float(value))
+        null_count += _eval_suite_count_value(entry.get("null"))
+        absent_count += _eval_suite_count_value(entry.get("absent"))
+        n_count += _eval_suite_count_value(entry.get("n"))
+    return _eval_suite_stat_entry(values, len(reports), null_count, absent_count, n_count)
+
+
+def _eval_suite_identity(suite_body: dict[str, Any]) -> tuple[str, str]:
+    suite_id = "obs-suite-" + _sha256_text(_canonical_json(suite_body))[:16]
+    suite_digest = _sha256_text(_canonical_json({**suite_body, "suite_id": suite_id}))
+    return suite_id, suite_digest
+
+
+def _eval_suite_check_stat_entry(entry: Any, label: str) -> None:
+    if not isinstance(entry, dict) or set(entry.keys()) != set(EVAL_SUITE_STAT_KEYS):
+        raise TrainingLoopError("EVAL_SUITE_INVALID", f"{label} must be a stat entry with 9 keys")
+    for field in ("n_reports", "missing", "null", "absent", "n"):
+        value = entry.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"{label}.{field} must be a non-negative integer"
+            )
+    for field in ("mean", "sample_stddev", "ci_low", "ci_high"):
+        value = entry.get(field)
+        if value is not None and not _is_number(value):
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"{label}.{field} must be null or a finite number"
+            )
+
+
+def _validate_eval_suite_document(suite: Any) -> dict[str, Any]:
+    if not isinstance(suite, dict) or suite.get("schema") != EVAL_SUITE_SCHEMA:
+        raise TrainingLoopError("EVAL_SUITE_INVALID", "eval suite schema mismatch")
+    if set(suite.keys()) != set(EVAL_SUITE_TOP_LEVEL_KEYS):
+        raise TrainingLoopError(
+            "EVAL_SUITE_INVALID",
+            "eval suite must contain exactly the 17 top-level keys",
+            {"keys": sorted(suite.keys())},
+        )
+    for field in (
+        "run_id",
+        "job_id",
+        "adapter_id",
+        "adapter_digest",
+        "package_id",
+        "dataset_id",
+        "package_manifest_sha256",
+        "eval_set_digest",
+        "eval_set_manifest_sha256",
+    ):
+        value = suite.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"eval suite {field} must be a non-empty string"
+            )
+    suite_id = suite.get("suite_id")
+    if not isinstance(suite_id, str) or not suite_id.strip():
+        raise TrainingLoopError("EVAL_SUITE_INVALID", "eval suite suite_id must be a non-empty string")
+    suite_digest = suite.get("suite_digest")
+    if not isinstance(suite_digest, str) or not _is_sha256_hex(suite_digest):
+        raise TrainingLoopError("EVAL_SUITE_INVALID", "eval suite suite_digest must be 64 lowercase hex")
+    reports = suite.get("reports")
+    if not isinstance(reports, list) or not reports:
+        raise TrainingLoopError("EVAL_SUITE_INVALID", "eval suite reports must be a non-empty list")
+    report_ids: list[str] = []
+    for index, item in enumerate(reports):
+        if not isinstance(item, dict) or set(item.keys()) != set(EVAL_SUITE_REPORT_KEYS):
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"eval suite reports[{index}] must have exactly 6 keys"
+            )
+        report_id = item.get("report_id")
+        if not isinstance(report_id, str) or not report_id.strip():
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"eval suite reports[{index}].report_id invalid"
+            )
+        if not _is_sha256_hex(item.get("report_digest")):
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"eval suite reports[{index}].report_digest invalid"
+            )
+        for field in ("sample_count", "result_count", "missing_sample_count"):
+            value = item.get(field)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise TrainingLoopError(
+                    "EVAL_SUITE_INVALID",
+                    f"eval suite reports[{index}].{field} must be a non-negative integer",
+                )
+        missing_keys = item.get("missing_sample_keys")
+        if not isinstance(missing_keys, list) or not all(isinstance(key, str) for key in missing_keys):
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID",
+                f"eval suite reports[{index}].missing_sample_keys must be a list of strings",
+            )
+        report_ids.append(report_id)
+    if report_ids != sorted(report_ids) or len(set(report_ids)) != len(report_ids):
+        raise TrainingLoopError(
+            "EVAL_SUITE_INVALID", "eval suite reports must be strictly ascending by report_id"
+        )
+    report_count = suite.get("report_count")
+    if not isinstance(report_count, int) or isinstance(report_count, bool) or report_count < 0:
+        raise TrainingLoopError(
+            "EVAL_SUITE_INVALID", "eval suite report_count must be a non-negative integer"
+        )
+    if report_count != len(reports):
+        raise TrainingLoopError(
+            "EVAL_SUITE_INVALID", "eval suite report_count does not match len(reports)"
+        )
+    sample_count = suite.get("sample_count")
+    if not isinstance(sample_count, int) or isinstance(sample_count, bool) or sample_count < 0:
+        raise TrainingLoopError(
+            "EVAL_SUITE_INVALID", "eval suite sample_count must be a non-negative integer"
+        )
+    overall = suite.get("overall")
+    if not isinstance(overall, dict):
+        raise TrainingLoopError("EVAL_SUITE_INVALID", "eval suite overall must be an object")
+    for metric, entry in overall.items():
+        _eval_suite_check_stat_entry(entry, f"overall.{metric}")
+    by_ability = suite.get("by_ability")
+    if not isinstance(by_ability, dict):
+        raise TrainingLoopError("EVAL_SUITE_INVALID", "eval suite by_ability must be an object")
+    for ability, entry in by_ability.items():
+        if not isinstance(entry, dict) or set(entry.keys()) != {"samples", "metrics"}:
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID",
+                f"by_ability.{ability} must contain exactly samples and metrics",
+            )
+        samples = entry.get("samples")
+        if not isinstance(samples, int) or isinstance(samples, bool) or samples < 0:
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID",
+                f"by_ability.{ability}.samples must be a non-negative integer",
+            )
+        metrics = entry.get("metrics")
+        if not isinstance(metrics, dict):
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID", f"by_ability.{ability}.metrics must be an object"
+            )
+        for metric, stat_entry in metrics.items():
+            _eval_suite_check_stat_entry(stat_entry, f"by_ability.{ability}.metrics.{metric}")
+    body = {key: value for key, value in suite.items() if key not in ("suite_id", "suite_digest")}
+    recomputed_id, recomputed_digest = _eval_suite_identity(body)
+    if suite_id != recomputed_id or suite_digest != recomputed_digest:
+        raise TrainingLoopError(
+            "EVAL_SUITE_INVALID",
+            "eval suite suite_id/suite_digest does not match recomputed identity",
+            {
+                "suite_id": suite_id,
+                "expected_suite_id": recomputed_id,
+                "suite_digest": suite_digest,
+                "expected_suite_digest": recomputed_digest,
+            },
+        )
+    return suite
+
+
+def _eval_doc_eval_set_digest(doc: Any) -> Any:
+    if not isinstance(doc, dict):
+        return None
+    schema = doc.get("schema")
+    if schema == EVAL_SUITE_SCHEMA:
+        return doc.get("eval_set_digest")
+    if schema == EVAL_REPORT_SCHEMA:
+        eval_set = doc.get("eval_set")
+        return eval_set.get("digest") if isinstance(eval_set, dict) else None
+    return None
+
+
+def _eval_doc_identity(doc: Any) -> Optional[str]:
+    if not isinstance(doc, dict):
+        return None
+    if doc.get("schema") == EVAL_SUITE_SCHEMA:
+        value = doc.get("suite_id")
+        return value if isinstance(value, str) else None
+    if doc.get("schema") == EVAL_REPORT_SCHEMA:
+        value = doc.get("report_id")
+        return value if isinstance(value, str) else None
+    return None
+
+
+def _eval_doc_metric_entry(doc: Any, scope: str, ability: Optional[str], metric: str) -> Any:
+    if not isinstance(doc, dict):
+        return None
+    schema = doc.get("schema")
+    if schema == EVAL_SUITE_SCHEMA:
+        if scope == "overall":
+            overall = doc.get("overall") if isinstance(doc.get("overall"), dict) else {}
+            return overall.get(metric)
+        by_ability = doc.get("by_ability") if isinstance(doc.get("by_ability"), dict) else {}
+        ability_entry = by_ability.get(ability) if ability is not None else None
+        if isinstance(ability_entry, dict) and isinstance(ability_entry.get("metrics"), dict):
+            return ability_entry["metrics"].get(metric)
+        return None
+    if schema == EVAL_REPORT_SCHEMA:
+        if scope == "overall":
+            metrics = doc.get("metrics") if isinstance(doc.get("metrics"), dict) else {}
+            return metrics.get(metric)
+        by_ability = doc.get("by_ability") if isinstance(doc.get("by_ability"), dict) else {}
+        ability_entry = by_ability.get(ability) if ability is not None else None
+        if isinstance(ability_entry, dict) and isinstance(ability_entry.get("metrics"), dict):
+            return ability_entry["metrics"].get(metric)
+        return None
+    return None
+
+
+def _eval_doc_metric_view(
+    doc: Any, scope: str, ability: Optional[str], metric: str
+) -> Optional[dict[str, Any]]:
+    entry = _eval_doc_metric_entry(doc, scope, ability, metric)
+    if not isinstance(entry, dict):
+        return None
+    if doc.get("schema") == EVAL_SUITE_SCHEMA:
+        mean = entry.get("mean")
+        return {
+            "value": float(mean) if _is_number(mean) else None,
+            "ci_low": entry.get("ci_low"),
+        }
+    return entry
+
+
+def _eval_suite_ci_low(doc: Any, scope: str, ability: Optional[str], metric: str) -> Any:
+    if not isinstance(doc, dict) or doc.get("schema") != EVAL_SUITE_SCHEMA:
+        return None
+    entry = _eval_doc_metric_entry(doc, scope, ability, metric)
+    if not isinstance(entry, dict):
+        return None
+    return entry.get("ci_low")
+
+
+def aggregate_eval_reports(
+    run_dir: str | Path,
+    eval_set_dir: str | Path,
+    report_paths: Iterable[str | Path],
+    out_dir: str | Path,
+) -> dict[str, Any]:
+    """Aggregate multiple bound eval reports over one run/adapter/frozen eval set into an eval suite."""
+    run = _load_training_run(run_dir)
+    _verify_run_adapter(run)
+    eval_rows, eval_by_key, eval_meta, frozen = _load_frozen_eval_set_for_report(
+        _normalize_path(eval_set_dir), run
+    )
+    paths_list = list(report_paths) if report_paths is not None else []
+    if not paths_list:
+        raise TrainingLoopError("USAGE", "at least one eval report is required")
+    collected: list[tuple[dict[str, Any], str]] = []
+    seen_ids: set[str] = set()
+    seen_digests: set[str] = set()
+    for raw_path in paths_list:
+        report = _read_json(_normalize_path(raw_path), "EVAL_REPORT_INVALID", "eval report")
+        if report.get("schema") != EVAL_REPORT_SCHEMA:
+            raise TrainingLoopError(
+                "EVAL_REPORT_INVALID", f"unexpected eval report schema: {report.get('schema')}"
+            )
+        _eval_suite_validate_report_shape(report)
+        _eval_suite_assert_report_binding(report, run, eval_meta, frozen)
+        digest = _eval_suite_report_digest(report)
+        report_id = report["report_id"]
+        if report_id in seen_ids or digest in seen_digests:
+            raise TrainingLoopError(
+                "EVAL_SUITE_INVALID",
+                "duplicate eval report in suite aggregation",
+                {"report_id": report_id, "report_digest": digest},
+            )
+        seen_ids.add(report_id)
+        seen_digests.add(digest)
+        collected.append((report, digest))
+    collected.sort(key=lambda item: item[0]["report_id"])
+    reports = [report for report, _digest in collected]
+    metric_names = _eval_suite_metric_names(reports)
+    ability_names = _eval_suite_ability_names(reports, eval_meta)
+    overall = {
+        metric: _eval_suite_scope_stats(reports, None, metric) for metric in metric_names
+    }
+    samples_by_ability = eval_meta.get("samples_by_ability") or {}
+    by_ability = {
+        ability: {
+            "samples": int(samples_by_ability.get(ability, 0)),
+            "metrics": {
+                metric: _eval_suite_scope_stats(reports, ability, metric)
+                for metric in metric_names
+            },
+        }
+        for ability in ability_names
+    }
+    report_summaries = [
+        {
+            "report_id": report["report_id"],
+            "report_digest": digest,
+            "sample_count": report["sample_count"],
+            "result_count": report["result_count"],
+            "missing_sample_count": report["missing_sample_count"],
+            "missing_sample_keys": list(report["missing_sample_keys"]),
+        }
+        for report, digest in collected
+    ]
+    adapter = run.get("adapter") if isinstance(run.get("adapter"), dict) else {}
+    package = run.get("package") if isinstance(run.get("package"), dict) else {}
+    suite_body = {
+        "schema": EVAL_SUITE_SCHEMA,
+        "run_id": run.get("run_id"),
+        "job_id": run.get("job_id"),
+        "adapter_id": adapter.get("adapter_id"),
+        "adapter_digest": adapter.get("adapter_digest"),
+        "package_id": package.get("package_id"),
+        "dataset_id": package.get("dataset_id"),
+        "package_manifest_sha256": package.get("package_manifest_sha256"),
+        "eval_set_digest": eval_meta["digest"],
+        "eval_set_manifest_sha256": frozen["manifest_sha256"],
+        "report_count": len(reports),
+        "sample_count": eval_meta["rows"],
+        "reports": report_summaries,
+        "overall": overall,
+        "by_ability": by_ability,
+    }
+    suite_id, suite_digest = _eval_suite_identity(suite_body)
+    suite = {**suite_body, "suite_id": suite_id, "suite_digest": suite_digest}
+    out_path = _normalize_path(out_dir)
+    try:
+        out_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise TrainingLoopError("USAGE", f"cannot create output directory: {exc}") from exc
+    destination = out_path / "eval_suite.json"
+    _write_json(destination, suite)
+    return {**suite, "suite_path": str(destination)}
