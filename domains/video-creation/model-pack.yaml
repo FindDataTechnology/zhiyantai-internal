@@ -1,0 +1,169 @@
+schema: domain_pack.v1
+domain_id: video-creation
+version: 0.1.0
+title: 视频创作领域模型包
+description: 视频创作的 video-creation 领域模型包（execution-tooling@0.4.0 / 执行工具型），由领域覆盖台账与真实 Ability 快照生成；统一 spawn 执行结果决策点与
+  pattern 级语义决策点模板。
+status: draft
+ontology_ref:
+  layer: domain
+  path: domains/video-creation/README.md
+data_policy:
+  sensitivity: medium
+  tenant_isolation: true
+  license_policy: 仅使用仓内授权素材、平台产出的许可清晰产物与客户租户内授权数据；第三方素材、字体、音乐与模型输出需遵守许可证；客户私有素材不得跨租户混入公共训练集。
+  label_sources:
+  - human
+  - ai_reviewer
+  - machine_self_eval
+  - facet.work_record.work_verdict
+  label_ground_truth_rules:
+  - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评、未复核弱标签和运行自述不得伪装成人工真值。
+  - 训练前必须检查输入上下文不包含 outcome、verdict、label、result、reasoning 等标签泄漏字段。
+  - 按任务/实体/时间窗口分组切分 train/calibration/validation/test，保留冻结 held-out 评测集，禁止同一任务跨 split 泄漏。
+  - 产物验收必须基于真实执行回执与可检查产物，空产物、缺件或越权执行不得判 pass；失败/重试/接管路径须有回执证据。
+abilities:
+- ability_id: local-content-publishing
+  version: 1.0.0
+  digest: adc018d13cc5fca3cd2f16f64512d7ef8f4d5fcc7cf98f55a7d1a7916da73003
+  role: 本地内容发布
+- ability_id: marketing-collateral
+  version: 1.0.0
+  digest: ba4d1227f539335022f1c98266be352115ab188a3ba13446c16e2ac72a3ddaf4
+  role: 宣传物料制作
+- ability_id: video-production
+  version: 1.0.0
+  digest: d470f95712d22103c3f5250d233d7fe3816868a6fa76127ec695c024b5406d88
+  role: 视频制作成片
+task_taxonomy:
+- id: ability:local-content-publishing
+  title: 本地内容发布
+  description: 把云端产物拉到本机，用本机浏览器登录态分发到视频与图文平台：本机登录、平台适配、人工确认后发布，并在平台失败时原样保留错误。
+- id: ability:marketing-collateral
+  title: 宣传物料制作
+  description: 把一句产品定位或脚本做成可出片的宣传视频、文本/PDF/网页物料：本地渲染面自举、五种视频类型开箱可用、本地出片，物料按受众显式分享。
+- id: ability:video-production
+  title: 视频制作成片
+  description: 用 VAAS 把想法做成真实视频：探车道与模板、逐镜出图、按需图生视频或确定性渲染成片、配旁白并取回可核产物，车道不可用时如实降级。
+decision_points:
+- id: video-creation.spawn_outcome
+  title: 视频创作任务 spawn 执行结果
+  question: 给定视频创作领域的 Ability 配置与任务上下文，该次 spawn 执行是否通过验收？
+  source_kind: spawn_execution
+  min_ability_count: 1
+  action_space:
+  - passed
+  - failed
+  labels:
+  - passed
+  - failed
+  positive_label: passed
+  label_policy:
+    sources:
+    - facet.work_record.work_verdict
+    requires_evidence: true
+    adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签；不以 done、模型自述或运行日志替代 passed，unavailable/pending
+      不进入训练集。
+  feature_groups:
+  - task
+  - abilities
+  - ability_set_digest
+  - harness
+  - runtime
+  - model
+  verifier_refs:
+  - spawn-execution-outcome
+  - facet-spawn-outcome-evidence
+  instrumentation_status: active
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: failure_recall_at_safe_coverage
+    release_gate:
+      require_frozen_held_out: true
+      require_candidate_sets: true
+      require_calibration: true
+- id: video-creation.artifact_acceptance_verdict
+  title: 执行产物验收判定
+  question: 给定视频创作场景的任务要求、执行回执与产物，该次执行产物是否达到验收标准（pass/fail）？
+  source_kind: labeled_examples
+  action_space:
+  - pass
+  - fail
+  labels:
+  - pass
+  - fail
+  positive_label: pass
+  label_policy:
+    sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    requires_evidence: true
+    adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；未复核机器输出不得充当人工真值，标注来源与 tier 必须随样本保留。
+  feature_groups:
+  - task_spec
+  - artifact_manifest
+  - execution_receipt
+  - verifier_results
+  verifier_refs:
+  - artifact-acceptance-check
+  - execution-receipt-evidence
+  - permission-quota-check
+  instrumentation_status: planned
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: cost_sensitive_recall_at_precision
+    release_gate:
+      require_frozen_held_out: true
+      require_calibration: true
+      require_abstain_policy: true
+verifiers:
+- id: spawn-execution-outcome
+  kind: runtime
+  description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict，排除 unavailable/pending。
+- id: facet-spawn-outcome-evidence
+  kind: evidence
+  description: 通过 spawn_execution/task 证据引用回溯真实验收记录。
+- id: artifact-acceptance-check
+  kind: schema
+  description: 产物必须存在且满足声明的格式、完整性与验收标准；空产物或缺件不得判 pass。
+- id: execution-receipt-evidence
+  kind: evidence
+  description: 留存执行回执（状态、耗时、错误码、产物引用）与权限/配额记录。
+- id: permission-quota-check
+  kind: rule
+  description: 执行必须符合权限边界、沙箱约束与配额限制，越权或超配额不得判 pass。
+model_recipes:
+- id: video-creation-spawn-outcome-logreg
+  target_decision_points:
+  - video-creation.spawn_outcome
+  model_family: linear
+  training_ref: src/bench/model_flywheel/trainer.py
+  evaluation_ref: docs/model-flywheel.md
+  description: decision_trace.v1 纯 Python 线性基线，用于视频创作 spawn 执行结果预测；未达数据门禁仅产出 experimental_only 工件，不代表生产模型。
+- id: video-creation-artifact_acceptance_verdict-hybrid
+  target_decision_points:
+  - video-creation.artifact_acceptance_verdict
+  model_family: hybrid
+  training_ref: planned:hybrid-verifiers-and-model
+  evaluation_ref: docs/model-flywheel.md
+  description: 执行产物验收判定的规划配方。规划中的规则校验 + 模型混合配方；先用确定性验证器兜底，待真实标注数据达到门禁后再训练模型。
+evaluation:
+  frozen_eval_required: true
+  slices:
+  - task_type
+  - label_source
+  - ability_lineage
+  - artifact_type
+  - harness
+  - execution_environment
+  release_gates:
+  - 必须存在冻结 held-out 测试集，禁止用训练样本回评。
+  - 必须报告按类召回、校准误差、abstain 覆盖率与按切片表现，不能只看总体准确率。
+  - 失败/风险类样本不足、instrumentation_status=planned 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。
+  - 不得把模型自述、未复核弱标签、计划文案或占位链接当作真实真值或已交付证据。
+provenance:
+  source: domains/flywheel-catalog.yaml (pattern_map 0.2.0); ability_snapshots 2026-12-30-ability-v28-sprint-obs/ability_snapshots.jsonl
+  updated_at: '2027-01-01'

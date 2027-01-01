@@ -15,6 +15,14 @@ from .contracts import (
     validate_domain_pack,
 )
 
+from .domain_scaffold import (
+    CATALOG_SCHEMA,
+    COVERAGE_SCHEMA,
+    audit_coverage,
+    load_flywheel_catalog,
+    scaffold_catalog,
+)
+
 from .spawn_exporter import (
     build_spawn_traces,
     export_spawn_pack,
@@ -50,6 +58,11 @@ __all__ = [
     "validate_dataset_manifest",
     "validate_decision_trace",
     "validate_domain_pack",
+    "CATALOG_SCHEMA",
+    "COVERAGE_SCHEMA",
+    "audit_coverage",
+    "load_flywheel_catalog",
+    "scaffold_catalog",
     "FEATURE_VERSION",
     "build_spawn_traces",
     "export_spawn_pack",

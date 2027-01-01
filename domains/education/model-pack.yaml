@@ -1,0 +1,171 @@
+schema: domain_pack.v1
+domain_id: education
+version: 0.1.0
+title: 教育（启材）领域模型包
+description: 教育（启材）的 education 领域模型包（retrieval-catalog@0.4.0 / 检索目录型），由领域覆盖台账与真实 Ability 快照生成；统一 spawn 执行结果决策点与
+  pattern 级语义决策点模板。
+status: pilot
+ontology_ref:
+  layer: domain
+  path: domains/education/README.md
+data_policy:
+  sensitivity: high
+  tenant_isolation: true
+  license_policy: 仅使用仓内授权或已过许可闸门的目录/语料与客户租户内授权数据；逐条保留来源、许可层与采集时间；禁商用、仅卡片或未授权正文不得当作可商用全文；禁止绕权获取或使用影子图书馆内容，禁止跨租户混入公共训练集。
+  label_sources:
+  - human
+  - ai_reviewer
+  - machine_self_eval
+  - facet.work_record.work_verdict
+  label_ground_truth_rules:
+  - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评、未复核弱标签和运行自述不得伪装成人工真值。
+  - 训练前必须检查输入上下文不包含 outcome、verdict、label、result、reasoning 等标签泄漏字段。
+  - 按任务/实体/时间窗口分组切分 train/calibration/validation/test，保留冻结 held-out 评测集，禁止同一任务跨 split 泄漏。
+  - 检索/推荐结论必须能回溯到真实目录条目或来源记录，并保留许可层、来源与采集时间；无结果、源不可用或部分覆盖必须显式降级。
+abilities:
+- ability_id: edu-catalog-watch
+  version: 1.0.0
+  digest: e707302a110815285f6bc5d0d44436e4951891edcce56ccbde85832b2e7e3f3b
+  role: 许可目录盯梢
+- ability_id: learning-coach
+  version: 1.0.0
+  digest: aea3c00d7b687a9eb7920b4826bdf77ad347ab2b2911c4177f71a850ea93bcf1
+  role: 学习伙伴与辅导
+- ability_id: lesson-preparation
+  version: 1.0.0
+  digest: eab50a32d216ef828eab8fe0345624086bdcc4720a5c72c21df49425d5b7ab21
+  role: 备课与课堂
+task_taxonomy:
+- id: ability:edu-catalog-watch
+  title: 许可目录盯梢
+  description: 对启材许可目录做订阅增量与撤回巡检：每回合给出逐条目新资源/更新/撤回清单（含类别、目标标识与观测值），零增量照记台账不静默；写面只用订阅两工具。
+- id: ability:learning-coach
+  title: 学习伙伴与辅导
+  description: 按到期复习与真实掌握度带学生：先过先修门控，按策略给脚手架而不是答案，每回合检查越界披露，作答记时并用 FSRS-6 排复习，掌握度只由证据推导。
+- id: ability:lesson-preparation
+  title: 备课与课堂
+  description: 用启材许可目录备一课并出题评分：生成带逐条素材署名与许可层的课纲、题目与量规，审计课程能否商用，并把许可合规的素材包变成互动课堂。
+decision_points:
+- id: education.spawn_outcome
+  title: 教育（启材）任务 spawn 执行结果
+  question: 给定教育（启材）领域的 Ability 配置与任务上下文，该次 spawn 执行是否通过验收？
+  source_kind: spawn_execution
+  min_ability_count: 1
+  action_space:
+  - passed
+  - failed
+  labels:
+  - passed
+  - failed
+  positive_label: passed
+  label_policy:
+    sources:
+    - facet.work_record.work_verdict
+    requires_evidence: true
+    adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签；不以 done、模型自述或运行日志替代 passed，unavailable/pending
+      不进入训练集。
+  feature_groups:
+  - task
+  - abilities
+  - ability_set_digest
+  - harness
+  - runtime
+  - model
+  verifier_refs:
+  - spawn-execution-outcome
+  - facet-spawn-outcome-evidence
+  instrumentation_status: active
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: failure_recall_at_safe_coverage
+    release_gate:
+      require_frozen_held_out: true
+      require_candidate_sets: true
+      require_calibration: true
+- id: education.retrieval_grounding_verdict
+  title: 检索结果与来源许可合规判定
+  question: 给定教育（启材）场景的查询、返回条目、许可层与来源时间，检索结果是否相关、可追溯且使用方式符合许可（pass/fail）？
+  source_kind: labeled_examples
+  action_space:
+  - pass
+  - fail
+  labels:
+  - pass
+  - fail
+  positive_label: pass
+  label_policy:
+    sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    requires_evidence: true
+    adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；未复核机器输出不得充当人工真值，标注来源与 tier 必须随样本保留。
+  feature_groups:
+  - query
+  - returned_items
+  - provenance
+  - license_tier
+  - freshness
+  - coverage
+  verifier_refs:
+  - retrieval-grounding-check
+  - catalog-license-policy
+  - source-freshness-check
+  instrumentation_status: planned
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: cost_sensitive_recall_at_precision
+    release_gate:
+      require_frozen_held_out: true
+      require_calibration: true
+      require_abstain_policy: true
+verifiers:
+- id: spawn-execution-outcome
+  kind: runtime
+  description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict，排除 unavailable/pending。
+- id: facet-spawn-outcome-evidence
+  kind: evidence
+  description: 通过 spawn_execution/task 证据引用回溯真实验收记录。
+- id: retrieval-grounding-check
+  kind: evidence
+  description: 每条答案或结论必须引用真实可回访的目录条目或来源记录，无依据不得判 pass。
+- id: catalog-license-policy
+  kind: rule
+  description: 条目使用方式必须符合其许可层与限制；禁商用、仅卡片或未授权正文不得当作可商用全文。
+- id: source-freshness-check
+  kind: rule
+  description: 结果必须带来源与采集/更新时间口径；源不可用、部分覆盖或无结果须显式降级，不得伪造覆盖。
+model_recipes:
+- id: education-spawn-outcome-logreg
+  target_decision_points:
+  - education.spawn_outcome
+  model_family: linear
+  training_ref: src/bench/model_flywheel/trainer.py
+  evaluation_ref: docs/model-flywheel.md
+  description: decision_trace.v1 纯 Python 线性基线，用于教育（启材） spawn 执行结果预测；未达数据门禁仅产出 experimental_only 工件，不代表生产模型。
+- id: education-retrieval_grounding_verdict-hybrid
+  target_decision_points:
+  - education.retrieval_grounding_verdict
+  model_family: hybrid
+  training_ref: planned:hybrid-verifiers-and-model
+  evaluation_ref: docs/model-flywheel.md
+  description: 检索结果与来源许可合规判定的规划配方。规划中的规则校验 + 模型混合配方；先用确定性验证器兜底，待真实标注数据达到门禁后再训练模型。
+evaluation:
+  frozen_eval_required: true
+  slices:
+  - task_type
+  - label_source
+  - ability_lineage
+  - license_tier
+  - source_channel
+  - query_language
+  release_gates:
+  - 必须存在冻结 held-out 测试集，禁止用训练样本回评。
+  - 必须报告按类召回、校准误差、abstain 覆盖率与按切片表现，不能只看总体准确率。
+  - 失败/风险类样本不足、instrumentation_status=planned 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。
+  - 不得把模型自述、未复核弱标签、计划文案或占位链接当作真实真值或已交付证据。
+provenance:
+  source: domains/flywheel-catalog.yaml (pattern_map 0.2.0); ability_snapshots 2026-12-30-ability-v28-sprint-obs/ability_snapshots.jsonl
+  updated_at: '2027-01-01'

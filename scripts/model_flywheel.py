@@ -15,6 +15,13 @@ Examples:
   python scripts/model_flywheel.py generate-synthetic \
       --pack domains/finance-workbench/model-pack.yaml \
       --out /path/to/synthetic-fixture --records 400
+  python scripts/model_flywheel.py scaffold-catalog \
+      --catalog domains/flywheel-catalog.yaml \
+      --snapshot /path/to/ability_snapshots.jsonl --out-root .
+  python scripts/model_flywheel.py audit-coverage \
+      --catalog domains/flywheel-catalog.yaml \
+      --export-dir /path/to/ability-v28 \
+      --out /path/to/coverage.json --md-out reports/2027-01-01-model-flywheel-coverage.md
   python scripts/model_flywheel.py train-baseline \
       --manifest /path/to/dataset_manifest.json --out /path/to/model-out --allow-unready
   python scripts/model_flywheel.py predict-baseline --model /path/to/model.json --trace trace.json
@@ -36,6 +43,7 @@ from src.bench.model_flywheel.contracts import (  # noqa: E402
     validate_dataset_manifest,
     validate_domain_pack,
 )
+from src.bench.model_flywheel.domain_scaffold import audit_coverage, scaffold_catalog  # noqa: E402
 from src.bench.model_flywheel.legal_exporter import (  # noqa: E402
     DEFAULT_SPLIT_SEED,
     ModelFlywheelExportError,
@@ -116,6 +124,31 @@ def cmd_generate_synthetic(args: argparse.Namespace) -> int:
         version=args.version,
     )
     _emit(summary)
+    return 0
+
+
+def cmd_scaffold_catalog(args: argparse.Namespace) -> int:
+    summary = scaffold_catalog(
+        Path(args.catalog),
+        Path(args.snapshot),
+        Path(args.out_root),
+        domains=args.domain or None,
+        write=args.write,
+        updated_at=args.updated_at,
+    )
+    _emit(summary)
+    return 0
+
+
+def cmd_audit_coverage(args: argparse.Namespace) -> int:
+    report = audit_coverage(
+        Path(args.catalog),
+        [Path(d) for d in args.export_dir],
+        seed=args.seed,
+        out=Path(args.out) if args.out else None,
+        md_out=Path(args.md_out) if args.md_out else None,
+    )
+    _emit(report)
     return 0
 
 
@@ -221,6 +254,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_synth.add_argument("--split-seed", default=DEFAULT_SPLIT_SEED)
     p_synth.add_argument("--version", default="0.1.0")
     p_synth.set_defaults(func=cmd_generate_synthetic)
+
+    p_scaffold = sub.add_parser(
+        "scaffold-catalog",
+        help="scaffold missing domain packs from domains/flywheel-catalog.yaml + real ability snapshots",
+    )
+    p_scaffold.add_argument("--catalog", required=True)
+    p_scaffold.add_argument("--snapshot", required=True, help="path to ability_snapshots.jsonl")
+    p_scaffold.add_argument("--out-root", default=".", help="repo root used to resolve solution_pack paths")
+    p_scaffold.add_argument("--domain", action="append", help="restrict to catalog domain id; repeatable")
+    p_scaffold.add_argument("--write", action="store_true", help="write missing packs/READMEs (never overwrites existing packs)")
+    p_scaffold.add_argument("--updated-at", help="override catalog updated_at for generated provenance")
+    p_scaffold.set_defaults(func=cmd_scaffold_catalog)
+
+    p_audit = sub.add_parser(
+        "audit-coverage",
+        help="audit all catalog domains against packs + real export dirs (read-only)",
+    )
+    p_audit.add_argument("--catalog", required=True)
+    p_audit.add_argument("--export-dir", required=True, action="append", help="directory containing ability_snapshots.jsonl and spawn_executions.jsonl; repeatable")
+    p_audit.add_argument("--seed", default=DEFAULT_SPLIT_SEED)
+    p_audit.add_argument("--out", help="optional JSON report output path")
+    p_audit.add_argument("--md-out", help="optional Markdown report output path")
+    p_audit.set_defaults(func=cmd_audit_coverage)
 
     p_train = sub.add_parser("train-baseline", help="verify dataset gate and train an experimental linear baseline")
     p_train.add_argument("--manifest", required=True)

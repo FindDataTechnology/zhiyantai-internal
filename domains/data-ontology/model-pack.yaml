@@ -1,0 +1,164 @@
+schema: domain_pack.v1
+domain_id: data-ontology
+version: 0.1.0
+title: 数据本体与知识图谱领域模型包
+description: 数据本体与知识图谱的 data-ontology 领域模型包（analysis-workbench@0.4.0 / 分析决策型），由领域覆盖台账与真实 Ability 快照生成；统一 spawn 执行结果决策点与
+  pattern 级语义决策点模板。
+status: draft
+ontology_ref:
+  layer: domain
+  path: domains/data-ontology/README.md
+data_policy:
+  sensitivity: high
+  tenant_isolation: true
+  license_policy: 仅使用仓内授权数据、可复核来源数据与客户租户内授权数据；禁止把客户私有分析结论或数据跨租户混入公共训练集；引用第三方数据需遵守许可证并保留口径与期数。
+  label_sources:
+  - human
+  - ai_reviewer
+  - machine_self_eval
+  - facet.work_record.work_verdict
+  label_ground_truth_rules:
+  - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评、未复核弱标签和运行自述不得伪装成人工真值。
+  - 训练前必须检查输入上下文不包含 outcome、verdict、label、result、reasoning 等标签泄漏字段。
+  - 按任务/实体/时间窗口分组切分 train/calibration/validation/test，保留冻结 held-out 评测集，禁止同一任务跨 split 泄漏。
+  - 数值、指标与比较结论必须能由确定性工具或可复现脚本复核；不得用回测收益、模型自述或未复核弱标签替代真值。
+abilities:
+- ability_id: legal-kg-citation-trace
+  version: 1.0.0
+  digest: da54be7c606b0f5820cd00fe6a31eb51c2faf105ac3774394c4389c57a514a78
+  role: 法律 KG 引证追溯
+- ability_id: ontology-entity-query
+  version: 1.0.0
+  digest: 9aa15057bf1e35841fc2921ef19b539a1598252e67818fd9e10a738612f0b849
+  role: 本体与实体查询
+task_taxonomy:
+- id: ability:legal-kg-citation-trace
+  title: 法律 KG 引证追溯
+  description: 经 fd-text-core 只读工具查询法律知识图谱的相关实体、引用方与被推翻/取代链路，返回带 provenance 的引证清单。
+- id: ability:ontology-entity-query
+  title: 本体与实体查询
+  description: 读取数据本体域的实体声明（external_key、kind、tier、keys、display_columns），按 silver/gold 单元质量门判断能否代表 actor 执行；gold
+    必须人工签名。
+decision_points:
+- id: data-ontology.spawn_outcome
+  title: 数据本体与知识图谱任务 spawn 执行结果
+  question: 给定数据本体与知识图谱领域的 Ability 配置与任务上下文，该次 spawn 执行是否通过验收？
+  source_kind: spawn_execution
+  min_ability_count: 1
+  action_space:
+  - passed
+  - failed
+  labels:
+  - passed
+  - failed
+  positive_label: passed
+  label_policy:
+    sources:
+    - facet.work_record.work_verdict
+    requires_evidence: true
+    adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签；不以 done、模型自述或运行日志替代 passed，unavailable/pending
+      不进入训练集。
+  feature_groups:
+  - task
+  - abilities
+  - ability_set_digest
+  - harness
+  - runtime
+  - model
+  verifier_refs:
+  - spawn-execution-outcome
+  - facet-spawn-outcome-evidence
+  instrumentation_status: active
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: failure_recall_at_safe_coverage
+    release_gate:
+      require_frozen_held_out: true
+      require_candidate_sets: true
+      require_calibration: true
+- id: data-ontology.analysis_claim_verdict
+  title: 分析结论可复核性判定
+  question: 给定数据本体与知识图谱领域的分析对象、口径、证据与结论，该分析结论是否满足证据充分、计算可复现与边界披露要求（pass/fail）？
+  source_kind: labeled_examples
+  action_space:
+  - pass
+  - fail
+  labels:
+  - pass
+  - fail
+  positive_label: pass
+  label_policy:
+    sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    requires_evidence: true
+    adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；未复核机器输出不得充当人工真值，标注来源与 tier 必须随样本保留。
+  feature_groups:
+  - analysis_object
+  - metrics_and_definitions
+  - evidence_refs
+  - calculation_refs
+  - conclusion
+  - risk_disclosure
+  verifier_refs:
+  - analysis-evidence-completeness
+  - analysis-reproducible-calculation
+  - leakage-precheck-context
+  instrumentation_status: planned
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: cost_sensitive_recall_at_precision
+    release_gate:
+      require_frozen_held_out: true
+      require_calibration: true
+      require_abstain_policy: true
+verifiers:
+- id: spawn-execution-outcome
+  kind: runtime
+  description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict，排除 unavailable/pending。
+- id: facet-spawn-outcome-evidence
+  kind: evidence
+  description: 通过 spawn_execution/task 证据引用回溯真实验收记录。
+- id: analysis-evidence-completeness
+  kind: schema
+  description: 分析结论必须附口径、证据引用、计算或推断依据与风险/边界说明；缺失关键证据不得判 pass。
+- id: analysis-reproducible-calculation
+  kind: rule
+  description: 数值、指标与比较结论必须能由确定性工具或可复现脚本复核，缺数据或权限时须显式中止。
+- id: leakage-precheck-context
+  kind: leakage_check
+  description: 检查标签、评审结论与 reasoning 未进入决策前 context 或训练特征。
+model_recipes:
+- id: data-ontology-spawn-outcome-logreg
+  target_decision_points:
+  - data-ontology.spawn_outcome
+  model_family: linear
+  training_ref: src/bench/model_flywheel/trainer.py
+  evaluation_ref: docs/model-flywheel.md
+  description: decision_trace.v1 纯 Python 线性基线，用于数据本体与知识图谱 spawn 执行结果预测；未达数据门禁仅产出 experimental_only 工件，不代表生产模型。
+- id: data-ontology-analysis_claim_verdict-llm_lora
+  target_decision_points:
+  - data-ontology.analysis_claim_verdict
+  model_family: llm_lora
+  training_ref: planned:scripts/finetune/train_sft.py
+  evaluation_ref: docs/model-flywheel.md
+  description: 分析结论可复核性判定的规划配方。规划中的领域 LoRA 配方；待真实标注数据达到门禁并冻结 held-out 后再接入训练与评测。
+evaluation:
+  frozen_eval_required: true
+  slices:
+  - task_type
+  - label_source
+  - ability_lineage
+  - analysis_object_type
+  - data_vintage
+  release_gates:
+  - 必须存在冻结 held-out 测试集，禁止用训练样本回评。
+  - 必须报告按类召回、校准误差、abstain 覆盖率与按切片表现，不能只看总体准确率。
+  - 失败/风险类样本不足、instrumentation_status=planned 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。
+  - 不得把模型自述、未复核弱标签、计划文案或占位链接当作真实真值或已交付证据。
+provenance:
+  source: domains/flywheel-catalog.yaml (pattern_map 0.2.0); ability_snapshots 2026-12-30-ability-v28-sprint-obs/ability_snapshots.jsonl
+  updated_at: '2027-01-01'

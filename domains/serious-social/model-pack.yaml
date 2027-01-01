@@ -1,0 +1,162 @@
+schema: domain_pack.v1
+domain_id: serious-social
+version: 0.1.0
+title: 智语与严肃社交领域模型包
+description: 智语与严肃社交的 serious-social 领域模型包（surface-entry@0.4.0 / 展示入口型），由领域覆盖台账与真实 Ability 快照生成；统一 spawn 执行结果决策点与
+  pattern 级语义决策点模板。
+status: draft
+ontology_ref:
+  layer: domain
+  path: domains/serious-social/README.md
+data_policy:
+  sensitivity: medium
+  tenant_isolation: true
+  license_policy: 仅使用仓内公开文案、可达入口元数据与客户授权数据；不得把未上线计划或内部链接当作已交付事实；客户私有数据不得混入公共训练集。
+  label_sources:
+  - human
+  - ai_reviewer
+  - machine_self_eval
+  - facet.work_record.work_verdict
+  label_ground_truth_rules:
+  - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评、未复核弱标签和运行自述不得伪装成人工真值。
+  - 训练前必须检查输入上下文不包含 outcome、verdict、label、result、reasoning 等标签泄漏字段。
+  - 按任务/实体/时间窗口分组切分 train/calibration/validation/test，保留冻结 held-out 评测集，禁止同一任务跨 split 泄漏。
+  - 入口/外链与能力清单必须真实可达且口径一致，带 as-of 与证据；不得把计划、未验证能力或占位链接写成已实现。
+abilities:
+- ability_id: zhiyu-bridge-guest
+  version: 1.0.0
+  digest: 9a8b6feff5393800fa45225735b59247fadfff7542cfcf9dfaa08d0db5e1a8bd
+  role: IM 桥与访客席位
+- ability_id: zhiyu-coattend-room
+  version: 1.0.0
+  digest: c66657168ffc53ba8740c920bf0397686a201e0db12a3c22cc4326d2103d9fd5
+  role: 同场分身会议室
+task_taxonomy:
+- id: ability:zhiyu-bridge-guest
+  title: IM 桥与访客席位
+  description: 把同一场智语对话去重同步到企业微信、飞书、Telegram、微信公众号四平台 IM 群，并为网站嵌入签发不登录、权限止于本场的访客席位。
+- id: ability:zhiyu-coattend-room
+  title: 同场分身会议室
+  description: 人与自己的智能体分身在同一个语音/会议空间同场说话，双方发言可分可回溯，并提供分身在场与授权状态的单一读面。
+decision_points:
+- id: serious-social.spawn_outcome
+  title: 智语与严肃社交任务 spawn 执行结果
+  question: 给定智语与严肃社交领域的 Ability 配置与任务上下文，该次 spawn 执行是否通过验收？
+  source_kind: spawn_execution
+  min_ability_count: 1
+  action_space:
+  - passed
+  - failed
+  labels:
+  - passed
+  - failed
+  positive_label: passed
+  label_policy:
+    sources:
+    - facet.work_record.work_verdict
+    requires_evidence: true
+    adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签；不以 done、模型自述或运行日志替代 passed，unavailable/pending
+      不进入训练集。
+  feature_groups:
+  - task
+  - abilities
+  - ability_set_digest
+  - harness
+  - runtime
+  - model
+  verifier_refs:
+  - spawn-execution-outcome
+  - facet-spawn-outcome-evidence
+  instrumentation_status: active
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: failure_recall_at_safe_coverage
+    release_gate:
+      require_frozen_held_out: true
+      require_candidate_sets: true
+      require_calibration: true
+- id: serious-social.entry_consistency_verdict
+  title: 入口展示与对外口径一致性判定
+  question: 给定智语与严肃社交场景的入口页、能力清单、链接状态与对外口径，该展示入口是否真实、可达且口径一致（pass/fail）？
+  source_kind: labeled_examples
+  action_space:
+  - pass
+  - fail
+  labels:
+  - pass
+  - fail
+  positive_label: pass
+  label_policy:
+    sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    requires_evidence: true
+    adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；未复核机器输出不得充当人工真值，标注来源与 tier 必须随样本保留。
+  feature_groups:
+  - entry_url
+  - capability_list
+  - link_status
+  - copy_claims
+  - as_of
+  verifier_refs:
+  - entry-link-reachability
+  - copy-consistency-check
+  - public-claims-evidence
+  instrumentation_status: planned
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: cost_sensitive_recall_at_precision
+    release_gate:
+      require_frozen_held_out: true
+      require_calibration: true
+      require_abstain_policy: true
+verifiers:
+- id: spawn-execution-outcome
+  kind: runtime
+  description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict，排除 unavailable/pending。
+- id: facet-spawn-outcome-evidence
+  kind: evidence
+  description: 通过 spawn_execution/task 证据引用回溯真实验收记录。
+- id: entry-link-reachability
+  kind: rule
+  description: 入口页、外链与能力入口必须真实可达，不可达须显式标注，不得以占位链接冒充已交付。
+- id: copy-consistency-check
+  kind: rule
+  description: 对外文案、能力清单与状态口径一致，不把计划或未验证能力写成已实现；发现不一致不得判 pass。
+- id: public-claims-evidence
+  kind: evidence
+  description: 对外口径中的数字、链接与状态必须有仓内或线上证据，并带 as-of 时间。
+model_recipes:
+- id: serious-social-spawn-outcome-logreg
+  target_decision_points:
+  - serious-social.spawn_outcome
+  model_family: linear
+  training_ref: src/bench/model_flywheel/trainer.py
+  evaluation_ref: docs/model-flywheel.md
+  description: decision_trace.v1 纯 Python 线性基线，用于智语与严肃社交 spawn 执行结果预测；未达数据门禁仅产出 experimental_only 工件，不代表生产模型。
+- id: serious-social-entry_consistency_verdict-rules
+  target_decision_points:
+  - serious-social.entry_consistency_verdict
+  model_family: rules
+  training_ref: planned:rule-verifiers
+  evaluation_ref: docs/model-flywheel.md
+  description: 入口展示与对外口径一致性判定的规划配方。规划中的确定性规则/验证器配方；规则未覆盖的复杂样本再评估是否需要学习模型。
+evaluation:
+  frozen_eval_required: true
+  slices:
+  - task_type
+  - label_source
+  - ability_lineage
+  - locale
+  - capability_state
+  release_gates:
+  - 必须存在冻结 held-out 测试集，禁止用训练样本回评。
+  - 必须报告按类召回、校准误差、abstain 覆盖率与按切片表现，不能只看总体准确率。
+  - 失败/风险类样本不足、instrumentation_status=planned 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。
+  - 不得把模型自述、未复核弱标签、计划文案或占位链接当作真实真值或已交付证据。
+provenance:
+  source: domains/flywheel-catalog.yaml (pattern_map 0.2.0); ability_snapshots 2026-12-30-ability-v28-sprint-obs/ability_snapshots.jsonl
+  updated_at: '2027-01-01'

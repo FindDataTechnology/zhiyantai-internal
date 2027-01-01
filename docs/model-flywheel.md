@@ -252,3 +252,69 @@ python scripts/model_flywheel.py generate-synthetic \
 5. 过门后才 shadow → canary → 上线；客户个人模型在同一领域包上只增加私有校准/私有 adapter/私有决策头，不跨租户共享原始数据。
 
 金融领域需要额外强制：时间序列切分、数值计算走确定性工具、标签延迟与市场状态漂移监控。
+
+## 7. 跨领域规模化：catalog + pattern scaffold + 覆盖审计（2027-01-01）
+
+逐领域手写 `model-pack.yaml` 无法快速覆盖现有主要领域。新增一层长期机制，把“领域组合”与“领域模式”分开维护：
+
+- `domains/flywheel-catalog.yaml`（`domain_flywheel_catalog.v1`）：17 个 canonical 领域到领域模式、solution line、solution pack、快照 domain、主决策点、优先级、关联 pack 的台账；与 `docs/domain-patterns/domain-pattern-map.yaml`（pattern map v0.2.0）对齐。`priority=high` 当前是 `marketing`、`education`、`erp`。
+- `src/bench/model_flywheel/domain_scaffold.py`：按 5 套领域模式模板生成缺失领域包并做覆盖审计，不再为每个领域写一次性脚本。
+
+### 7.1 五套领域模式模板
+
+| pattern | 领域数 | 领域 | pattern 级语义决策点（planned） | 规划模型 family |
+| --- | --- | --- | --- | --- |
+| `analysis-workbench` | 5 | law-workbench、data-ontology、bench、investment-research、marketing | `<domain>.analysis_claim_verdict` | `llm_lora` |
+| `retrieval-catalog` | 3 | serious-text、gov-politics、education | `<domain>.retrieval_grounding_verdict` | `hybrid` |
+| `transaction-fulfillment` | 4 | securities-trading、commitment-market、erp、ecommerce | `<domain>.transaction_reconciliation_verdict`（含 `require_point_in_time_split=true`） | `rules` |
+| `execution-tooling` | 1 | video-creation | `<domain>.artifact_acceptance_verdict` | `hybrid` |
+| `surface-entry` | 4 | serious-social、facet、wanxing、yizuo-platform | `<domain>.entry_consistency_verdict` | `rules` |
+
+每个生成的 `domain_pack.v1` 包含：
+
+- 两个决策点：主决策点 `<domain>.spawn_outcome`（`source_kind=spawn_execution`、`instrumentation_status=active`、passed/failed、200 样本 / 每类 20 样本门禁）和 pattern 级语义决策点（`source_kind=labeled_examples`、`instrumentation_status=planned`，必须先补齐标注数据与对应验证器才可训练）；
+- 来自真实 Ability 快照的 abilities（只写入快照中存在的 `ability_id/version/digest/name`，不编造能力）；
+- pattern 级验证器、标签/许可/租户隔离政策、slices 与模型配方（线性 spawn 基线 + 规划中的语义配方）。
+
+### 7.2 命令
+
+```bash
+# 预览（不落盘）
+python scripts/model_flywheel.py scaffold-catalog \
+  --catalog domains/flywheel-catalog.yaml \
+  --snapshot /path/to/ability_snapshots.jsonl \
+  --out-root .
+
+# 只生成缺失 pack + README；已有 pack 永不覆盖
+python scripts/model_flywheel.py scaffold-catalog \
+  --catalog domains/flywheel-catalog.yaml \
+  --snapshot /path/to/ability_snapshots.jsonl \
+  --out-root . --domain education --domain erp --domain marketing --write
+
+# 对真实导出做 17 领域覆盖与数据门禁审计（只读，不伪造样本）
+python scripts/model_flywheel.py audit-coverage \
+  --catalog domains/flywheel-catalog.yaml \
+  --export-dir /path/to/ability-obs-export \
+  --out reports/2027-01-01-model-flywheel-coverage.json \
+  --md-out reports/2027-01-01-model-flywheel-coverage.md
+```
+
+约束：`scaffold-catalog` 缺省仅预览；只写缺失的 `model-pack.yaml` / `README.md`，不覆盖人工修订；未知 `--domain` 显式失败；生成的 pack 写入前必须通过 `validate_domain_pack`。`audit-coverage` 复用 `build_spawn_traces` + `build_dataset_manifest` 的真实数据门禁，按领域输出 `scaffolded` / `observed_unready` / `observed_ready` / `missing_pack` / `invalid_pack`，并显式列出能力缺口，绝不把 0 观测或合成样本当作真实覆盖。
+
+### 7.3 2027-01-01 首次全量覆盖实跑
+
+输入仍是 v28 真实 obs 导出（78 条 Ability 快照、60 条 spawn 观测）。产物：
+
+- 新增 13 个领域包与 README：`domains/{data-ontology,serious-social,bench,gov-politics,marketing,education,facet,commitment-market,video-creation,wanxing,yizuo-platform,erp,ecommerce}/model-pack.yaml`；既有法律（`domains/law-workbench`）与金融（`domains/finance-workbench`）pack 复用并被审计，17/17 pack 有效。
+- 报告：`reports/2027-01-01-model-flywheel-coverage.json` / `.md`：`observed_domains=4`（serious-text、law-workbench、investment-research、securities-trading，均 `observed_unready`）、`scaffolded=13`、`ready_domains=0`；缺口：`law-workbench` 包缺 5 个本域快照 Ability，`serious-text` 包缺 `policy-interpretation`。
+- 13 个新领域全部用 `collect-spawn` 对 v28 真实快照各导出一次（产物在 `/Users/chengsishi/finddata/obs-training-exports/2027-01-01-domain-rollout-pack-v1/<domain>/`）：真实 Ability 卡与空 traces、`ready=false`（`0 < 200`）——证明新 pack 能被真实导出器消费，同时如实保留“0 条真实带标签观测”的阻塞。
+
+重点三个优先领域的合成链路试点（`/Users/chengsishi/finddata/model-flywheel-synthetic/2027-01-01-domain-rollout/`，**全部 `dataset_tier=synthetic`、`experimental_only`、`production_eligible=false`，仅证明链路，不是真实效果**）：
+
+| 领域 | 真实观测（`collect-spawn`） | 合成 fixture（600 条，`dataset_tier=synthetic`） | 规划语义决策点 |
+| --- | --- | --- | --- |
+| `education` | 3 张 Ability 卡，0 条带标签轨迹 | accuracy 0.916667 vs majority 0.555556；Brier 0.083950；ECE 0.086721 | `education.retrieval_grounding_verdict` |
+| `erp` | 1 张 Ability 卡，0 条带标签轨迹 | accuracy 0.929825 vs majority 0.543860；Brier 0.072512；ECE 0.083137 | `erp.transaction_reconciliation_verdict` |
+| `marketing` | 3 张 Ability 卡，0 条带标签轨迹 | accuracy 0.918367 vs majority 0.612245；Brier 0.076973；ECE 0.047152 | `marketing.analysis_claim_verdict` |
+
+下一步若要让某领域从 `scaffolded` 变为真实可用：按该领域真实业务接入 FACET spawn 观测或专家标注，补足 200 样本 / 每类 20 样本门禁并把 pattern 语义决策点的验证器从 `planned` 落到可执行；`audit-coverage` 会按真实导出重算状态，不能靠改 YAML 声明“已覆盖”。客户个人/领域模型在同一 pack 上只增加租户私有校准、私有 adapter 或私有决策头，不跨租户共享原始数据。

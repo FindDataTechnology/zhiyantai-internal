@@ -1,0 +1,191 @@
+schema: domain_pack.v1
+domain_id: facet
+version: 0.1.0
+title: FACET 平台领域模型包
+description: FACET 平台的 facet 领域模型包（surface-entry@0.4.0 / 展示入口型），由领域覆盖台账与真实 Ability 快照生成；统一 spawn 执行结果决策点与 pattern
+  级语义决策点模板。
+status: draft
+ontology_ref:
+  layer: domain
+  path: domains/facet/README.md
+data_policy:
+  sensitivity: medium
+  tenant_isolation: true
+  license_policy: 仅使用仓内公开文案、可达入口元数据与客户授权数据；不得把未上线计划或内部链接当作已交付事实；客户私有数据不得混入公共训练集。
+  label_sources:
+  - human
+  - ai_reviewer
+  - machine_self_eval
+  - facet.work_record.work_verdict
+  label_ground_truth_rules:
+  - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评、未复核弱标签和运行自述不得伪装成人工真值。
+  - 训练前必须检查输入上下文不包含 outcome、verdict、label、result、reasoning 等标签泄漏字段。
+  - 按任务/实体/时间窗口分组切分 train/calibration/validation/test，保留冻结 held-out 评测集，禁止同一任务跨 split 泄漏。
+  - 入口/外链与能力清单必须真实可达且口径一致，带 as-of 与证据；不得把计划、未验证能力或占位链接写成已实现。
+abilities:
+- ability_id: connector
+  version: 1.0.0
+  digest: 2e14563ef0c31ec99864a94dd22095e34a625064c2938182384ce4c9276e2250
+  role: 连接器（Connector）
+- ability_id: facet-gateway-operations
+  version: 1.0.0
+  digest: 5ad20b5f8721cef32f753a529673cffcccb1f440afc2c857b1ca41e063d47ffd
+  role: 谦面网关目录运维
+- ability_id: facet-pack-acceptance
+  version: 1.0.0
+  digest: 0dc11a0231761cc6daf738889f9e19e4b2ed5ed1475ef05e8e221d10e723184c
+  role: 功能集发布后验收
+- ability_id: facet-pack-forge
+  version: 1.0.0
+  digest: 35d91108a0079c4a882ca26e476048cdd1db2e10936d4d920b8321839915fb8f
+  role: 功能集铸造与合规改编
+- ability_id: facet-pack-recommend
+  version: 1.0.0
+  digest: 3655d39ab5fc142ce0fcbfeb7a2a029c8d7aef6eebd43a08b0d2f423a6b6e786
+  role: 功能集推荐与概念解释
+- ability_id: market-supply
+  version: 1.0.0
+  digest: ce7bd0260eabc4a9999ac80fc717c4d258e4c86053891cebb143c74076b3ae13
+  role: 市场供给与发布
+task_taxonomy:
+- id: ability:connector
+  title: 连接器（Connector）
+  description: FACET 全局版本化连接器 Ability：以可插拔 provider（默认 OpenConnector / open-connector-mt）统一托管外部系统凭据、连接绑定、PAT 授权与受控
+    MCP 调用，供 FACET、万星、壹座、Tide 与各类 Pack 复用；任何产品线都不拥有连接器能力本身。
+- id: ability:facet-gateway-operations
+  title: 谦面网关目录运维
+  description: 以安全方式浏览、登记、更新、启停与查重 AgentCard 网关目录，解释网关错误语义并保留变更依据。
+- id: ability:facet-pack-acceptance
+  title: 功能集发布后验收
+  description: 按发布后自查清单确认用户装得上、装上了能用、工具真被调用过，并在工具不支持时检查是否诚实降级。
+- id: ability:facet-pack-forge
+  title: 功能集铸造与合规改编
+  description: 发现可用 MCP 工具与技能、组装功能集 manifest 并做发布前校验；改编外部技能前先判定许可证与署名并换成平台工具。
+- id: ability:facet-pack-recommend
+  title: 功能集推荐与概念解释
+  description: 按用户需求先问诊再推荐功能集（pack），解释 pack、订阅与安装的区别、版本快照语义及 MCP 工具权限披露口径。
+- id: ability:market-supply
+  title: 市场供给与发布
+  description: 在谦面市场完成供给侧的找包、装包与上架：按需求推荐 pack 并讲清权限与安装路径，安装到目标 harness，在确认门后用市场发布工具校验并发布新版本；不绕过校验与权限门。
+decision_points:
+- id: facet.spawn_outcome
+  title: FACET 平台任务 spawn 执行结果
+  question: 给定FACET 平台领域的 Ability 配置与任务上下文，该次 spawn 执行是否通过验收？
+  source_kind: spawn_execution
+  min_ability_count: 1
+  action_space:
+  - passed
+  - failed
+  labels:
+  - passed
+  - failed
+  positive_label: passed
+  label_policy:
+    sources:
+    - facet.work_record.work_verdict
+    requires_evidence: true
+    adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签；不以 done、模型自述或运行日志替代 passed，unavailable/pending
+      不进入训练集。
+  feature_groups:
+  - task
+  - abilities
+  - ability_set_digest
+  - harness
+  - runtime
+  - model
+  verifier_refs:
+  - spawn-execution-outcome
+  - facet-spawn-outcome-evidence
+  instrumentation_status: active
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: failure_recall_at_safe_coverage
+    release_gate:
+      require_frozen_held_out: true
+      require_candidate_sets: true
+      require_calibration: true
+- id: facet.entry_consistency_verdict
+  title: 入口展示与对外口径一致性判定
+  question: 给定FACET 平台场景的入口页、能力清单、链接状态与对外口径，该展示入口是否真实、可达且口径一致（pass/fail）？
+  source_kind: labeled_examples
+  action_space:
+  - pass
+  - fail
+  labels:
+  - pass
+  - fail
+  positive_label: pass
+  label_policy:
+    sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    requires_evidence: true
+    adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；未复核机器输出不得充当人工真值，标注来源与 tier 必须随样本保留。
+  feature_groups:
+  - entry_url
+  - capability_list
+  - link_status
+  - copy_claims
+  - as_of
+  verifier_refs:
+  - entry-link-reachability
+  - copy-consistency-check
+  - public-claims-evidence
+  instrumentation_status: planned
+  min_labeled_samples: 200
+  min_per_class: 20
+  evaluation:
+    primary_metric: cost_sensitive_recall_at_precision
+    release_gate:
+      require_frozen_held_out: true
+      require_calibration: true
+      require_abstain_policy: true
+verifiers:
+- id: spawn-execution-outcome
+  kind: runtime
+  description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict，排除 unavailable/pending。
+- id: facet-spawn-outcome-evidence
+  kind: evidence
+  description: 通过 spawn_execution/task 证据引用回溯真实验收记录。
+- id: entry-link-reachability
+  kind: rule
+  description: 入口页、外链与能力入口必须真实可达，不可达须显式标注，不得以占位链接冒充已交付。
+- id: copy-consistency-check
+  kind: rule
+  description: 对外文案、能力清单与状态口径一致，不把计划或未验证能力写成已实现；发现不一致不得判 pass。
+- id: public-claims-evidence
+  kind: evidence
+  description: 对外口径中的数字、链接与状态必须有仓内或线上证据，并带 as-of 时间。
+model_recipes:
+- id: facet-spawn-outcome-logreg
+  target_decision_points:
+  - facet.spawn_outcome
+  model_family: linear
+  training_ref: src/bench/model_flywheel/trainer.py
+  evaluation_ref: docs/model-flywheel.md
+  description: decision_trace.v1 纯 Python 线性基线，用于FACET 平台 spawn 执行结果预测；未达数据门禁仅产出 experimental_only 工件，不代表生产模型。
+- id: facet-entry_consistency_verdict-rules
+  target_decision_points:
+  - facet.entry_consistency_verdict
+  model_family: rules
+  training_ref: planned:rule-verifiers
+  evaluation_ref: docs/model-flywheel.md
+  description: 入口展示与对外口径一致性判定的规划配方。规划中的确定性规则/验证器配方；规则未覆盖的复杂样本再评估是否需要学习模型。
+evaluation:
+  frozen_eval_required: true
+  slices:
+  - task_type
+  - label_source
+  - ability_lineage
+  - locale
+  - capability_state
+  release_gates:
+  - 必须存在冻结 held-out 测试集，禁止用训练样本回评。
+  - 必须报告按类召回、校准误差、abstain 覆盖率与按切片表现，不能只看总体准确率。
+  - 失败/风险类样本不足、instrumentation_status=planned 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。
+  - 不得把模型自述、未复核弱标签、计划文案或占位链接当作真实真值或已交付证据。
+provenance:
+  source: domains/flywheel-catalog.yaml (pattern_map 0.2.0); ability_snapshots 2026-12-30-ability-v28-sprint-obs/ability_snapshots.jsonl
+  updated_at: '2027-01-01'

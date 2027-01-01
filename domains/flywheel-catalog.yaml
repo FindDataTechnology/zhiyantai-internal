@@ -1,0 +1,178 @@
+schema: domain_flywheel_catalog.v1
+version: 0.1.0
+updated_at: '2027-01-01'
+pattern_map_version: 0.2.0
+pattern_map_source: paas-domain-orchestration-wt/docs/domain-patterns/domain-pattern-map.yaml
+note: >-
+  17 个现行领域与 5 套领域模式的模型飞轮覆盖台账。solution_pack 指向该领域使用的领域模型包
+  （既有法律/金融解决方案包或由 scaffold-catalog 生成的新领域包）；snapshot_domains 指定从
+  ability_snapshots 中取哪些真实 domain 标签的 Ability；priority=high 表示优先试点，不代表已有
+  真实训练数据。覆盖状态由 audit-coverage 现算，不在此文件手工维护。
+domains:
+  - domain_id: serious-text
+    title: 法律与严肃文本
+    line: lex
+    pattern: retrieval-catalog@0.4.0
+    priority: normal
+    solution_pack: domains/law-workbench/model-pack.yaml
+    snapshot_domains: [serious-text]
+    primary_decision_point: legal.contract_review_spawn
+    related_packs: [packs/legal/pack.yaml, packs/text-retrieval/pack.yaml]
+    notes: 复用既有法律工作台解决方案包；与本域快照的能力差集由 audit-coverage 显式列出。
+
+  - domain_id: law-workbench
+    title: 法律工作台
+    line: lex
+    pattern: analysis-workbench@0.4.0
+    priority: normal
+    solution_pack: domains/law-workbench/model-pack.yaml
+    snapshot_domains: [law-workbench]
+    primary_decision_point: legal.contract_review_spawn
+    related_packs: [packs/legal/pack.yaml]
+    notes: 既有领域模型包试点；新增法律工作台 Ability 快照与包内 Ability 的差集由 audit-coverage 暴露。
+
+  - domain_id: data-ontology
+    title: 数据本体与知识图谱
+    line: lex
+    pattern: analysis-workbench@0.4.0
+    priority: normal
+    solution_pack: domains/data-ontology/model-pack.yaml
+    snapshot_domains: [data-ontology]
+    primary_decision_point: data-ontology.spawn_outcome
+    related_packs: [packs/kg-gate/pack.yaml]
+
+  - domain_id: serious-social
+    title: 智语与严肃社交
+    line: lex
+    pattern: surface-entry@0.4.0
+    priority: normal
+    solution_pack: domains/serious-social/model-pack.yaml
+    snapshot_domains: [serious-social]
+    primary_decision_point: serious-social.spawn_outcome
+
+  - domain_id: bench
+    title: 评测基准
+    line: lex
+    pattern: analysis-workbench@0.4.0
+    priority: normal
+    solution_pack: domains/bench/model-pack.yaml
+    snapshot_domains: [bench]
+    primary_decision_point: bench.spawn_outcome
+
+  - domain_id: investment-research
+    title: 投资研究
+    line: wire
+    pattern: analysis-workbench@0.4.0
+    priority: normal
+    solution_pack: domains/finance-workbench/model-pack.yaml
+    snapshot_domains: [investment-research]
+    primary_decision_point: finance.analysis_spawn_outcome
+    related_packs: [packs/finance-data/pack.yaml]
+    notes: 复用既有金融与投研解决方案包；当前真实观测 17 条，未过门禁。
+
+  - domain_id: securities-trading
+    title: 证券交易与模拟盘
+    line: wire
+    pattern: transaction-fulfillment@0.4.0
+    priority: normal
+    solution_pack: domains/finance-workbench/model-pack.yaml
+    snapshot_domains: [securities-trading]
+    primary_decision_point: finance.analysis_spawn_outcome
+    related_packs: [packs/finance-data/pack.yaml]
+    notes: 复用既有金融与投研解决方案包；当前真实观测 17 条，未过门禁。
+
+  - domain_id: gov-politics
+    title: 政务与政策
+    line: wire
+    pattern: retrieval-catalog@0.4.0
+    priority: normal
+    solution_pack: domains/gov-politics/model-pack.yaml
+    snapshot_domains: [gov-politics]
+    primary_decision_point: gov-politics.spawn_outcome
+    related_packs: [packs/gov/pack.yaml]
+
+  - domain_id: marketing
+    title: 营销
+    line: wire
+    pattern: analysis-workbench@0.4.0
+    priority: high
+    solution_pack: domains/marketing/model-pack.yaml
+    snapshot_domains: [marketing]
+    extra_abilities: [marketing-collateral]
+    primary_decision_point: marketing.spawn_outcome
+    notes: 优先试点；营销域自身 2 个 Ability + 跨域的宣传物料制作 Ability，真实观测待采集。
+
+  - domain_id: education
+    title: 教育（启材）
+    line: wire
+    pattern: retrieval-catalog@0.4.0
+    priority: high
+    solution_pack: domains/education/model-pack.yaml
+    snapshot_domains: [education]
+    primary_decision_point: education.spawn_outcome
+    notes: 优先试点；覆盖许可目录盯梢、备课与课堂、学习伙伴与辅导 3 个真实 Ability，真实观测待采集。
+
+  - domain_id: facet
+    title: FACET 平台
+    line: facet
+    pattern: surface-entry@0.4.0
+    priority: normal
+    solution_pack: domains/facet/model-pack.yaml
+    snapshot_domains: [facet]
+    primary_decision_point: facet.spawn_outcome
+
+  - domain_id: commitment-market
+    title: 承诺市场
+    line: facet
+    pattern: transaction-fulfillment@0.4.0
+    priority: normal
+    solution_pack: domains/commitment-market/model-pack.yaml
+    snapshot_domains: [commitment-market]
+    primary_decision_point: commitment-market.spawn_outcome
+
+  - domain_id: video-creation
+    title: 视频创作
+    line: constellation
+    pattern: execution-tooling@0.4.0
+    priority: normal
+    solution_pack: domains/video-creation/model-pack.yaml
+    snapshot_domains: [video-creation]
+    primary_decision_point: video-creation.spawn_outcome
+
+  - domain_id: wanxing
+    title: 万星运行面
+    line: constellation
+    pattern: surface-entry@0.4.0
+    priority: normal
+    solution_pack: domains/wanxing/model-pack.yaml
+    snapshot_domains: [wanxing]
+    primary_decision_point: wanxing.spawn_outcome
+
+  - domain_id: yizuo-platform
+    title: 壹座平台
+    line: base
+    pattern: surface-entry@0.4.0
+    priority: normal
+    solution_pack: domains/yizuo-platform/model-pack.yaml
+    snapshot_domains: [yizuo-platform]
+    primary_decision_point: yizuo-platform.spawn_outcome
+
+  - domain_id: erp
+    title: ERP
+    line: erp
+    pattern: transaction-fulfillment@0.4.0
+    priority: high
+    solution_pack: domains/erp/model-pack.yaml
+    snapshot_domains: [erp]
+    primary_decision_point: erp.spawn_outcome
+    related_packs: [packs/erp/pack.yaml]
+    notes: 优先试点；覆盖复式账本内核与对账 Ability，真实观测待采集。
+
+  - domain_id: ecommerce
+    title: 电商
+    line: erp
+    pattern: transaction-fulfillment@0.4.0
+    priority: normal
+    solution_pack: domains/ecommerce/model-pack.yaml
+    snapshot_domains: [ecommerce]
+    primary_decision_point: ecommerce.spawn_outcome
