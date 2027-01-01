@@ -38,6 +38,142 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+_OBSERVED_TEXT_LIMIT = 4000
+_OBSERVED_TOOL_TEXT_LIMIT = 2000
+_OBSERVED_MAX_EVIDENCE = 5
+_OBSERVED_MAX_TURNS = 8
+_OBSERVED_MAX_TOOLS_PER_TURN = 20
+
+
+def _clip_text(value: Any, limit: int) -> tuple[str | None, bool]:
+    """Return (text, truncated) for non-empty strings; None when absent."""
+    if not isinstance(value, str) or not value.strip():
+        return None, False
+    if len(value) <= limit:
+        return value, False
+    return value[:limit], True
+
+
+def _observed_runtime_context(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Bounded runtime evidence attached to observed spawn traces.
+
+    The spawn row from ``bench-obs export-training`` carries the actual task
+    input, executor output/evidence and per-turn transcript/tool events.  They
+    are essential context for semantic decision points (quality cannot be
+    inferred from pass/fail alone) and for models that need to see what the
+    agent actually did.  Keep the context bounded so traces stay diffable; all
+    truncation is explicit via ``observed_runtime.truncated``.
+    """
+    observed: dict[str, Any] = {}
+    truncated = False
+
+    task_input = row.get("task_input")
+    if isinstance(task_input, dict):
+        prompt, cut = _clip_text(task_input.get("prompt"), _OBSERVED_TEXT_LIMIT)
+        if prompt is not None:
+            observed["prompt"] = prompt
+            truncated = truncated or cut
+        acceptance = task_input.get("acceptance")
+        if acceptance not in (None, [], {}):
+            observed["acceptance"] = acceptance
+
+    runtime = row.get("runtime")
+    if isinstance(runtime, dict):
+        pack = runtime.get("pack")
+        if isinstance(pack, dict):
+            observed["pack"] = {
+                key: pack.get(key)
+                for key in ("id", "name", "role", "version")
+                if pack.get(key) is not None
+            }
+        if "prompt" not in observed:
+            prompt, cut = _clip_text(runtime.get("promptText") or runtime.get("prompt_text"), _OBSERVED_TEXT_LIMIT)
+            if prompt is not None:
+                observed["prompt"] = prompt
+                truncated = truncated or cut
+
+    evidence_blob = row.get("execution_evidence")
+    evidence_items: list[dict[str, Any]] = []
+    if isinstance(evidence_blob, dict):
+        raw_evidence = evidence_blob.get("evidence")
+        if isinstance(raw_evidence, list):
+            for item in raw_evidence[-_OBSERVED_MAX_EVIDENCE:]:
+                if not isinstance(item, dict):
+                    continue
+                record: dict[str, Any] = {}
+                for key in (
+                    "kind",
+                    "executor",
+                    "success",
+                    "failure_class",
+                    "verdict_outcome",
+                    "verdict_failed_ids",
+                    "verdict_unknown_ids",
+                    "at",
+                    "source_fact_id",
+                ):
+                    if key in item and item[key] is not None:
+                        record[key] = item[key]
+                for key in ("output", "error"):
+                    text, cut = _clip_text(item.get(key), _OBSERVED_TEXT_LIMIT)
+                    if text is not None:
+                        record[key] = text
+                        truncated = truncated or cut
+                if record:
+                    evidence_items.append(record)
+        if evidence_items:
+            observed["evidence"] = evidence_items
+            observed["evidence_status"] = evidence_blob.get("status")
+
+    transcript = row.get("execution_transcript")
+    turns: list[dict[str, Any]] = []
+    if isinstance(transcript, dict):
+        entries = transcript.get("entries")
+        if isinstance(entries, list):
+            for entry in entries[-_OBSERVED_MAX_TURNS:]:
+                if not isinstance(entry, dict):
+                    continue
+                turn: dict[str, Any] = {}
+                for key in ("turn_index", "tool_event_count"):
+                    if isinstance(entry.get(key), int) and not isinstance(entry.get(key), bool):
+                        turn[key] = entry[key]
+                for key in ("prompt", "response", "stop_reason", "error"):
+                    text, cut = _clip_text(entry.get(key), _OBSERVED_TEXT_LIMIT)
+                    if text is not None:
+                        turn[key] = text
+                        truncated = truncated or cut
+                tools: list[dict[str, Any]] = []
+                raw_tools = entry.get("tool_events")
+                if isinstance(raw_tools, list):
+                    for tool in raw_tools[:_OBSERVED_MAX_TOOLS_PER_TURN]:
+                        if not isinstance(tool, dict):
+                            continue
+                        tool_record: dict[str, Any] = {}
+                        for key in ("type", "tool_name", "is_error", "call_id"):
+                            if tool.get(key) is not None:
+                                tool_record[key] = tool.get(key)
+                        for key in ("arguments", "result_text", "error"):
+                            text, cut = _clip_text(tool.get(key), _OBSERVED_TOOL_TEXT_LIMIT)
+                            if text is not None:
+                                tool_record[key] = text
+                                truncated = truncated or cut
+                        if tool_record:
+                            tools.append(tool_record)
+                if tools:
+                    turn["tool_events"] = tools
+                if turn:
+                    turns.append(turn)
+        if turns:
+            observed["turns"] = turns
+            observed["transcript_status"] = transcript.get("status")
+
+    if not observed:
+        return None
+    if truncated:
+        observed["truncated"] = True
+    return observed
+
+
 def _number_or_none(value: Any) -> float | None:
     """Extract a numeric metric; tolerate ``{"amount": .., "currency": ..}``."""
     if isinstance(value, bool) or value is None:
@@ -176,6 +312,25 @@ def build_spawn_traces(
         is_team = len(abilities) >= 2
         candidate_kind = "team_config" if is_team else "ability_config"
         action = "execute_team" if is_team else "execute_ability"
+        context: dict[str, Any] = {
+            "task": {
+                "id": task_id,
+                "title": task.get("title"),
+                "packRef": task.get("packRef"),
+                "roleId": task.get("roleId"),
+            },
+            "abilities": abilities,
+            "ability_count": len(abilities),
+            "ability_domains": row.get("ability_domains") or [],
+            "ability_lineage_families": row.get("ability_lineage_families") or [],
+            "ability_set_digest": row.get("ability_set_digest"),
+            "harness": row.get("harness"),
+            "mode": row.get("mode"),
+            "agent_id": row.get("agent_id"),
+        }
+        observed_runtime = _observed_runtime_context(row)
+        if observed_runtime is not None:
+            context["observed_runtime"] = observed_runtime
         trace = {
             "schema": DECISION_TRACE_SCHEMA,
             "decision_id": f"{decision_point}:{execution_id}",
@@ -187,22 +342,7 @@ def build_spawn_traces(
             "occurred_at": str(row.get("created_at") or outcome.get("latest_at") or "unknown"),
             "policy_version": "observed-working-configuration.v1",
             "model_version": row.get("model") if isinstance(row.get("model"), str) else None,
-            "context": {
-                "task": {
-                    "id": task_id,
-                    "title": task.get("title"),
-                    "packRef": task.get("packRef"),
-                    "roleId": task.get("roleId"),
-                },
-                "abilities": abilities,
-                "ability_count": len(abilities),
-                "ability_domains": row.get("ability_domains") or [],
-                "ability_lineage_families": row.get("ability_lineage_families") or [],
-                "ability_set_digest": row.get("ability_set_digest"),
-                "harness": row.get("harness"),
-                "mode": row.get("mode"),
-                "agent_id": row.get("agent_id"),
-            },
+            "context": context,
             "candidates": [
                 {
                     "candidate_id": "observed_config",

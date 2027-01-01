@@ -17,6 +17,7 @@ from src.bench.model_flywheel.contracts import (
 )
 from src.bench.model_flywheel.legal_exporter import load_domain_pack, read_jsonl
 from src.bench.model_flywheel.spawn_exporter import (
+    build_spawn_traces,
     export_spawn_pack,
     select_spawn_decision_point,
 )
@@ -348,3 +349,70 @@ def test_collect_spawn_cli_end_to_end(tmp_path):
     assert payload["datasets"][0]["ready"] is False
     assert payload["ability_cards"]["written"] == 1
     assert len(payload["ability_cards"]["missing"]) == 18
+
+def test_spawn_trace_carries_bounded_runtime_context():
+    pack = load_domain_pack(FINANCE_PACK)
+    row = _spawn("exec-runtime-ctx", "passed", abilities=[RESEARCH])
+    row["task_input"] = {
+        "status": "available",
+        "prompt": "分析某公司 2026Q3 收入质量",
+        "acceptance": [{"id": "out", "kind": "output-contains", "expect": "fake acp ok"}],
+    }
+    row["runtime"] = {
+        "pack": {"id": "commercial-analysis", "name": "商业分析", "role": "analyst", "version": "0.1.0"}
+    }
+    row["execution_evidence"] = {
+        "status": "available",
+        "evidence": [
+            {
+                "kind": "harness",
+                "executor": "acp",
+                "success": True,
+                "verdict_outcome": "pass",
+                "output": "fake acp ok",
+                "source_fact_id": "work:record:1",
+            }
+        ],
+    }
+    row["execution_transcript"] = {
+        "status": "available",
+        "entries": [
+            {
+                "turn_index": 1,
+                "prompt": "分析某公司 2026Q3 收入质量",
+                "response": "fake acp ok",
+                "stop_reason": "end_turn",
+                "tool_event_count": 2,
+                "tool_events": [
+                    {"type": "tool_call", "tool_name": "读取文件内容"},
+                    {
+                        "type": "tool_result",
+                        "tool_name": "读取文件内容",
+                        "is_error": False,
+                        "result_text": "ABILITY-TOOL-OK-TOKEN-8421",
+                    },
+                ],
+            }
+        ],
+    }
+    traces, _ = build_spawn_traces(pack, [row], decision_point="finance.analysis_spawn_outcome")
+    assert len(traces) == 1
+    validate_decision_trace(traces[0])
+    observed = traces[0]["context"]["observed_runtime"]
+    assert observed["prompt"] == "分析某公司 2026Q3 收入质量"
+    assert observed["pack"]["id"] == "commercial-analysis"
+    assert observed["evidence"][0]["output"] == "fake acp ok"
+    assert observed["turns"][0]["response"] == "fake acp ok"
+    assert observed["turns"][0]["tool_events"][1]["result_text"] == "ABILITY-TOOL-OK-TOKEN-8421"
+    assert "truncated" not in observed
+
+    long_row = _spawn("exec-runtime-long", "passed", abilities=[RESEARCH])
+    long_row["execution_evidence"] = {
+        "status": "available",
+        "evidence": [{"kind": "harness", "output": "x" * 5000}],
+    }
+    long_traces, _ = build_spawn_traces(pack, [long_row], decision_point="finance.analysis_spawn_outcome")
+    long_observed = long_traces[0]["context"]["observed_runtime"]
+    assert len(long_observed["evidence"][0]["output"]) == 4000
+    assert long_observed["truncated"] is True
+
