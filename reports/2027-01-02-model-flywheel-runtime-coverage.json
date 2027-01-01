@@ -1,0 +1,904 @@
+{
+  "catalog": "domains/flywheel-catalog.yaml",
+  "catalog_version": "0.1.0",
+  "created_at": "2027-01-01T21:57:56Z",
+  "domains": [
+    {
+      "abilities": {
+        "pack": 8,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 8,
+        "snapshot_covered": 7,
+        "snapshot_domain": 8,
+        "snapshot_missing": [
+          "policy-interpretation"
+        ]
+      },
+      "domain_id": "serious-text",
+      "error": null,
+      "gaps": [
+        "snapshot_abilities_missing_from_pack:1"
+      ],
+      "line": "lex",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 2 < 200",
+          "label_class_below_minimum: passed=1 < 20",
+          "label_class_below_minimum: failed=1 < 20"
+        ],
+        "decision_point": "legal.contract_review_spawn",
+        "label_counts": {
+          "failed": 1,
+          "passed": 1
+        },
+        "ready": false,
+        "record_count": 2,
+        "split_counts": {
+          "calibration": 2
+        },
+        "stats": {
+          "matched": 2,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1221,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "retrieval-catalog@0.4.0",
+      "primary_decision_point": "legal.contract_review_spawn",
+      "priority": "normal",
+      "related_packs": [
+        "packs/legal/pack.yaml",
+        "packs/text-retrieval/pack.yaml"
+      ],
+      "solution_pack": "domains/law-workbench/model-pack.yaml",
+      "state": "observed_unready",
+      "title": "法律与严肃文本"
+    },
+    {
+      "abilities": {
+        "pack": 8,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 8,
+        "snapshot_covered": 0,
+        "snapshot_domain": 5,
+        "snapshot_missing": [
+          "batch-review",
+          "deliverable-export",
+          "matter-workspace",
+          "review-table-provenance",
+          "vertical-packs"
+        ]
+      },
+      "domain_id": "law-workbench",
+      "error": null,
+      "gaps": [
+        "snapshot_abilities_missing_from_pack:5"
+      ],
+      "line": "lex",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 2 < 200",
+          "label_class_below_minimum: passed=1 < 20",
+          "label_class_below_minimum: failed=1 < 20"
+        ],
+        "decision_point": "legal.contract_review_spawn",
+        "label_counts": {
+          "failed": 1,
+          "passed": 1
+        },
+        "ready": false,
+        "record_count": 2,
+        "split_counts": {
+          "calibration": 2
+        },
+        "stats": {
+          "matched": 2,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1221,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "analysis-workbench@0.4.0",
+      "primary_decision_point": "legal.contract_review_spawn",
+      "priority": "normal",
+      "related_packs": [
+        "packs/legal/pack.yaml"
+      ],
+      "solution_pack": "domains/law-workbench/model-pack.yaml",
+      "state": "observed_unready",
+      "title": "法律工作台"
+    },
+    {
+      "abilities": {
+        "pack": 2,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 2,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "data-ontology",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "lex",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "data-ontology.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "analysis-workbench@0.4.0",
+      "primary_decision_point": "data-ontology.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [
+        "packs/kg-gate/pack.yaml"
+      ],
+      "solution_pack": "domains/data-ontology/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "数据本体与知识图谱"
+    },
+    {
+      "abilities": {
+        "pack": 2,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 2,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "serious-social",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "lex",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "serious-social.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "surface-entry@0.4.0",
+      "primary_decision_point": "serious-social.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/serious-social/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "智语与严肃社交"
+    },
+    {
+      "abilities": {
+        "pack": 1,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 1,
+        "snapshot_covered": 1,
+        "snapshot_domain": 1,
+        "snapshot_missing": []
+      },
+      "domain_id": "bench",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "lex",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "bench.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "analysis-workbench@0.4.0",
+      "primary_decision_point": "bench.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/bench/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "评测基准"
+    },
+    {
+      "abilities": {
+        "pack": 19,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 19,
+        "snapshot_covered": 13,
+        "snapshot_domain": 13,
+        "snapshot_missing": []
+      },
+      "domain_id": "investment-research",
+      "error": null,
+      "gaps": [],
+      "line": "wire",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 17 < 200",
+          "label_class_below_minimum: passed=10 < 20",
+          "label_class_below_minimum: failed=7 < 20"
+        ],
+        "decision_point": "finance.analysis_spawn_outcome",
+        "label_counts": {
+          "failed": 7,
+          "passed": 10
+        },
+        "ready": false,
+        "record_count": 17,
+        "split_counts": {
+          "test": 2,
+          "train": 14,
+          "validation": 1
+        },
+        "stats": {
+          "matched": 21,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1202,
+          "skipped_unlabeled": 4
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "analysis-workbench@0.4.0",
+      "primary_decision_point": "finance.analysis_spawn_outcome",
+      "priority": "normal",
+      "related_packs": [
+        "packs/finance-data/pack.yaml"
+      ],
+      "solution_pack": "domains/finance-workbench/model-pack.yaml",
+      "state": "observed_unready",
+      "title": "投资研究"
+    },
+    {
+      "abilities": {
+        "pack": 19,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 19,
+        "snapshot_covered": 3,
+        "snapshot_domain": 5,
+        "snapshot_missing": [
+          "paper-trading-core",
+          "quant-compute-core"
+        ]
+      },
+      "domain_id": "securities-trading",
+      "error": null,
+      "gaps": [
+        "snapshot_abilities_missing_from_pack:2"
+      ],
+      "line": "wire",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 17 < 200",
+          "label_class_below_minimum: passed=10 < 20",
+          "label_class_below_minimum: failed=7 < 20"
+        ],
+        "decision_point": "finance.analysis_spawn_outcome",
+        "label_counts": {
+          "failed": 7,
+          "passed": 10
+        },
+        "ready": false,
+        "record_count": 17,
+        "split_counts": {
+          "test": 2,
+          "train": 14,
+          "validation": 1
+        },
+        "stats": {
+          "matched": 21,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1202,
+          "skipped_unlabeled": 4
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "transaction-fulfillment@0.4.0",
+      "primary_decision_point": "finance.analysis_spawn_outcome",
+      "priority": "normal",
+      "related_packs": [
+        "packs/finance-data/pack.yaml"
+      ],
+      "solution_pack": "domains/finance-workbench/model-pack.yaml",
+      "state": "observed_unready",
+      "title": "证券交易与模拟盘"
+    },
+    {
+      "abilities": {
+        "pack": 2,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 2,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "gov-politics",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "wire",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "gov-politics.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "retrieval-catalog@0.4.0",
+      "primary_decision_point": "gov-politics.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [
+        "packs/gov/pack.yaml"
+      ],
+      "solution_pack": "domains/gov-politics/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "政务与政策"
+    },
+    {
+      "abilities": {
+        "pack": 3,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 3,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "marketing",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "wire",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "marketing.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "analysis-workbench@0.4.0",
+      "primary_decision_point": "marketing.spawn_outcome",
+      "priority": "high",
+      "related_packs": [],
+      "solution_pack": "domains/marketing/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "营销"
+    },
+    {
+      "abilities": {
+        "pack": 3,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 3,
+        "snapshot_covered": 3,
+        "snapshot_domain": 3,
+        "snapshot_missing": []
+      },
+      "domain_id": "education",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "wire",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "education.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "retrieval-catalog@0.4.0",
+      "primary_decision_point": "education.spawn_outcome",
+      "priority": "high",
+      "related_packs": [],
+      "solution_pack": "domains/education/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "教育（启材）"
+    },
+    {
+      "abilities": {
+        "pack": 6,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 6,
+        "snapshot_covered": 6,
+        "snapshot_domain": 6,
+        "snapshot_missing": []
+      },
+      "domain_id": "facet",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "facet",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "facet.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "surface-entry@0.4.0",
+      "primary_decision_point": "facet.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/facet/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "FACET 平台"
+    },
+    {
+      "abilities": {
+        "pack": 2,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 2,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "commitment-market",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "facet",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "commitment-market.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "transaction-fulfillment@0.4.0",
+      "primary_decision_point": "commitment-market.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/commitment-market/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "承诺市场"
+    },
+    {
+      "abilities": {
+        "pack": 3,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 3,
+        "snapshot_covered": 3,
+        "snapshot_domain": 3,
+        "snapshot_missing": []
+      },
+      "domain_id": "video-creation",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "constellation",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "video-creation.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "execution-tooling@0.4.0",
+      "primary_decision_point": "video-creation.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/video-creation/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "视频创作"
+    },
+    {
+      "abilities": {
+        "pack": 2,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 2,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "wanxing",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "constellation",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "wanxing.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "surface-entry@0.4.0",
+      "primary_decision_point": "wanxing.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/wanxing/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "万星运行面"
+    },
+    {
+      "abilities": {
+        "pack": 2,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 2,
+        "snapshot_covered": 2,
+        "snapshot_domain": 2,
+        "snapshot_missing": []
+      },
+      "domain_id": "yizuo-platform",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "base",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "yizuo-platform.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "surface-entry@0.4.0",
+      "primary_decision_point": "yizuo-platform.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/yizuo-platform/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "壹座平台"
+    },
+    {
+      "abilities": {
+        "pack": 1,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 1,
+        "snapshot_covered": 1,
+        "snapshot_domain": 1,
+        "snapshot_missing": []
+      },
+      "domain_id": "erp",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "erp",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "erp.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "pilot",
+      "pack_valid": true,
+      "pattern": "transaction-fulfillment@0.4.0",
+      "primary_decision_point": "erp.spawn_outcome",
+      "priority": "high",
+      "related_packs": [
+        "packs/erp/pack.yaml"
+      ],
+      "solution_pack": "domains/erp/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "ERP"
+    },
+    {
+      "abilities": {
+        "pack": 1,
+        "pack_missing_from_snapshots": [],
+        "pack_snapshot_covered": 1,
+        "snapshot_covered": 1,
+        "snapshot_domain": 1,
+        "snapshot_missing": []
+      },
+      "domain_id": "ecommerce",
+      "error": null,
+      "gaps": [
+        "no_labeled_observations"
+      ],
+      "line": "erp",
+      "observed": {
+        "blocking_reasons": [
+          "sample_count_below_minimum: 0 < 200",
+          "label_class_below_minimum: passed=0 < 20",
+          "label_class_below_minimum: failed=0 < 20"
+        ],
+        "decision_point": "ecommerce.spawn_outcome",
+        "label_counts": {},
+        "ready": false,
+        "record_count": 0,
+        "split_counts": {},
+        "stats": {
+          "matched": 0,
+          "scanned": 1223,
+          "skipped_below_min_ability_count": 0,
+          "skipped_duplicate": 0,
+          "skipped_not_domain": 1223,
+          "skipped_unlabeled": 0
+        }
+      },
+      "pack_status": "draft",
+      "pack_valid": true,
+      "pattern": "transaction-fulfillment@0.4.0",
+      "primary_decision_point": "ecommerce.spawn_outcome",
+      "priority": "normal",
+      "related_packs": [],
+      "solution_pack": "domains/ecommerce/model-pack.yaml",
+      "state": "scaffolded",
+      "title": "电商"
+    }
+  ],
+  "inputs": [
+    {
+      "ability_snapshots": 102,
+      "export_dir": "/Users/chengsishi/finddata/obs-training-exports/2027-01-02-ability-runtime",
+      "spawn_executions": 1223,
+      "spawn_executions_raw": 1223
+    }
+  ],
+  "pattern_map_version": "0.2.0",
+  "schema": "domain_flywheel_coverage.v1",
+  "summary": {
+    "by_pattern": {
+      "analysis-workbench": {
+        "domain_ids": [
+          "law-workbench",
+          "data-ontology",
+          "bench",
+          "investment-research",
+          "marketing"
+        ],
+        "domains": 5,
+        "observed_ready": 0,
+        "observed_unready": 2,
+        "scaffolded": 3
+      },
+      "execution-tooling": {
+        "domain_ids": [
+          "video-creation"
+        ],
+        "domains": 1,
+        "observed_ready": 0,
+        "observed_unready": 0,
+        "scaffolded": 1
+      },
+      "retrieval-catalog": {
+        "domain_ids": [
+          "serious-text",
+          "gov-politics",
+          "education"
+        ],
+        "domains": 3,
+        "observed_ready": 0,
+        "observed_unready": 1,
+        "scaffolded": 2
+      },
+      "surface-entry": {
+        "domain_ids": [
+          "serious-social",
+          "facet",
+          "wanxing",
+          "yizuo-platform"
+        ],
+        "domains": 4,
+        "observed_ready": 0,
+        "observed_unready": 0,
+        "scaffolded": 4
+      },
+      "transaction-fulfillment": {
+        "domain_ids": [
+          "securities-trading",
+          "commitment-market",
+          "erp",
+          "ecommerce"
+        ],
+        "domains": 4,
+        "observed_ready": 0,
+        "observed_unready": 1,
+        "scaffolded": 3
+      }
+    },
+    "by_state": {
+      "observed_unready": 4,
+      "scaffolded": 13
+    },
+    "domains_total": 17,
+    "observed_domains": 4,
+    "pack_valid_domains": 17,
+    "priority_high": [
+      "marketing",
+      "education",
+      "erp"
+    ],
+    "ready_domains": 0
+  }
+}

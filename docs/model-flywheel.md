@@ -319,6 +319,12 @@ python scripts/model_flywheel.py audit-coverage \
 
 下一步若要让某领域从 `scaffolded` 变为真实可用：按该领域真实业务接入 FACET spawn 观测或专家标注，补足 200 样本 / 每类 20 样本门禁；pattern 语义决策点的确定性验证器已于 2027-01-02 补齐并激活，数据侧接入见 `docs/model-flywheel-labeling.md`；`audit-coverage` 会按真实导出重算状态，不能靠改 YAML 声明“已覆盖”。客户个人/领域模型在同一 pack 上只增加租户私有校准、私有 adapter 或私有决策头，不跨租户共享原始数据。
 
+### 7.3.1 2027-01-02 运行时自动采集复核
+
+运行时自动观测链路已修复并实跑：本机小时级 `cloud.finddata.bench-obs-collect` 此前因 work transcript JSON 中含 NUL 字符导致 `collect-work` 插入 jsonb 失败（退出 1）；修复后完整采集脚本退出 0，`collect-work` 健康状态 ok。用 `bench_obs.py export-training --from 2026-12-03 --to 2027-01-02` 导出 1223 条 spawn 执行（outcome：failed 716 / done 194 / passed 66 / unavailable 232 / forced_closed 14 / ci_pending_skipped 1）与 102 张 Ability 快照；其中 25 条单 Ability、3 条多 Ability 进入能力训练样本，其余 1195 条未挂 Ability（ability_count=0），不进入能力训练集。新覆盖报告 `reports/2027-01-02-model-flywheel-runtime-coverage.json/.md` 仍为 4 observed_unready / 13 scaffolded / 0 ready（法律 2 条、金融 17 条，均未达 200 样本/每类 20 样本门禁）。
+
+这说明：主 `spawn_outcome` 标签本来就由 `facet.work_record.work_verdict` 在运行时自动产生，不依赖人工标注，也不应等人工标注；当前真正的缺口是 (1) 带 Ability 挂载的真实执行量只有 28 条，(2) pattern 语义质量决策点需要把运行上下文（输出、工具调用与证据）带入导出，才能由确定性验证器自动初判，专家只复核分歧样本。
+
 ### 7.4 语义决策点标注采集：`collect-labeled`（2027-01-01）
 
 `spawn_outcome` 可以靠 FACET 运行观测自动积累，但 pattern 级语义决策点（如 `education.retrieval_grounding_verdict`、`erp.transaction_reconciliation_verdict`、`marketing.analysis_claim_verdict`）必须由带证据的专家标注提供真值。`src/bench/model_flywheel/labeled_exporter.py` 提供统一的 `collect-labeled` 导出器，所有 `source_kind=labeled_examples` 决策点共用，不再逐领域写 importer：
