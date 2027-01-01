@@ -325,7 +325,7 @@ python scripts/model_flywheel.py audit-coverage \
 
 这说明：主 `spawn_outcome` 标签本来就由 `facet.work_record.work_verdict` 在运行时自动产生，不依赖人工标注，也不应等人工标注；当前真正的缺口是 (1) 带 Ability 挂载的真实执行量只有 28 条，(2) pattern 语义质量决策点需要把运行上下文（输出、工具调用与证据）带入导出，才能由确定性验证器自动初判，专家只复核分歧样本。
 
-`spawn_exporter.build_spawn_traces` 已把运行时证据写入每条 trace 的 `context.observed_runtime`（有界结构，避免 trace 膨胀）：包括 `task_input` 的 prompt/acceptance、`runtime.pack`、`execution_evidence` 的 executor 输出/错误/验收失败项，以及 `execution_transcript` 的逐轮 prompt/response/tool_events（单段文本 4000 字、工具结果 2000 字、最多 5 条 evidence / 8 轮 / 每轮 20 个工具事件，发生截断时显式 `truncated=true`）。2027-01-02 真实导出上 `finance-workbench` 17/17 条 spawn trace 均带 `observed_runtime`，其中 14 条带逐轮 transcript；语义验证器与下游语义特征可直接消费这些真实输出与工具调用证据。
+`spawn_exporter.build_spawn_traces` 已把运行时证据写入每条 trace 的 `context.observed_runtime`（有界结构，避免 trace 膨胀）：包括 `task_input` 的 prompt/acceptance、`runtime.pack`、`execution_evidence` 的 executor 输出/错误/验收失败项，以及 `execution_transcript` 的逐轮 prompt/response/tool_events（单段文本 4000 字、工具结果 2000 字、最多 5 条 evidence / 8 轮 / 每轮 20 个工具事件，发生截断时显式 `truncated=true`）。2027-01-02 真实导出上 `finance-workbench` 17/17 条 spawn trace 均带 `observed_runtime`，其中 14 条带逐轮 transcript；下游语义验证器可基于这些证据构造判定上下文，模型训练也可使用这些真实输出与工具调用特征。
 
 ### 7.4 语义决策点标注采集：`collect-labeled`（2027-01-01）
 

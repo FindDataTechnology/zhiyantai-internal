@@ -7,6 +7,8 @@ traces + dataset manifest.
 
 No rejected candidates are fabricated: historical observations only contain
 the selected configuration, so ``candidate_set_complete`` stays ``false``.
+Observed runtime evidence (prompt/acceptance, executor output, transcript and
+tool events) is carried in a bounded ``context.observed_runtime`` block.
 """
 
 from __future__ import annotations
