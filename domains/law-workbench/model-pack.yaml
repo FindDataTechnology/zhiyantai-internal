@@ -1,0 +1,165 @@
+schema: domain_pack.v1
+domain_id: law-workbench
+version: 0.1.0
+title: 法律工作台领域模型包
+description: 法律工作台的首个 Domain Model Pack 试点，统一 Ability 契约、法律决策点、标注来源、验证器、模型配方与评测切片。
+status: pilot
+
+ontology_ref:
+  layer: domain
+  path: domains/law-workbench/pattern-modules/analysis-workbench/contract.mjs
+
+data_policy:
+  sensitivity: high
+  tenant_isolation: true
+  license_policy: 仅使用仓内授权数据、经许可证闸门放行的开源语料、客户租户内授权数据；禁止把客户私密法律数据跨租户混入公共训练集。
+  label_sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    - facet.work_record.work_verdict
+  label_ground_truth_rules:
+    - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评与未复核的弱标签不得伪装成人工真值。
+    - 训练前必须检查输入上下文不包含 verdict、reasoning、outcome 等标签泄漏字段。
+    - 按任务/条款分组切分 train/calibration/validation/test，并保留冻结的 held-out 评测集。
+
+abilities:
+  - ability_id: legal-research
+    version: 1.2.0
+    digest: f6eec2d1aa9cb9999b551c144dfdf9afe49548be32aef5979a87b186ab694c1d
+    role: 法律检索与效力核查
+  - ability_id: contract-review
+    version: 1.0.0
+    digest: 7f34de03c87519f47e06b0fe62e636c21935f0d47bb939f78c5b2cb6299e1cf8
+    role: 合同审查
+  - ability_id: legal-kg-citation-trace
+    version: 1.0.0
+    digest: da54be7c606b0f5820cd00fe6a31eb51c2faf105ac3774394c4389c57a514a78
+    role: 法律知识图谱引证追溯
+  - ability_id: litigation-docs
+    version: 1.0.0
+    digest: 5d05d53bbe5ad3beae4a5d6e097da9fb7b3806de26d41cf0da882b1c4fa1fb4c
+    role: 诉讼文书与证据整理
+  - ability_id: civil-litigation
+    version: 1.0.0
+    digest: db30ee90f9177efdcd5b686efabe33069d7c621987a6c75e7e8bf69d20ce19ba
+    role: 民事诉讼九步分析
+  - ability_id: criminal-defense
+    version: 1.0.0
+    digest: 5e57d48065b6b212b23d12febf7372b1f5d268e9300baaca4ae6ffaa622f4f2d
+    role: 刑事辩护分析
+  - ability_id: labor-compensation
+    version: 1.0.0
+    digest: 7c95ca4fd106ea5c4f55856398885788a48b956976d1d8f5ef76844fa3de7e73
+    role: 劳动争议与赔偿计算
+  - ability_id: legal-selfhelp
+    version: 1.0.0
+    digest: 288f56fdaeb8e1aad8f14547089a4a1872076ce46af72a30fc119577593e30b6
+    role: 法律自助
+
+task_taxonomy:
+  - id: contract_review
+    title: 合同审查
+    description: 对合同条款进行合规性、风险与缺失条款审查，输出带依据的判定与修改建议。
+  - id: legal_research
+    title: 法律检索与效力核查
+    description: 检索法律规范、案例与效力状态，形成可追溯的检索结论。
+  - id: contract_review_team
+    title: 多能力合同审查团队
+    description: 组合法律检索与合同审查等能力完成端到端法律审查任务。
+  - id: litigation_support
+    title: 诉讼支持
+    description: 围绕民事、刑事与劳动案件进行材料整理、计算与文书辅助。
+
+decision_points:
+  - id: legal.contract_clause_verdict
+    title: 合同条款判定
+    question: 给定合同条款、法律依据与审查规则，该条款应判 pass 还是 fail？
+    action_space: [pass, fail]
+    labels: [pass, fail]
+    positive_label: pass
+    label_policy:
+      sources: [human, ai_reviewer, machine_self_eval]
+      requires_evidence: true
+      adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；标注来源和 tier 必须随样本保留。
+    feature_groups: [clause_text, legal_base, contract_type, rubric, citation_requirement]
+    verifier_refs: [quadruple-schema-validation, legal-citation-nonempty, leakage-reground-check]
+    instrumentation_status: active
+    min_labeled_samples: 200
+    min_per_class: 20
+    evaluation:
+      primary_metric: cost_sensitive_recall_at_precision
+      release_gate:
+        require_frozen_held_out: true
+        require_calibration: true
+        require_abstain_policy: true
+  - id: legal.contract_review_spawn
+    title: 多能力合同审查团队结果
+    question: 给定法律多能力团队配置，该次团队执行是否通过验收？
+    action_space: [passed, failed]
+    labels: [passed, failed]
+    positive_label: passed
+    label_policy:
+      sources: [facet.work_record.work_verdict]
+      requires_evidence: true
+      adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签，不以 done 或模型自述替代 passed。
+    feature_groups: [task, abilities, ability_set_digest, team_composition, harness, runtime]
+    verifier_refs: [spawn-execution-outcome, facet-spawn-outcome-evidence]
+    instrumentation_status: active
+    min_labeled_samples: 200
+    min_per_class: 20
+    evaluation:
+      primary_metric: failure_recall_at_safe_coverage
+      release_gate:
+        require_frozen_held_out: true
+        require_candidate_sets: true
+        require_calibration: true
+
+verifiers:
+  - id: quadruple-schema-validation
+    kind: schema
+    description: 校验法律判定四元组（legal_base、clause_text、verdict、reasoning）字段完整且引用非空。
+  - id: legal-citation-nonempty
+    kind: rule
+    description: 每个 pass/fail 判定必须至少带一条法律或规则引用依据。
+  - id: leakage-reground-check
+    kind: leakage_check
+    description: 检查条款正文与推理文本的近重复/输入泄漏，防止标签泄漏进特征。
+  - id: spawn-execution-outcome
+    kind: runtime
+    description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict。
+  - id: facet-spawn-outcome-evidence
+    kind: evidence
+    description: 通过 spawn_execution/task 证据引用回溯验收记录。
+
+model_recipes:
+  - id: legal-judge-c-qwen-lora
+    target_decision_points: [legal.contract_clause_verdict]
+    model_family: llm_lora
+    training_ref: scripts/finetune/train_sft.py
+    evaluation_ref: 微调说明.md
+    description: 已有法律 judge_c Qwen LoRA 微调实验配方，用于条款判定/理由生成候选；上线前需按当前标签策略重评。
+  - id: legal-judge-c-cpu-logreg
+    target_decision_points: [legal.contract_clause_verdict]
+    model_family: linear
+    training_ref: scripts/finetune/trainer_cpu_logreg.py
+    evaluation_ref: scripts/finetune/evaluator_cpu_logreg.py
+    description: CPU 可复现逻辑回归基线，用于快速校准和对比领域微调模型。
+  - id: legal-contract-review-spawn-outcome
+    target_decision_points: [legal.contract_review_spawn]
+    model_family: linear
+    training_ref: src/bench/obs/decision_model.py
+    evaluation_ref: docs/model-training-decision-model.md
+    description: 复用 bench-obs 决策模型基线的团队结果预测配方，样本达标前仅作实验性基线。
+
+evaluation:
+  frozen_eval_required: true
+  slices: [contract_type, label_source, reviewer, jurisdiction]
+  release_gates:
+    - 必须存在冻结 held-out 测试集，禁止用训练样本回评。
+    - 必须报告按类召回、校准误差、abstain 覆盖率和按切片表现，不能只看总体准确率。
+    - 失败/风险类样本不足或数据门禁未通过时，模型只能 shadow，不得自动放行。
+
+provenance:
+  source: docs/finetune-data.md; 微调说明.md; docs/model-training-decision-model.md; bench-obs export 2026-12-30-ability-v28-sprint-obs
+  updated_at: '2027-01-01'
