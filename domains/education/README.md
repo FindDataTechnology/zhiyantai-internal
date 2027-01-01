@@ -35,6 +35,11 @@ python scripts/model_flywheel.py collect-spawn \
 python scripts/model_flywheel.py generate-synthetic \
   --pack domains/education/model-pack.yaml \
   --out /path/to/synthetic-fixture --records 600
+python scripts/model_flywheel.py collect-labeled \
+  --pack domains/education/model-pack.yaml \
+  --decision-point education.retrieval_grounding_verdict \
+  --input /path/to/labeled-examples.jsonl \
+  --out /path/to/labeled-export
 ```
 
 ## 边界

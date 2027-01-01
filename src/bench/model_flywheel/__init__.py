@@ -23,6 +23,13 @@ from .domain_scaffold import (
     scaffold_catalog,
 )
 
+from .labeled_exporter import (
+    LABELED_EXPORT_SCHEMA,
+    build_labeled_traces,
+    export_labeled_pack,
+    select_labeled_decision_point,
+)
+
 from .spawn_exporter import (
     build_spawn_traces,
     export_spawn_pack,
@@ -63,6 +70,10 @@ __all__ = [
     "audit_coverage",
     "load_flywheel_catalog",
     "scaffold_catalog",
+    "LABELED_EXPORT_SCHEMA",
+    "build_labeled_traces",
+    "export_labeled_pack",
+    "select_labeled_decision_point",
     "FEATURE_VERSION",
     "build_spawn_traces",
     "export_spawn_pack",

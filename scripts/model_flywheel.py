@@ -11,6 +11,10 @@ Examples:
       --pack domains/finance-workbench/model-pack.yaml \
       --export-dir /path/to/ability-v28 \
       --out /path/to/2027-01-01-finance-workbench-pack-v1
+  python scripts/model_flywheel.py collect-labeled \
+      --pack domains/education/model-pack.yaml \
+      --decision-point education.retrieval_grounding_verdict \
+      --input /path/to/edu_labeled_gold.jsonl --out /path/to/edu-labeled-export
   python scripts/model_flywheel.py validate-manifest --manifest /path/to/dataset_manifest.json
   python scripts/model_flywheel.py generate-synthetic \
       --pack domains/finance-workbench/model-pack.yaml \
@@ -44,6 +48,7 @@ from src.bench.model_flywheel.contracts import (  # noqa: E402
     validate_domain_pack,
 )
 from src.bench.model_flywheel.domain_scaffold import audit_coverage, scaffold_catalog  # noqa: E402
+from src.bench.model_flywheel.labeled_exporter import export_labeled_pack  # noqa: E402
 from src.bench.model_flywheel.legal_exporter import (  # noqa: E402
     DEFAULT_SPLIT_SEED,
     ModelFlywheelExportError,
@@ -102,6 +107,19 @@ def cmd_collect_spawn(args: argparse.Namespace) -> int:
     summary = export_spawn_pack(
         Path(args.pack),
         export_dirs[0] if len(export_dirs) == 1 else export_dirs,
+        Path(args.out),
+        decision_point=args.decision_point,
+        seed=args.seed,
+        version=args.version,
+    )
+    _emit(summary)
+    return 0
+
+
+def cmd_collect_labeled(args: argparse.Namespace) -> int:
+    summary = export_labeled_pack(
+        Path(args.pack),
+        Path(args.input),
         Path(args.out),
         decision_point=args.decision_point,
         seed=args.seed,
@@ -239,6 +257,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_manifest = sub.add_parser("validate-manifest", help="validate a dataset_manifest.v1 JSON file")
     p_manifest.add_argument("--manifest", required=True)
     p_manifest.set_defaults(func=cmd_validate_manifest)
+
+    p_labeled = sub.add_parser(
+        "collect-labeled",
+        help="export expert-labeled examples for a labeled_examples decision point",
+    )
+    p_labeled.add_argument("--pack", required=True)
+    p_labeled.add_argument("--input", required=True, help="JSONL rows with context, label, label_source, dataset_tier and evidence_refs")
+    p_labeled.add_argument("--out", required=True)
+    p_labeled.add_argument("--decision-point", help="optional labeled_examples decision point id (defaults when the pack declares only one)")
+    p_labeled.add_argument("--seed", default=DEFAULT_SPLIT_SEED)
+    p_labeled.add_argument("--version", default="0.1.0")
+    p_labeled.set_defaults(func=cmd_collect_labeled)
 
     p_synth = sub.add_parser(
         "generate-synthetic",

@@ -318,3 +318,34 @@ python scripts/model_flywheel.py audit-coverage \
 | `marketing` | 3 张 Ability 卡，0 条带标签轨迹 | accuracy 0.918367 vs majority 0.612245；Brier 0.076973；ECE 0.047152 | `marketing.analysis_claim_verdict` |
 
 下一步若要让某领域从 `scaffolded` 变为真实可用：按该领域真实业务接入 FACET spawn 观测或专家标注，补足 200 样本 / 每类 20 样本门禁并把 pattern 语义决策点的验证器从 `planned` 落到可执行；`audit-coverage` 会按真实导出重算状态，不能靠改 YAML 声明“已覆盖”。客户个人/领域模型在同一 pack 上只增加租户私有校准、私有 adapter 或私有决策头，不跨租户共享原始数据。
+
+### 7.4 语义决策点标注采集：`collect-labeled`（2027-01-01）
+
+`spawn_outcome` 可以靠 FACET 运行观测自动积累，但 pattern 级语义决策点（如 `education.retrieval_grounding_verdict`、`erp.transaction_reconciliation_verdict`、`marketing.analysis_claim_verdict`）必须由带证据的专家标注提供真值。`src/bench/model_flywheel/labeled_exporter.py` 提供统一的 `collect-labeled` 导出器，所有 `source_kind=labeled_examples` 决策点共用，不再逐领域写 importer：
+
+```bash
+python scripts/model_flywheel.py collect-labeled \
+  --pack domains/education/model-pack.yaml \
+  --decision-point education.retrieval_grounding_verdict \
+  --input /path/to/edu_labeled_gold.jsonl \
+  --out /path/to/2027-01-01-education-labeled-export
+```
+
+输入 JSONL 每行字段（缺失或非法直接失败，不静默丢行）：
+
+| 字段 | 要求 |
+| --- | --- |
+| `example_id`（或 `task_id`） | 非空字符串，用于去重；重复 `example_id` 保留首条并计入 `skipped_duplicate` |
+| `context` | 非空对象，只放决策前特征；任意层级出现 `outcome`/`verdict`/`label`/`result`/`reasoning` 键都会以 `LABEL_LEAKAGE_IN_CONTEXT` 拒绝 |
+| `label` | 必须是该决策点声明的 `labels` 之一（大小写容忍后归一） |
+| `label_source` | 必须属于 pack 的 `label_policy.sources`，且只接受 `human` 或 `ai_reviewer`；`machine_self_eval` 只能做失败分析，拒绝进入训练集 |
+| `dataset_tier` | 必填，且只接受 `gold` 或 `silver`；`raw`/`bronze`/`observed`/`synthetic` 拒绝（合成数据只走 `generate-synthetic`） |
+| `evidence_refs` | 字符串数组；当 pack 的 `requires_evidence=true` 时必须非空 |
+| `task_id` / `tenant_id` / `occurred_at` / `split_group` | 可选；`split_group` 缺省为 `task:<task_id>`，同组样本不会被切到不同 split |
+| `annotator` / `reviewer` / `annotator_id` / `label_tier` | 可选审计元数据，原样保留到 `provenance` |
+
+导出内容：`traces.<decision_point>.jsonl`（`decision_trace.v1`、`trace_type=labeled_example`）、`dataset_manifest.<decision_point>.json`、`summary.json`。安全边界：
+
+- `--decision-point` 缺省时仅当 pack 恰好声明一个 `labeled_examples` 决策点才自动选择，否则以 `LABELED_DECISION_POINT_AMBIGUOUS` 要求显式指定；指向 `spawn_execution` 决策点会以 `WRONG_DECISION_POINT_KIND` 拒绝；
+- 对 `instrumentation_status=planned` 的决策点允许导出用于采集，但 manifest 会保留 `instrumentation_not_active: planned` 阻塞且 `ready=false`，不能训练；只有补齐验证器、修改 pack 激活 instrumentation 并重跑导出后才可能通过门禁；
+- 该导出器只做格式、标签策略、泄漏与门禁校验，不生成或补造标注；真实样本仍需领域专家按 `evidence_refs` 逐条提供。测试用临时 fixture 验证这些规则（`tests/test_model_flywheel_labeled.py`）。

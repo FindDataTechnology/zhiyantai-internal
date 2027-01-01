@@ -34,6 +34,11 @@ python scripts/model_flywheel.py collect-spawn \
 python scripts/model_flywheel.py generate-synthetic \
   --pack domains/erp/model-pack.yaml \
   --out /path/to/synthetic-fixture --records 600
+python scripts/model_flywheel.py collect-labeled \
+  --pack domains/erp/model-pack.yaml \
+  --decision-point erp.transaction_reconciliation_verdict \
+  --input /path/to/labeled-examples.jsonl \
+  --out /path/to/labeled-export
 ```
 
 ## 边界

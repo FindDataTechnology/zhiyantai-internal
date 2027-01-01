@@ -75,6 +75,7 @@ decision_points:
   - id: legal.contract_clause_verdict
     title: 合同条款判定
     question: 给定合同条款、法律依据与审查规则，该条款应判 pass 还是 fail？
+    source_kind: labeled_examples
     action_space: [pass, fail]
     labels: [pass, fail]
     positive_label: pass
@@ -96,6 +97,7 @@ decision_points:
   - id: legal.contract_review_spawn
     title: 多能力合同审查团队结果
     question: 给定法律多能力团队配置，该次团队执行是否通过验收？
+    source_kind: spawn_execution
     action_space: [passed, failed]
     labels: [passed, failed]
     positive_label: passed
