@@ -33,7 +33,7 @@ from .. import store
 from ..contracts import iso_utc
 
 COLLECTOR_ID = "work"
-COLLECTOR_VERSION = "0.4.0"
+COLLECTOR_VERSION = "0.4.1"
 WORK_RECORD_SCHEMA = "facet.work_record"
 WORK_TASK_SCHEMA = "facet.work_task"
 WORK_KINDS = ("evidence", "ledger", "run", "settlement", "transcript")
@@ -64,6 +64,26 @@ def _parse_json(value: Any) -> Any:
             return json.loads(value)
         except ValueError:
             return value
+    return value
+
+
+def _strip_nul(value: Any) -> Any:
+    """Remove NUL code points before JSONB insertion.
+
+    PostgreSQL jsonb rejects ``\u0000`` ("unsupported Unicode escape
+    sequence"). Real work records (notably ACP transcript/tool output) can
+    contain NUL from subprocess pipes; keep the rest of the text but never
+    fail the whole hourly collector because of one record.
+    """
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_strip_nul(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (_strip_nul(key) if isinstance(key, str) else key): _strip_nul(item)
+            for key, item in value.items()
+        }
     return value
 
 
@@ -169,6 +189,7 @@ def collect_work(
                 record = _parse_json(row.get("json"))
                 if not isinstance(record, dict):
                     record = {} if record is None else {"value": record}
+                record = _strip_nul(record)
                 bucket = (
                     datetime.fromtimestamp(at_int / 1000.0, tz=timezone.utc)
                     .astimezone(SH_TZ)
@@ -264,6 +285,7 @@ def collect_work(
                 task = _parse_json(row.get("json"))
                 if not isinstance(task, dict):
                     task = {} if task is None else {"value": task}
+                task = _strip_nul(task)
                 bucket = (
                     datetime.fromtimestamp(updated_int / 1000.0, tz=timezone.utc)
                     .astimezone(SH_TZ)

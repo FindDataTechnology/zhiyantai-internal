@@ -15300,3 +15300,40 @@ def test_production_readiness_compact_and_package_integration(tmp_path):
     assert cli_pkg_manifest["readiness"]["policy"]["preset"] == "production"
     assert cli_pkg_manifest["readiness"]["thresholds"]["eligible_rows_minimum"] == 100
     assert cli_pkg_manifest["readiness"]["thresholds"]["outcome_coverage_ratio_minimum"] == 0.8
+
+def test_collect_work_sanitizes_nul_in_transcript_json(temp_db):
+    conn = temp_db["conn"]
+    dsn = temp_db["dsn"]
+    at_ms = int(datetime(2026, 12, 20, 4, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = at_ms + 3_600_000
+    with psycopg.connect(dsn) as src:
+        with src.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS fleet")
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS fleet.work_records "
+                "(seq bigint primary key, kind text, task_id text, at bigint, json json)"
+            )
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS fleet.work_tasks "
+                "(id text primary key, space text, state text, updated_at bigint, json json)"
+            )
+            cur.execute(
+                "INSERT INTO fleet.work_records (seq, kind, task_id, at, json) VALUES (%s,%s,%s,%s,%s)",
+                (
+                    1,
+                    "transcript",
+                    "task-nul-1",
+                    at_ms,
+                    json.dumps({"text": "bad\u0000char", "nested": {"tool_output": "abc\u0000def"}}),
+                ),
+            )
+        src.commit()
+    result = collect_work(conn, work_dsn=dsn + "?schema=fleet", tenant_id="finddata", days=30, now_ms=now_ms)
+    conn.commit()
+    assert result["health"] == {"status": "ok", "gaps": []}
+    assert result["facts"]["produced"] == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT payload FROM obs_fact_events WHERE tenant_id = %s AND fact_id = %s", ("finddata", "work:record:1"))
+        payload = cur.fetchone()["payload"]
+    assert payload["record"]["text"] == "badchar"
+    assert payload["record"]["nested"]["tool_output"] == "abcdef"
