@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>知验台 · Zhiyantai — 法律事项工作台</title>
-<meta name="description" content="知验台（Zhiyantai）是面向律师与企业法务的法律事项工作台：按事项收材料、跑审查表、逐条核验引证，并导出审查报告、引证清单与 Word 修订稿。">
-<meta property="og:title" content="知验台 · Zhiyantai — 法律事项工作台">
-<meta property="og:description" content="按事项收材料、跑审查表、逐条核验引证，导出可直接交付的审查报告、引证清单与 Word 修订稿。">
+<title>知验台 · Zhiyantai — 评测与本体平台（ontology · bench）</title>
+<meta name="description" content="知验台（Zhiyantai）是寻数的评测与本体平台：一个域一个工作区，本体、RAG 语料、评测资产与微调数据四类知识资产共用一套内核——声明、策展、发布、消费四层对齐，版本化发布-拉取分发。">
+<meta property="og:title" content="知验台 · Zhiyantai — 评测与本体平台">
+<meta property="og:description" content="一个域一页账：本体与尺子（ontology · bench）在同一条生产线上，声明、策展、发布、消费四层对齐。">
 <meta property="og:url" content="https://zhiyantai.finddatatech.cloud/">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://zhiyantai.finddatatech.cloud/og.svg">
@@ -32,14 +32,14 @@
     </span>
     <span class="brand-name">知验台</span>
     <span class="brand-en">Zhiyantai</span>
-    <span class="brand-tag">legal matter workspace</span>
+    <span class="brand-tag">evaluation &amp; ontology platform</span>
     <nav class="topnav" aria-label="主导航">
-      <a href="#workflow">工作台</a>
-      <a href="#capabilities">审查与引证</a>
-      <a href="#packages">行业包</a>
+      <a href="#domains">域</a>
+      <a href="#assets">知识资产</a>
+      <a href="#distribution">发布与分发</a>
       <a href="#access">接入</a>
       <a class="lang-switch" href="/en/index.html" lang="en" hreflang="en">EN</a>
-      <a class="nav-cta" href="https://zhiyantai.finddatatech.cloud/workspace">进入工作台 →</a>
+      <a class="nav-cta" href="https://zhiyantai.finddatatech.cloud/d">进入域控制台 →</a>
     </nav>
   </div>
 </header>
@@ -48,200 +48,224 @@
 
 <section class="hero" aria-label="知验台简介">
   <div class="hero-left">
-    <p class="hero-kicker">Legal matter workspace · for lawyers &amp; in-house counsel</p>
-    <h1 class="hero-title">材料有归处，<br>结论<em>有依据</em>。</h1>
+    <p class="hero-kicker">评测与本体平台 · ontology + bench</p>
+    <h1 class="hero-title">一个域，<br><em>一页账。</em></h1>
     <p class="hero-sub">
-      知验台把法律审查放回同一个事项里：按事项收材料、跑审查表、逐条核验引证，
-      再导出可直接交付的审查报告、引证清单、Word 修订稿与交付包。
-      每条结论都能回溯到引证核验结果，不靠散落在聊天和本地文件里的记忆。
+      知验台是寻数的评测与本体平台：业务领域是它的第一层组织——一个域一个工作区，
+      本体、RAG 语料、评测资产与微调数据四类知识资产共用一套内核。
+      声明、策展、发布、消费四层在同一页对齐，谁在用什么版本可查。
     </p>
     <div class="hero-cta">
-      <a class="cta-primary" href="https://zhiyantai.finddatatech.cloud/workspace">进入工作台 →</a>
-      <a class="cta-ghost" href="#workflow">看看怎么工作</a>
+      <a class="cta-primary" href="https://zhiyantai.finddatatech.cloud/d">进入域控制台 →</a>
+      <a class="cta-ghost" href="#assets">看四类知识资产</a>
     </div>
-    <p class="hero-proof"><strong>Web 工作台</strong>：事项 / 审查表 / 引证核验 / Skills / 导出　·　<strong>MCP</strong>：<code>mcp.finddatatech.cloud/zhiyantai/mcp</code>　·　<strong>源码开放</strong>：GitHub</p>
-    <p class="hero-proof">AI 辅助审查材料，不构成正式法律意见；引用前须人工复核。对库中无源的引证如实标注 <strong>unverified</strong>，不猜测。</p>
+    <p class="hero-proof"><strong>Web</strong>：<code>/d</code> 我的域 · 六区域控制台　·　<strong>MCP</strong>：<code>mcp.finddatatech.cloud/zhiyantai/mcp</code>　·　<strong>源码开放</strong>：GitHub</p>
+    <p class="hero-proof">法律垂类是第一个域包；新增一个域 = 实例化领域模板 + 开工作区，内核零改动。</p>
   </div>
 
-  <aside class="review-card is-live" aria-label="审查运行示例">
+  <aside class="review-card is-live" aria-label="域台账示例">
     <div class="review-head">
-      <span>审查运行 · 示例</span>
-      <span>matter #A-1042</span>
+      <span>域台账 · 示例</span>
+      <span>legal</span>
     </div>
-    <p class="matter-name">设备采购合同审查 <small>fictional sample</small></p>
+    <p class="matter-name">法律域 <small>示例</small></p>
     <ul class="review-list">
-      <li class="review-row"><span class="idx">01</span><span class="item">付款节点与验收条件是否挂钩</span><span class="verdict ok">ok</span></li>
-      <li class="review-row"><span class="idx">02</span><span class="item">违约责任是否对等、可执行</span><span class="verdict warn">warn</span></li>
-      <li class="review-row"><span class="idx">03</span><span class="item">争议解决条款与适用法律</span><span class="verdict ok">ok</span></li>
-      <li class="review-row"><span class="idx">04</span><span class="item">引用法条的条号与现行有效性</span><span class="verdict fail">fail</span></li>
-      <li class="review-row"><span class="idx">05</span><span class="item">指导案例引证</span><span class="verdict unverified">unverified</span></li>
+      <li class="review-row"><span class="idx">01</span><span class="item">模板声明 · 词表与档位</span><span class="verdict ok">对齐</span></li>
+      <li class="review-row"><span class="idx">02</span><span class="item">库里策展 · 实体 / 概念 / 指标</span><span class="verdict ok">对齐</span></li>
+      <li class="review-row"><span class="idx">03</span><span class="item">发布快照 · 版本 + digest</span><span class="verdict warn">待发布</span></li>
+      <li class="review-row"><span class="idx">04</span><span class="item">消费者拉取 · 登记凭据</span><span class="verdict unverified">未拉取</span></li>
     </ul>
     <div class="review-foot">
-      <span>引证核验 <strong>ok / warn / fail / unverified</strong></span>
+      <span>四层对齐 <strong>声明 / 策展 / 发布 / 消费</strong></span>
       <span class="review-dots" aria-hidden="true"><i></i><i></i><i></i></span>
     </div>
   </aside>
 </section>
 
-<section class="band" id="workflow" aria-label="工作方式">
+<section class="band" id="domains" aria-label="域优先控制台">
   <div class="container">
     <header class="sec-head reveal">
       <p class="sec-num">01</p>
       <div>
-        <h2 class="sec-title">一个事项，从材料到交付</h2>
-        <p class="sec-lead">法律审查不再散在聊天、Word 与表格里。一个事项装下材料、审查运行、引证核验与可交付物，下次打开还在。</p>
+        <h2 class="sec-title">登录先看见「我的域」</h2>
+        <p class="sec-lead">业务领域是知验台的第一层组织。一个域就是一个工作上下文——进去就固定知道「我在谁的哪个域里」，六区里只出现这个身份在这个域能用的东西。</p>
       </div>
     </header>
 
     <div class="grid-3 steps">
       <article class="card step-card reveal">
-        <h3>收材料</h3>
-        <p>在一个事项里归集一份或多份合同、制度、证据材料；多文件可一次上传，单次批量审查上限 120 格。文本抽取为空时如实说明，不编造审查条目。</p>
+        <h3>我的域</h3>
+        <p>登录落点是 <code>/d</code>：只列你的成员域，按最近使用排序；不是成员的域不会出现，零域身份看到的是诚实的空态。</p>
       </article>
       <article class="card step-card reveal">
-        <h3>跑审查表</h3>
-        <p>选择技能运行审查表（如 review_table / batch_review），逐条产出问题、结论与风险提示；运行记录落库，可在事项详情页回看。</p>
+        <h3>六区，按域角色渲染</h3>
+        <p>域内固定六区——总览、本体、评测、提案、发布、设置；annotator 只读，expert 创作与提案，lead 确认与发布，admin 管成员。看不到的区不渲染。</p>
       </article>
       <article class="card step-card reveal">
-        <h3>核引证，带走交付物</h3>
-        <p>对《法规》条号、指导案例逐条打 <span class="verdict ok">ok</span> <span class="verdict warn">warn</span> <span class="verdict fail">fail</span> <span class="verdict unverified">unverified</span>，再一键导出报告、引证清单、修订稿或整个交付包。</p>
+        <h3>域包 = 模板实例</h3>
+        <p>新增域 = 实例化领域模板 + 开工作区，不改内核代码。模板分 foundation / observation / industry / domain 四层：层内可 extends，跨层只能 aligned_with。</p>
       </article>
     </div>
   </div>
 </section>
 
-<section class="band" id="capabilities" aria-label="审查与引证核验">
+<section class="band" id="assets" aria-label="四类知识资产">
   <div class="container">
     <header class="sec-head reveal">
       <p class="sec-num">02</p>
       <div>
-        <h2 class="sec-title">每条结论，都过一遍引证核验</h2>
-        <p class="sec-lead">检索与引证核验复用平台法律检索能力，关系图谱复用法律知识图谱；工作台不另立数据源，也不替用户猜法条。</p>
+        <h2 class="sec-title">四类知识资产，一套内核</h2>
+        <p class="sec-lead">本体、RAG 语料、评测资产与微调数据共享同一套身份、质量档位、事件流与发布机制——不是四套工具，是同一条生产线上的四种产物。</p>
       </div>
     </header>
 
     <div class="split">
       <div class="reveal">
         <ul class="checklist">
-          <li><span class="tick">▸</span><div><strong>逐条判定</strong>：审查表逐条给出问题 / 结论；引证逐条给出 verdict ∈ {ok, warn, fail, unverified}。</div></li>
-          <li><span class="tick">▸</span><div><strong>可追溯</strong>：核验结果带 provenance（source / stable_id / as_of）；库中无对应源标 <code>unverified</code>，不猜测。</div></li>
-          <li><span class="tick">▸</span><div><strong>风险提示</strong>：报告摘要含「风险提示（引证核验）」段落，列出四态计数与 fail / warn 条目。</div></li>
-          <li><span class="tick">▸</span><div><strong>可机器消费</strong>：事项、材料、运行、导出、行业包、合规与技能模板均走 JSON API，agent 与批处理同样可用。</div></li>
+          <li><span class="tick">▸</span><div><strong>本体</strong>：实体类型词表、实体 / 概念 / 指标、关系与 crosswalk，是领域的语义层。</div></li>
+          <li><span class="tick">▸</span><div><strong>RAG 语料</strong>：语料文档与 chunk 按域配置语料、嵌入与检索。</div></li>
+          <li><span class="tick">▸</span><div><strong>评测资产（尺子）</strong>：金集、rubric、DQA 数据金集与 meta-eval 校准。</div></li>
+          <li><span class="tick">▸</span><div><strong>微调数据</strong>：gold / silver 导出与 finetune 飞轮，随域包输出。</div></li>
         </ul>
       </div>
 
-      <figure class="code-block reveal" aria-label="引证核验输出示意">
-        <div class="code-title"><i></i> GET /api/workspace/matters/{id} · sample</div>
+      <figure class="code-block reveal" aria-label="MCP domain_list 输出示意">
+        <div class="code-title"><i></i> MCP domain_list · 2026-12-27 实取（节选）</div>
         <pre><code>{
-  <span class="c-cyan">"matter"</span>: <span class="c-amber">"设备采购合同审查"</span>,
-  <span class="c-cyan">"run"</span>: { <span class="c-cyan">"skill"</span>: <span class="c-amber">"review_table"</span>, <span class="c-cyan">"status"</span>: <span class="c-green">"completed"</span> },
-  <span class="c-cyan">"citations"</span>: [
-    {
-      <span class="c-cyan">"citation"</span>: <span class="c-amber">"《…》第 X 条"</span>,
-      <span class="c-cyan">"verdict"</span>: <span class="c-green">"ok"</span>,
-      <span class="c-cyan">"provenance"</span>: { <span class="c-cyan">"source"</span>: <span class="c-amber">"legal-search"</span>, <span class="c-cyan">"as_of"</span>: <span class="c-amber">"2026-12-26"</span> }
-    },
-    {
-      <span class="c-cyan">"citation"</span>: <span class="c-amber">"指导案例 N 号"</span>,
-      <span class="c-cyan">"verdict"</span>: <span class="c-faint">"unverified"</span>,
-      <span class="c-faint">"note": "本库无对应源，不猜测"</span>
-    }
-  ],
-  <span class="c-cyan">"risk_summary"</span>: { <span class="c-cyan">"ok"</span>: <span class="c-amber">2</span>, <span class="c-cyan">"warn"</span>: <span class="c-amber">1</span>, <span class="c-cyan">"fail"</span>: <span class="c-amber">1</span>, <span class="c-cyan">"unverified"</span>: <span class="c-amber">1</span> }
+  <span class="c-cyan">"tool"</span>: <span class="c-amber">"domain_list"</span>,
+  <span class="c-cyan">"rows"</span>: [
+    { <span class="c-cyan">"key"</span>: <span class="c-amber">"legal"</span>, <span class="c-cyan">"name"</span>: <span class="c-amber">"法律域"</span>, <span class="c-cyan">"path"</span>: <span class="c-amber">"legal"</span> },
+    { <span class="c-cyan">"key"</span>: <span class="c-amber">"gov"</span>, <span class="c-cyan">"name"</span>: <span class="c-amber">"政务公开"</span>, <span class="c-cyan">"path"</span>: <span class="c-amber">"gov"</span> },
+    { <span class="c-cyan">"key"</span>: <span class="c-amber">"data-ontology"</span>, <span class="c-cyan">"name"</span>: <span class="c-amber">"数据本体域"</span>, <span class="c-cyan">"path"</span>: <span class="c-amber">"data-ontology"</span> },
+    …
+  ]
 }</code></pre>
       </figure>
     </div>
-    <p class="note reveal"><strong>说明</strong>：页面中的事项与引证条目为虚构示例，仅用于展示字段形态；真实审查结果以运行记录与实际核验 provenance 为准。</p>
+    <p class="note reveal"><strong>说明</strong>：示例只展示字段形态；域清单以 <code>domain_list</code> 实取为准。</p>
   </div>
 </section>
 
-<section class="band" id="packages" aria-label="行业包、合规自查与 Skills">
+<section class="band" id="live-domains" aria-label="现在开着的域">
   <div class="container">
     <header class="sec-head reveal">
       <p class="sec-num">03</p>
       <div>
-        <h2 class="sec-title">开箱即用的行业包、合规清单与 Skills</h2>
-        <p class="sec-lead">不用从零写审查模板：常用行业与合规场景预置技能，团队口径可以沉淀成可复用技能并持续编辑。</p>
-      </div>
-    </header>
-
-    <div class="packs-row">
-      <article class="card reveal">
-        <p class="card-kicker">Industry packs · 6</p>
-        <h3>垂直行业包</h3>
-        <p>一键安装对应技能，或直接建带行业技能的事项，不用每次从空白开始。</p>
-        <div class="pack-tags">
-          <span>construction</span><span>ecommerce</span><span>education</span>
-          <span>medical</span><span>hr</span><span>finance</span>
-        </div>
-      </article>
-      <article class="card reveal">
-        <p class="card-kicker">Compliance · 6 modules</p>
-        <h3>企业合规自查</h3>
-        <p>按模块查看带法条依据的自查项，一键建事项并预置对应自查技能。</p>
-        <div class="pack-tags">
-          <span>labor</span><span>data</span><span>contract</span>
-          <span>anticorruption</span><span>ip</span><span>advertising</span>
-        </div>
-        <p style="margin-top:10px;color:var(--ink-faint);font-size:12px">通用法律要点，不替代审计 / 认证机构结论；法条现行性由人工确认。</p>
-      </article>
-      <article class="card reveal">
-        <p class="card-kicker">Skills Builder · 6 templates</p>
-        <h3>Skills 模板与编辑</h3>
-        <p>从模板安装常用审查技能；owner 可编辑并持久化，把团队常用审查口径沉淀下来。</p>
-        <div class="pack-tags">
-          <span>template × 6</span><span>owner editable</span><span>幂等安装</span>
-        </div>
-      </article>
-    </div>
-  </div>
-</section>
-
-<section class="band" id="delivery" aria-label="可交付物">
-  <div class="container">
-    <header class="sec-head reveal">
-      <p class="sec-num">04</p>
-      <div>
-        <h2 class="sec-title">交付不是一段聊天，是可直接带走的文件</h2>
-        <p class="sec-lead">文档处理走文件级通用方案：DOCX 按 OOXML 直接读写，不绑定 Word / WPS 加载项，任何编辑器可直接打开。</p>
+        <h2 class="sec-title">现在开着的域</h2>
+        <p class="sec-lead"><code>domain_list</code> 2026-12-27 实取，共 10 个域：法律域是第一个域包，之后是政务公开、数据本体域、ERP 板块、金融数据域、Standards，以及观测与指标本体。</p>
       </div>
     </header>
 
     <div class="deliver-grid reveal">
-      <div class="deliver-item"><b>审查报告</b><small>markdown / docx · 含审查表与风险提示</small></div>
-      <div class="deliver-item"><b>引证清单</b><small>csv · 逐条 verdict 与 provenance</small></div>
-      <div class="deliver-item"><b>Word 修订稿</b><small>docx · w:ins 修订 + 批注 + 引证核验表</small></div>
-      <div class="deliver-item"><b>批量审查结果</b><small>csv（带 BOM）· 多文件批量审查导出</small></div>
-      <div class="deliver-item"><b>单个导出</b><small>md / docx / csv · 无运行时如实说明原因</small></div>
-      <div class="deliver-item"><b>交付包</b><small>zip · manifest 带 size + sha256 与摘要计数</small></div>
+      <div class="deliver-item"><b>法律域</b><small>legal</small></div>
+      <div class="deliver-item"><b>政务公开</b><small>gov</small></div>
+      <div class="deliver-item"><b>数据本体域</b><small>data-ontology</small></div>
+      <div class="deliver-item"><b>ERP 板块</b><small>erp</small></div>
+      <div class="deliver-item"><b>金融数据域</b><small>finance</small></div>
+      <div class="deliver-item"><b>Standards</b><small>standards</small></div>
+      <div class="deliver-item"><b>fd-open-data 观测</b><small>fd-observatory</small></div>
+      <div class="deliver-item"><b>fd-open-data 观测</b><small>fd-open-data-ontology</small></div>
+      <div class="deliver-item"><b>视频内容指标本体</b><small>data-ontology/video-metrics</small></div>
+      <div class="deliver-item"><b>通用内容制作指标本体</b><small>data-ontology/content-production-metrics</small></div>
     </div>
+  </div>
+</section>
+
+<section class="band" id="distribution" aria-label="发布与分发">
+  <div class="container">
+    <header class="sec-head reveal">
+      <p class="sec-num">04</p>
+      <div>
+        <h2 class="sec-title">发布是快照，拉取留足迹</h2>
+        <p class="sec-lead">发布出去的版本是不可变快照，带 digest 与变更摘要；机器凭登记凭据按域拉取，每次成功拉取留下只增的足迹。</p>
+      </div>
+    </header>
+
+    <div class="split">
+      <div class="reveal">
+        <ul class="checklist">
+          <li><span class="tick">▸</span><div><strong>版本化</strong>：本体 / RAG 语料 / 评测资产都可发布，版本 + digest + changelog；发布种类由 pack 注册。</div></li>
+          <li><span class="tick">▸</span><div><strong>拉取契约</strong>：消费者登记后按版本拉取，JSON / YAML 两种形态。</div></li>
+          <li><span class="tick">▸</span><div><strong>只增足迹</strong>：成功拉取才记账；被拒的凭据与 404 不写记录。</div></li>
+          <li><span class="tick">▸</span><div><strong>松耦合</strong>：消费者拉取快照落本地、自行升版；平台与消费者之间只有「拉取」一条细线。</div></li>
+        </ul>
+      </div>
+
+      <figure class="code-block reveal" aria-label="发布快照拉取示例">
+        <div class="code-title"><i></i> GET /api/v1/distribution/{domain}/ontology</div>
+        <pre><code>{
+  <span class="c-cyan">"domain"</span>: <span class="c-amber">"legal"</span>,
+  <span class="c-cyan">"template_name"</span>: <span class="c-amber">"…"</span>,
+  <span class="c-cyan">"publication_version"</span>: <span class="c-amber">1</span>,
+  <span class="c-cyan">"digest"</span>: <span class="c-amber">"…"</span>,
+  <span class="c-cyan">"entities"</span>: [ … ],
+  <span class="c-cyan">"relationships"</span>: [ … ],
+  <span class="c-cyan">"changelog"</span>: <span class="c-amber">"…"</span>
+}</code></pre>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="workspace" aria-label="法律事项工作台">
+  <div class="container">
+    <header class="sec-head reveal">
+      <p class="sec-num">05</p>
+      <div>
+        <h2 class="sec-title">法律域的事项工作面：法律事项工作台</h2>
+        <p class="sec-lead">知验台的法律域里还有一块事项工作面 <code>/workspace</code>——法律事项工作台：按事项收材料、跑审查表、逐条核验引证，再导出审查报告、引证清单与 Word 修订稿。</p>
+      </div>
+    </header>
+
+    <div class="grid-3">
+      <article class="card access-card reveal">
+        <p class="card-kicker">Workspace</p>
+        <h3>一个事项，从材料到交付</h3>
+        <p>归集合同、制度与证据材料；选技能跑审查表（review_table / batch_review）；引证逐条给 ok / warn / fail / unverified，库中无源如实标 unverified，不猜测。</p>
+      </article>
+      <article class="card access-card reveal">
+        <p class="card-kicker">Deliverables</p>
+        <h3>可直接带走的文件</h3>
+        <p>审查报告、引证清单（csv）、Word 修订稿（w:ins 修订 + 批注 + 引证核验表）与交付包 zip；文档按 OOXML 文件级读写，不绑定 Word / WPS 加载项。</p>
+      </article>
+      <article class="card access-card reveal">
+        <p class="card-kicker">Open the workspace</p>
+        <h3>进入事项工作台</h3>
+        <p>与域控制台同一个身份；行业包、合规自查与 Skills 模板开箱即用。</p>
+        <div class="access-url">
+          <span>https://zhiyantai.finddatatech.cloud/workspace</span>
+          <button class="copy-btn" type="button" data-copy="https://zhiyantai.finddatatech.cloud/workspace">复制</button>
+        </div>
+      </article>
+    </div>
+    <p class="note reveal"><strong>边界</strong>：事项工作台 AI 辅助审查材料，不构成正式法律意见；引用前须人工复核。</p>
   </div>
 </section>
 
 <section class="band" id="access" aria-label="接入方式">
   <div class="container">
     <header class="sec-head reveal">
-      <p class="sec-num">05</p>
+      <p class="sec-num">06</p>
       <div>
         <h2 class="sec-title">人和 agent 用同一套知验台</h2>
-        <p class="sec-lead">Web 工作台给律师与企业法务；MCP 与 REST API 让 agent、批量审查和内部系统接入同一份事项与运行记录。</p>
+        <p class="sec-lead">Web 域控制台给人；MCP 与 REST API 让 agent 与内部系统在同一个域、同一份资产上读写。</p>
       </div>
     </header>
 
     <div class="grid-3">
       <article class="card access-card reveal">
-        <p class="card-kicker">Web workspace</p>
-        <h3>Web 工作台</h3>
-        <p>事项、材料、审查表、引证核验、行业包、合规自查与 Skills 都在同一工作区；登录由统一身份（OIDC）门禁保护。</p>
+        <p class="card-kicker">Web console</p>
+        <h3>域控制台</h3>
+        <p>我的域 + 域内六区：总览、本体、评测、提案、发布、设置；登录由统一身份（OIDC）门禁保护。</p>
         <div class="access-url">
-          <span>https://zhiyantai.finddatatech.cloud/workspace</span>
-          <button class="copy-btn" type="button" data-copy="https://zhiyantai.finddatatech.cloud/workspace">复制</button>
+          <span>https://zhiyantai.finddatatech.cloud/d</span>
+          <button class="copy-btn" type="button" data-copy="https://zhiyantai.finddatatech.cloud/d">复制</button>
         </div>
       </article>
       <article class="card access-card reveal">
         <p class="card-kicker">MCP gateway</p>
         <h3>MCP 接入</h3>
-        <p>经平台 MCP 网关调用知验台工具面，使用 Bearer token；适合 agent 在对话中发起审查、核引证和导出。</p>
+        <p>经平台 MCP 网关调用知验台工具面（domain_list / domain_units / pipeline_list 等），使用 Bearer token。</p>
         <div class="access-url">
           <span>https://mcp.finddatatech.cloud/zhiyantai/mcp</span>
           <button class="copy-btn" type="button" data-copy="https://mcp.finddatatech.cloud/zhiyantai/mcp">复制</button>
@@ -250,9 +274,9 @@
       <article class="card access-card reveal">
         <p class="card-kicker">JSON API</p>
         <h3>REST / JSON API</h3>
-        <p>事项、材料、运行、导出、行业包、合规与技能模板均有 JSON API；RBAC 服务标识为 <code>zhiyantai</code>，动作级接入统一权限。</p>
+        <p>发布快照经 <code>GET /api/v1/distribution/{domain}/ontology</code> 拉取；RBAC 服务标识为 <code>zhiyantai</code>，动作级接入统一权限。</p>
         <div class="access-url">
-          <span>GET /api/workspace/... · 见源码与部署文档</span>
+          <span>GET /api/v1/distribution/{domain}/ontology</span>
         </div>
       </article>
     </div>
@@ -262,10 +286,10 @@
 <section class="band" id="start" aria-label="本地启动">
   <div class="container">
     <header class="sec-head reveal">
-      <p class="sec-num">06</p>
+      <p class="sec-num">07</p>
       <div>
         <h2 class="sec-title">五分钟，在本地跑起来</h2>
-        <p class="sec-lead">知验台源码开放；Web 工作台使用 Python 3.12+ / FastAPI 与 PostgreSQL，按 <code>.env.example</code> 配置模型、数据库与 OIDC 后即可启动。</p>
+        <p class="sec-lead">知验台源码开放；域控制台与事项工作台使用 Python 3.12+ / FastAPI 与 PostgreSQL，按 <code>.env.example</code> 配置模型、数据库与 OIDC 后即可启动。</p>
       </div>
     </header>
 
@@ -280,18 +304,17 @@ cd zhiyantai-internal
 uv sync
 cp .env.example .env
 
-<span class="c-faint"># 3. 启动 Web 工作台（需 PostgreSQL 与 OIDC 配置）</span>
+<span class="c-faint"># 3. 启动 Web 应用（需 PostgreSQL 与 OIDC 配置）</span>
 uv run uvicorn src.web.app:app --port 8010</code></pre>
       </figure>
       <div class="reveal">
         <ul class="checklist">
           <li><span class="tick">01</span><div><strong>源码与文档</strong>：<a href="https://github.com/FindDataTechnology/zhiyantai-internal" target="_blank" rel="noopener">github.com/FindDataTechnology/zhiyantai-internal</a>（MIT）。</div></li>
           <li><span class="tick">02</span><div><strong>数据与模型</strong>：PostgreSQL 为必需；对象存储、Elasticsearch、Logto 按需配置，详见 README 与 <code>.env.example</code>。</div></li>
-          <li><span class="tick">03</span><div><strong>线上入口</strong>：工作台 <code>/workspace</code> 与 MCP <code>/zhiyantai/mcp</code> 共用同一套事项与运行记录。</div></li>
+          <li><span class="tick">03</span><div><strong>线上入口</strong>：域控制台 <code>/d</code>、事项工作台 <code>/workspace</code> 与 MCP <code>/zhiyantai/mcp</code> 是同一套域与资产。</div></li>
         </ul>
       </div>
     </div>
-    <p class="note reveal"><strong>边界</strong>：知验台不出具正式法律意见或裁判预测；审查报告与修订稿标注「AI 辅助审查材料，不构成正式法律意见」，引用前须人工复核。</p>
   </div>
 </section>
 

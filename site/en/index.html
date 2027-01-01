@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Zhiyantai — legal matter workspace for review, citation verification and delivery</title>
-<meta name="description" content="Zhiyantai is a legal matter workspace for lawyers and in-house counsel: collect materials per matter, run review tables, verify every citation, and export review reports, citation lists and Word tracked-change drafts.">
-<meta property="og:title" content="Zhiyantai — legal matter workspace">
-<meta property="og:description" content="Collect materials per matter, run review tables, verify citations, and export deliverable reports and Word drafts.">
+<title>Zhiyantai — evaluation and ontology platform (ontology · bench)</title>
+<meta name="description" content="Zhiyantai is FindData's evaluation and ontology platform: one workspace per domain, with ontology, RAG corpus, evaluation assets and fine-tuning data sharing one kernel — declaration, curation, release and consumption reconciled in place, distributed as versioned snapshots.">
+<meta property="og:title" content="Zhiyantai — evaluation and ontology platform">
+<meta property="og:description" content="One domain, one ledger: ontology and bench on the same production line, with declaration, curation, release and consumption reconciled in place.">
 <meta property="og:url" content="https://zhiyantai.finddatatech.cloud/en/index.html">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://zhiyantai.finddatatech.cloud/og.svg">
@@ -32,14 +32,14 @@
     </span>
     <span class="brand-name">Zhiyantai</span>
     <span class="brand-en">知验台</span>
-    <span class="brand-tag">legal matter workspace</span>
+    <span class="brand-tag">evaluation &amp; ontology platform</span>
     <nav class="topnav" aria-label="Main">
-      <a href="#workflow">Workflow</a>
-      <a href="#capabilities">Review &amp; citations</a>
-      <a href="#packages">Packs</a>
+      <a href="#domains">Domains</a>
+      <a href="#assets">Knowledge assets</a>
+      <a href="#distribution">Release &amp; distribution</a>
       <a href="#access">Access</a>
       <a class="lang-switch" href="/" lang="zh-CN" hreflang="zh-CN">中文</a>
-      <a class="nav-cta" href="https://zhiyantai.finddatatech.cloud/workspace">Open workspace →</a>
+      <a class="nav-cta" href="https://zhiyantai.finddatatech.cloud/d">Open domain console →</a>
     </nav>
   </div>
 </header>
@@ -48,201 +48,226 @@
 
 <section class="hero" aria-label="Introduction">
   <div class="hero-left">
-    <p class="hero-kicker">Legal matter workspace · for lawyers &amp; in-house counsel</p>
-    <h1 class="hero-title">Materials in one place.<br><em>Every conclusion sourced.</em></h1>
+    <p class="hero-kicker">Evaluation &amp; ontology platform · ontology + bench</p>
+    <h1 class="hero-title">One domain,<br><em>one ledger.</em></h1>
     <p class="hero-sub">
-      Zhiyantai puts legal review back into one matter: collect materials, run review tables,
-      verify every citation line by line, and export a deliverable review report, citation list,
-      Word tracked-change draft and a complete delivery pack. Every conclusion traces back to
-      its citation verification result — not to chat history or scattered local files.
+      Zhiyantai is FindData's evaluation and ontology platform: the business domain is its first
+      layer of organisation — one workspace per domain, and four kinds of knowledge assets
+      (ontology, RAG corpus, evaluation assets and fine-tuning data) share one kernel.
+      Declaration, curation, release and consumption are reconciled on the same page;
+      who is using which version is visible.
     </p>
     <div class="hero-cta">
-      <a class="cta-primary" href="https://zhiyantai.finddatatech.cloud/workspace">Open workspace →</a>
-      <a class="cta-ghost" href="#workflow">See how it works</a>
+      <a class="cta-primary" href="https://zhiyantai.finddatatech.cloud/d">Open domain console →</a>
+      <a class="cta-ghost" href="#assets">See the four asset kinds</a>
     </div>
-    <p class="hero-proof"><strong>Web</strong>: matters / review tables / citation verification / skills / export　·　<strong>MCP</strong>: <code>mcp.finddatatech.cloud/zhiyantai/mcp</code>　·　<strong>Source</strong>: GitHub</p>
-    <p class="hero-proof">AI-assisted review material, not formal legal advice; human review is required before relying on any citation. Citations without a source in the corpus are marked <strong>unverified</strong> — never guessed.</p>
+    <p class="hero-proof"><strong>Web</strong>: <code>/d</code> my domains · six-area console　·　<strong>MCP</strong>: <code>mcp.finddatatech.cloud/zhiyantai/mcp</code>　·　<strong>Source</strong>: GitHub</p>
+    <p class="hero-proof">The legal vertical is the first domain pack; adding a domain = instantiate a domain template + open a workspace, with zero kernel changes.</p>
   </div>
 
-  <aside class="review-card is-live" aria-label="Sample review run">
+  <aside class="review-card is-live" aria-label="Domain ledger sample">
     <div class="review-head">
-      <span>Review run · sample</span>
-      <span>matter #A-1042</span>
+      <span>Domain ledger · sample</span>
+      <span>legal</span>
     </div>
-    <p class="matter-name">Equipment purchase contract review <small>fictional sample</small></p>
+    <p class="matter-name">Legal domain <small>sample</small></p>
     <ul class="review-list">
-      <li class="review-row"><span class="idx">01</span><span class="item">Payment milestones tied to acceptance</span><span class="verdict ok">ok</span></li>
-      <li class="review-row"><span class="idx">02</span><span class="item">Mutual and enforceable liability</span><span class="verdict warn">warn</span></li>
-      <li class="review-row"><span class="idx">03</span><span class="item">Dispute resolution &amp; governing law</span><span class="verdict ok">ok</span></li>
-      <li class="review-row"><span class="idx">04</span><span class="item">Cited statute article number &amp; in-force status</span><span class="verdict fail">fail</span></li>
-      <li class="review-row"><span class="idx">05</span><span class="item">Guiding case citation</span><span class="verdict unverified">unverified</span></li>
+      <li class="review-row"><span class="idx">01</span><span class="item">Template declaration · vocabulary &amp; tiers</span><span class="verdict ok">aligned</span></li>
+      <li class="review-row"><span class="idx">02</span><span class="item">Curated units · entities / concepts / indicators</span><span class="verdict ok">aligned</span></li>
+      <li class="review-row"><span class="idx">03</span><span class="item">Release snapshot · version + digest</span><span class="verdict warn">pending</span></li>
+      <li class="review-row"><span class="idx">04</span><span class="item">Consumer pull · registered credential</span><span class="verdict unverified">not pulled</span></li>
     </ul>
     <div class="review-foot">
-      <span>Citation verdict <strong>ok / warn / fail / unverified</strong></span>
+      <span>Four layers reconciled <strong>declare / curate / release / consume</strong></span>
       <span class="review-dots" aria-hidden="true"><i></i><i></i><i></i></span>
     </div>
   </aside>
 </section>
 
-<section class="band" id="workflow" aria-label="Workflow">
+<section class="band" id="domains" aria-label="Domain-first console">
   <div class="container">
     <header class="sec-head reveal">
       <p class="sec-num">01</p>
       <div>
-        <h2 class="sec-title">One matter, from materials to delivery</h2>
-        <p class="sec-lead">Legal review no longer lives in chat, Word and spreadsheets. One matter holds materials, review runs, citation checks and deliverables — and it is still there next time.</p>
+        <h2 class="sec-title">You land on “my domains”</h2>
+        <p class="sec-lead">The business domain is Zhiyantai's first layer of organisation. A domain is a working context — once inside, you always know whose domain you are in, and the six areas show only what this identity may use in this domain.</p>
       </div>
     </header>
 
     <div class="grid-3 steps">
       <article class="card step-card reveal">
-        <h3>Collect materials</h3>
-        <p>Gather contracts, policies and evidence under one matter. Multi-file upload and batch review are supported up to 120 cells per run; empty text extraction is reported truthfully instead of inventing findings.</p>
+        <h3>My domains</h3>
+        <p>The landing page is <code>/d</code>: only domains you are a member of, sorted by recent use. Non-member domains never appear, and a zero-domain identity sees an honest empty state.</p>
       </article>
       <article class="card step-card reveal">
-        <h3>Run the review table</h3>
-        <p>Pick a skill and run a review table (review_table / batch_review) to produce issue-by-issue findings, conclusions and risk notes. Runs are persisted and can be revisited in the matter view.</p>
+        <h3>Six areas, rendered by domain role</h3>
+        <p>Overview, ontology, evaluation, proposals, release, settings; annotator is read-only, expert authors and proposes, lead confirms and releases, admin manages members. Areas you cannot use are not rendered.</p>
       </article>
       <article class="card step-card reveal">
-        <h3>Verify citations, take deliverables</h3>
-        <p>Mark statutes and guiding cases <span class="verdict ok">ok</span> <span class="verdict warn">warn</span> <span class="verdict fail">fail</span> <span class="verdict unverified">unverified</span>, then export reports, citation lists, tracked-change drafts or the full delivery pack.</p>
+        <h3>Domain pack = template instance</h3>
+        <p>A new domain = instantiate a domain template + open a workspace, with no kernel change. Templates have four layers — foundation / observation / industry / domain: extends within a layer, aligned_with across layers.</p>
       </article>
     </div>
   </div>
 </section>
 
-<section class="band" id="capabilities" aria-label="Review and citation verification">
+<section class="band" id="assets" aria-label="Four kinds of knowledge assets">
   <div class="container">
     <header class="sec-head reveal">
       <p class="sec-num">02</p>
       <div>
-        <h2 class="sec-title">Every conclusion passes citation verification</h2>
-        <p class="sec-lead">Search and citation verification reuse the platform legal-search capability; the relationship graph reuses the legal knowledge graph. The workspace does not invent its own sources or guess articles.</p>
+        <h2 class="sec-title">Four kinds of knowledge assets, one kernel</h2>
+        <p class="sec-lead">Ontology, RAG corpus, evaluation assets and fine-tuning data share one identity system, one quality-tier system, one event stream and one release mechanism — not four tools, four outputs of one production line.</p>
       </div>
     </header>
 
     <div class="split">
       <div class="reveal">
         <ul class="checklist">
-          <li><span class="tick">▸</span><div><strong>Line by line</strong>: the review table returns issues and conclusions; every citation gets a verdict in {ok, warn, fail, unverified}.</div></li>
-          <li><span class="tick">▸</span><div><strong>Traceable</strong>: results carry provenance (source / stable_id / as_of); missing sources are marked <code>unverified</code>, never guessed.</div></li>
-          <li><span class="tick">▸</span><div><strong>Risk summary</strong>: report summaries include a citation-verification risk section with four-state counts and fail / warn entries.</div></li>
-          <li><span class="tick">▸</span><div><strong>Machine-consumable</strong>: matters, materials, runs, exports, industry packs, compliance and skill templates are all exposed as JSON APIs for agents and batch jobs.</div></li>
+          <li><span class="tick">▸</span><div><strong>Ontology</strong>: entity-type vocabulary, entities / concepts / indicators, relations and crosswalks — the semantic layer of a domain.</div></li>
+          <li><span class="tick">▸</span><div><strong>RAG corpus</strong>: corpus documents and chunks, with per-domain corpus, embedding and retrieval.</div></li>
+          <li><span class="tick">▸</span><div><strong>Evaluation assets (rulers)</strong>: gold sets, rubrics, DQA gold sets and meta-eval calibration.</div></li>
+          <li><span class="tick">▸</span><div><strong>Fine-tuning data</strong>: gold / silver export and the finetune flywheel, shipped with the domain pack.</div></li>
         </ul>
       </div>
 
-      <figure class="code-block reveal" aria-label="Sample citation verification output">
-        <div class="code-title"><i></i> GET /api/workspace/matters/{id} · sample</div>
+      <figure class="code-block reveal" aria-label="Sample MCP domain_list output">
+        <div class="code-title"><i></i> MCP domain_list · live 2026-12-27 (excerpt)</div>
         <pre><code>{
-  <span class="c-cyan">"matter"</span>: <span class="c-amber">"Equipment purchase contract review"</span>,
-  <span class="c-cyan">"run"</span>: { <span class="c-cyan">"skill"</span>: <span class="c-amber">"review_table"</span>, <span class="c-cyan">"status"</span>: <span class="c-green">"completed"</span> },
-  <span class="c-cyan">"citations"</span>: [
-    {
-      <span class="c-cyan">"citation"</span>: <span class="c-amber">"Statute … Article X"</span>,
-      <span class="c-cyan">"verdict"</span>: <span class="c-green">"ok"</span>,
-      <span class="c-cyan">"provenance"</span>: { <span class="c-cyan">"source"</span>: <span class="c-amber">"legal-search"</span>, <span class="c-cyan">"as_of"</span>: <span class="c-amber">"2026-12-26"</span> }
-    },
-    {
-      <span class="c-cyan">"citation"</span>: <span class="c-amber">"Guiding Case No. N"</span>,
-      <span class="c-cyan">"verdict"</span>: <span class="c-faint">"unverified"</span>,
-      <span class="c-faint">"note": "no source in corpus; not guessed"</span>
-    }
-  ],
-  <span class="c-cyan">"risk_summary"</span>: { <span class="c-cyan">"ok"</span>: <span class="c-amber">2</span>, <span class="c-cyan">"warn"</span>: <span class="c-amber">1</span>, <span class="c-cyan">"fail"</span>: <span class="c-amber">1</span>, <span class="c-cyan">"unverified"</span>: <span class="c-amber">1</span> }
+  <span class="c-cyan">"tool"</span>: <span class="c-amber">"domain_list"</span>,
+  <span class="c-cyan">"rows"</span>: [
+    { <span class="c-cyan">"key"</span>: <span class="c-amber">"legal"</span>, <span class="c-cyan">"name"</span>: <span class="c-amber">"法律域"</span>, <span class="c-cyan">"path"</span>: <span class="c-amber">"legal"</span> },
+    { <span class="c-cyan">"key"</span>: <span class="c-amber">"gov"</span>, <span class="c-cyan">"name"</span>: <span class="c-amber">"政务公开"</span>, <span class="c-cyan">"path"</span>: <span class="c-amber">"gov"</span> },
+    { <span class="c-cyan">"key"</span>: <span class="c-amber">"data-ontology"</span>, <span class="c-cyan">"name"</span>: <span class="c-amber">"数据本体域"</span>, <span class="c-cyan">"path"</span>: <span class="c-amber">"data-ontology"</span> },
+    …
+  ]
 }</code></pre>
       </figure>
     </div>
-    <p class="note reveal"><strong>Note</strong>: matters and citations on this page are fictional samples illustrating the field shape. Real results follow the persisted run and actual verification provenance.</p>
+    <p class="note reveal"><strong>Note</strong>: the excerpt shows the field shape only; names are as returned by the tool. The domain list follows the live <code>domain_list</code> result.</p>
   </div>
 </section>
 
-<section class="band" id="packages" aria-label="Industry packs, compliance and skills">
+<section class="band" id="live-domains" aria-label="Domains live today">
   <div class="container">
     <header class="sec-head reveal">
       <p class="sec-num">03</p>
       <div>
-        <h2 class="sec-title">Industry packs, compliance checklists and skills out of the box</h2>
-        <p class="sec-lead">Start from reusable review templates instead of a blank page: prebuilt industry and compliance skills, plus editable team skills.</p>
-      </div>
-    </header>
-
-    <div class="packs-row">
-      <article class="card reveal">
-        <p class="card-kicker">Industry packs · 6</p>
-        <h3>Vertical industry packs</h3>
-        <p>Install skills in one step, or create a matter with the industry skills preloaded.</p>
-        <div class="pack-tags">
-          <span>construction</span><span>ecommerce</span><span>education</span>
-          <span>medical</span><span>hr</span><span>finance</span>
-        </div>
-      </article>
-      <article class="card reveal">
-        <p class="card-kicker">Compliance · 6 modules</p>
-        <h3>Corporate compliance self-check</h3>
-        <p>Browse checklist items with statutory basis, then create a matter with a preloaded self-check skill.</p>
-        <div class="pack-tags">
-          <span>labor</span><span>data</span><span>contract</span>
-          <span>anticorruption</span><span>ip</span><span>advertising</span>
-        </div>
-        <p style="margin-top:10px;color:var(--ink-faint);font-size:12px">General legal points; not a substitute for an audit or certification conclusion. Confirm current law manually.</p>
-      </article>
-      <article class="card reveal">
-        <p class="card-kicker">Skills Builder · 6 templates</p>
-        <h3>Skills templates &amp; editing</h3>
-        <p>Install review skills from templates; owners can edit and persist them to capture team review practice.</p>
-        <div class="pack-tags">
-          <span>template × 6</span><span>owner editable</span><span>idempotent install</span>
-        </div>
-      </article>
-    </div>
-  </div>
-</section>
-
-<section class="band" id="delivery" aria-label="Deliverables">
-  <div class="container">
-    <header class="sec-head reveal">
-      <p class="sec-num">04</p>
-      <div>
-        <h2 class="sec-title">Delivery is a file you can hand over — not a chat reply</h2>
-        <p class="sec-lead">Document handling is file-level: DOCX is read and written as OOXML directly, with no Word / WPS add-in and any editor can open it.</p>
+        <h2 class="sec-title">Domains live today</h2>
+        <p class="sec-lead"><code>domain_list</code> live on 2026-12-27: 10 domains. Legal is the first domain pack, followed by government, data ontology, ERP, finance, Standards, and the observation and metrics ontologies.</p>
       </div>
     </header>
 
     <div class="deliver-grid reveal">
-      <div class="deliver-item"><b>Review report</b><small>markdown / docx · review table and risk notes</small></div>
-      <div class="deliver-item"><b>Citation list</b><small>csv · verdict and provenance per citation</small></div>
-      <div class="deliver-item"><b>Word tracked-change draft</b><small>docx · w:ins revisions + comments + citation table</small></div>
-      <div class="deliver-item"><b>Batch review results</b><small>csv (with BOM) · multi-file batch export</small></div>
-      <div class="deliver-item"><b>Single exports</b><small>md / docx / csv · missing runs reported truthfully</small></div>
-      <div class="deliver-item"><b>Delivery pack</b><small>zip · manifest with size + sha256 and summary counts</small></div>
+      <div class="deliver-item"><b>法律域</b><small>legal</small></div>
+      <div class="deliver-item"><b>政务公开</b><small>gov</small></div>
+      <div class="deliver-item"><b>数据本体域</b><small>data-ontology</small></div>
+      <div class="deliver-item"><b>ERP 板块</b><small>erp</small></div>
+      <div class="deliver-item"><b>金融数据域</b><small>finance</small></div>
+      <div class="deliver-item"><b>Standards</b><small>standards</small></div>
+      <div class="deliver-item"><b>fd-open-data 观测</b><small>fd-observatory</small></div>
+      <div class="deliver-item"><b>fd-open-data 观测</b><small>fd-open-data-ontology</small></div>
+      <div class="deliver-item"><b>视频内容指标本体</b><small>data-ontology/video-metrics</small></div>
+      <div class="deliver-item"><b>通用内容制作指标本体</b><small>data-ontology/content-production-metrics</small></div>
     </div>
+  </div>
+</section>
+
+<section class="band" id="distribution" aria-label="Release and distribution">
+  <div class="container">
+    <header class="sec-head reveal">
+      <p class="sec-num">04</p>
+      <div>
+        <h2 class="sec-title">A release is a snapshot; every pull leaves a footprint</h2>
+        <p class="sec-lead">A published version is an immutable snapshot carrying a digest and a changelog; machines pull per domain with a registered credential, and every successful pull leaves an append-only footprint.</p>
+      </div>
+    </header>
+
+    <div class="split">
+      <div class="reveal">
+        <ul class="checklist">
+          <li><span class="tick">▸</span><div><strong>Versioned</strong>: ontology, RAG corpus and evaluation assets can all be published — version + digest + changelog; publication kinds are registered by packs.</div></li>
+          <li><span class="tick">▸</span><div><strong>Pull contract</strong>: registered consumers pull by version, as JSON or YAML.</div></li>
+          <li><span class="tick">▸</span><div><strong>Append-only footprint</strong>: only a successful pull is recorded; a rejected credential or a 404 writes nothing.</div></li>
+          <li><span class="tick">▸</span><div><strong>Loose coupling</strong>: consumers store the snapshot locally and upgrade on their own; between platform and consumer there is only the pull.</div></li>
+        </ul>
+      </div>
+
+      <figure class="code-block reveal" aria-label="Sample publication pull">
+        <div class="code-title"><i></i> GET /api/v1/distribution/{domain}/ontology</div>
+        <pre><code>{
+  <span class="c-cyan">"domain"</span>: <span class="c-amber">"legal"</span>,
+  <span class="c-cyan">"template_name"</span>: <span class="c-amber">"…"</span>,
+  <span class="c-cyan">"publication_version"</span>: <span class="c-amber">1</span>,
+  <span class="c-cyan">"digest"</span>: <span class="c-amber">"…"</span>,
+  <span class="c-cyan">"entities"</span>: [ … ],
+  <span class="c-cyan">"relationships"</span>: [ … ],
+  <span class="c-cyan">"changelog"</span>: <span class="c-amber">"…"</span>
+}</code></pre>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="workspace" aria-label="Legal matter workspace">
+  <div class="container">
+    <header class="sec-head reveal">
+      <p class="sec-num">05</p>
+      <div>
+        <h2 class="sec-title">Inside the legal domain: the legal matter workspace</h2>
+        <p class="sec-lead">The legal domain also carries a matter workspace at <code>/workspace</code> — the legal matter workspace: collect materials per matter, run review tables, verify every citation line by line, then export review reports, citation lists and Word tracked-change drafts.</p>
+      </div>
+    </header>
+
+    <div class="grid-3">
+      <article class="card access-card reveal">
+        <p class="card-kicker">Workspace</p>
+        <h3>One matter, from materials to delivery</h3>
+        <p>Gather contracts, policies and evidence under one matter; run review tables (review_table / batch_review); every citation gets ok / warn / fail / unverified, and missing sources are marked unverified — never guessed.</p>
+      </article>
+      <article class="card access-card reveal">
+        <p class="card-kicker">Deliverables</p>
+        <h3>Files you can hand over</h3>
+        <p>Review report, citation list (csv), Word tracked-change draft (w:ins revisions + comments + citation table) and a delivery pack zip; DOCX is read and written as OOXML at file level, with no Word / WPS add-in.</p>
+      </article>
+      <article class="card access-card reveal">
+        <p class="card-kicker">Open the workspace</p>
+        <h3>Enter the matter workspace</h3>
+        <p>Same identity as the domain console; industry packs, compliance self-check and skill templates work out of the box.</p>
+        <div class="access-url">
+          <span>https://zhiyantai.finddatatech.cloud/workspace</span>
+          <button class="copy-btn" type="button" data-copy="https://zhiyantai.finddatatech.cloud/workspace">Copy</button>
+        </div>
+      </article>
+    </div>
+    <p class="note reveal"><strong>Boundary</strong>: the matter workspace produces AI-assisted review material, not formal legal advice; human review is required before relying on any citation.</p>
   </div>
 </section>
 
 <section class="band" id="access" aria-label="Access">
   <div class="container">
     <header class="sec-head reveal">
-      <p class="sec-num">05</p>
+      <p class="sec-num">06</p>
       <div>
-        <h2 class="sec-title">One workspace for people and agents</h2>
-        <p class="sec-lead">The Web workspace is for lawyers and in-house counsel; MCP and REST APIs let agents, batch review and internal systems work on the same matters and runs.</p>
+        <h2 class="sec-title">One Zhiyantai for people and agents</h2>
+        <p class="sec-lead">The Web domain console is for people; MCP and REST APIs let agents and internal systems work on the same domains and the same assets.</p>
       </div>
     </header>
 
     <div class="grid-3">
       <article class="card access-card reveal">
-        <p class="card-kicker">Web workspace</p>
-        <h3>Web workspace</h3>
-        <p>Matters, materials, review tables, citation verification, packs, compliance and skills in one place, protected by unified OIDC login.</p>
+        <p class="card-kicker">Web console</p>
+        <h3>Domain console</h3>
+        <p>My domains plus the six areas inside a domain: overview, ontology, evaluation, proposals, release, settings; protected by unified OIDC login.</p>
         <div class="access-url">
-          <span>https://zhiyantai.finddatatech.cloud/workspace</span>
-          <button class="copy-btn" type="button" data-copy="https://zhiyantai.finddatatech.cloud/workspace">Copy</button>
+          <span>https://zhiyantai.finddatatech.cloud/d</span>
+          <button class="copy-btn" type="button" data-copy="https://zhiyantai.finddatatech.cloud/d">Copy</button>
         </div>
       </article>
       <article class="card access-card reveal">
         <p class="card-kicker">MCP gateway</p>
         <h3>MCP access</h3>
-        <p>Call the Zhiyantai tool surface through the platform MCP gateway with a Bearer token; agents can start reviews, verify citations and export in conversation.</p>
+        <p>Call the Zhiyantai tool surface (domain_list / domain_units / pipeline_list and more) through the platform MCP gateway with a Bearer token.</p>
         <div class="access-url">
           <span>https://mcp.finddatatech.cloud/zhiyantai/mcp</span>
           <button class="copy-btn" type="button" data-copy="https://mcp.finddatatech.cloud/zhiyantai/mcp">Copy</button>
@@ -251,9 +276,9 @@
       <article class="card access-card reveal">
         <p class="card-kicker">JSON API</p>
         <h3>REST / JSON API</h3>
-        <p>JSON APIs cover matters, materials, runs, exports, packs, compliance and skill templates; RBAC service id is <code>zhiyantai</code> with action-level enforcement.</p>
+        <p>Published snapshots are pulled from <code>GET /api/v1/distribution/{domain}/ontology</code>; the RBAC service id is <code>zhiyantai</code>, with action-level enforcement.</p>
         <div class="access-url">
-          <span>GET /api/workspace/... · see source and deployment docs</span>
+          <span>GET /api/v1/distribution/{domain}/ontology</span>
         </div>
       </article>
     </div>
@@ -263,10 +288,10 @@
 <section class="band" id="start" aria-label="Quickstart">
   <div class="container">
     <header class="sec-head reveal">
-      <p class="sec-num">06</p>
+      <p class="sec-num">07</p>
       <div>
         <h2 class="sec-title">Run it locally in five minutes</h2>
-        <p class="sec-lead">Source is open; the Web workspace uses Python 3.12+ / FastAPI and PostgreSQL. Configure models, database and OIDC in <code>.env</code> and start.</p>
+        <p class="sec-lead">Source is open; the domain console and the matter workspace use Python 3.12+ / FastAPI and PostgreSQL. Configure models, database and OIDC in <code>.env</code> and start.</p>
       </div>
     </header>
 
@@ -281,18 +306,17 @@ cd zhiyantai-internal
 uv sync
 cp .env.example .env
 
-<span class="c-faint"># 3. Start the Web workspace (requires PostgreSQL + OIDC config)</span>
+<span class="c-faint"># 3. Start the Web app (requires PostgreSQL + OIDC config)</span>
 uv run uvicorn src.web.app:app --port 8010</code></pre>
       </figure>
       <div class="reveal">
         <ul class="checklist">
           <li><span class="tick">01</span><div><strong>Source &amp; docs</strong>: <a href="https://github.com/FindDataTechnology/zhiyantai-internal" target="_blank" rel="noopener">github.com/FindDataTechnology/zhiyantai-internal</a> (MIT).</div></li>
           <li><span class="tick">02</span><div><strong>Data &amp; models</strong>: PostgreSQL is required; object storage, Elasticsearch and Logto are optional. See README and <code>.env.example</code>.</div></li>
-          <li><span class="tick">03</span><div><strong>Online entry</strong>: workspace at <code>/workspace</code> and MCP at <code>/zhiyantai/mcp</code> share the same matters and runs.</div></li>
+          <li><span class="tick">03</span><div><strong>Online entry</strong>: domain console <code>/d</code>, matter workspace <code>/workspace</code> and MCP <code>/zhiyantai/mcp</code> are the same domains and assets.</div></li>
         </ul>
       </div>
     </div>
-    <p class="note reveal"><strong>Boundary</strong>: Zhiyantai does not issue formal legal opinions or predict judicial outcomes; reports and drafts carry an “AI-assisted review material, not formal legal advice” note, and citations require human verification.</p>
   </div>
 </section>
 

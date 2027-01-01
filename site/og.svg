@@ -16,24 +16,24 @@
   <path d="M104 104l7 7 12-14" fill="none" stroke="#e8b45e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="154" y="96" fill="#e9e2d2" font-family="Noto Serif SC, Songti SC, serif" font-weight="700" font-size="34" letter-spacing="4">知验台</text>
   <text x="154" y="124" fill="#4fd0d8" font-family="IBM Plex Mono, Menlo, monospace" font-size="17" letter-spacing="3">ZHIYANTAI</text>
-  <text x="72" y="280" fill="#e9e2d2" font-family="Noto Serif SC, Songti SC, serif" font-weight="700" font-size="68">材料有归处，</text>
-  <text x="72" y="366" fill="#e8b45e" font-family="Noto Serif SC, Songti SC, serif" font-weight="700" font-size="68">结论有依据。</text>
-  <text x="74" y="436" fill="#b6ac97" font-family="Noto Serif SC, Songti SC, serif" font-size="24">法律事项工作台 · 审查表 · 引证核验 · Word 修订稿</text>
+  <text x="72" y="280" fill="#e9e2d2" font-family="Noto Serif SC, Songti SC, serif" font-weight="700" font-size="68">一个域，</text>
+  <text x="72" y="366" fill="#e8b45e" font-family="Noto Serif SC, Songti SC, serif" font-weight="700" font-size="68">一页账。</text>
+  <text x="74" y="436" fill="#b6ac97" font-family="Noto Serif SC, Songti SC, serif" font-size="24">评测与本体平台 · ontology · bench · 版本化发布-拉取</text>
   <text x="74" y="548" fill="#978e79" font-family="IBM Plex Mono, Menlo, monospace" font-size="18" letter-spacing="1.5">zhiyantai.finddatatech.cloud</text>
   <g transform="translate(850 180)">
     <rect width="280" height="270" rx="18" fill="#101a2b" stroke="#ffffff" stroke-opacity="0.12"/>
-    <text x="24" y="42" fill="#4fd0d8" font-family="IBM Plex Mono, Menlo, monospace" font-size="13" letter-spacing="2">REVIEW RUN · SAMPLE</text>
+    <text x="24" y="42" fill="#4fd0d8" font-family="IBM Plex Mono, Menlo, monospace" font-size="13" letter-spacing="2">DOMAIN LEDGER · SAMPLE</text>
     <g font-family="Noto Serif SC, Songti SC, serif" font-size="16" fill="#b6ac97">
-      <text x="24" y="86">付款节点与验收条件</text>
-      <text x="24" y="126">违约责任是否对等</text>
-      <text x="24" y="166">引用法条与现行性</text>
-      <text x="24" y="206">指导案例引证</text>
+      <text x="24" y="86">模板声明 · 词表</text>
+      <text x="24" y="126">库里策展 · 单元</text>
+      <text x="24" y="166">发布快照 · digest</text>
+      <text x="24" y="206">消费者拉取</text>
     </g>
-    <g font-family="IBM Plex Mono, Menlo, monospace" font-size="12" font-weight="600">
-      <text x="230" y="86" fill="#7fd6a4">ok</text>
-      <text x="224" y="126" fill="#e8b45e">warn</text>
-      <text x="228" y="166" fill="#e47c6c">fail</text>
-      <text x="200" y="206" fill="#978e79">unverified</text>
+    <g font-family="IBM Plex Mono, Noto Serif SC, Songti SC, serif" font-size="12" font-weight="600">
+      <text x="226" y="86" fill="#7fd6a4">对齐</text>
+      <text x="226" y="126" fill="#7fd6a4">对齐</text>
+      <text x="208" y="166" fill="#e8b45e">待发布</text>
+      <text x="208" y="206" fill="#978e79">未拉取</text>
     </g>
   </g>
 </svg>
