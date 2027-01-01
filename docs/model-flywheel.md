@@ -50,7 +50,7 @@
 - 候选集合 `candidates` 与 `chosen`（若 `trace_type=decision` 必填，且必须引用候选）；
 - `candidate_set_complete=false` 明确表示历史数据只记录选中方案，未伪造被拒方案；
 - `outcome`：状态、标签、标签来源、证据引用、失败类型、成本、耗时、人工是否覆盖；
-- `provenance`：数据层级 `gold/silver/bronze/raw/observed`、`training_eligibility`、切分分组；
+- `provenance`：数据层级 `gold/silver/bronze/raw/observed/synthetic`、`training_eligibility`、切分分组；`synthetic` 只允许用于流水线/训练器测试，不能当作真实观测或上线证据；
 - `split`: `train/calibration/validation/test/unassigned`。
 
 ### `domain_pack.v1`
@@ -165,10 +165,15 @@ python scripts/model_flywheel.py predict-baseline \
 硬门禁与边界：
 
 - 读取 `dataset_manifest.v1` 并重新校验 schema/digest；校验 `traces.*.jsonl` 的 sha256 与
-  `record_count`；trace 逐条过 `decision_trace.v1` 校验；
+  `record_count`；校验 manifest 的 `tier_counts/label_counts/split_counts` 与 trace 行完全一致；
+  同一 `provenance.split_group` 出现在多个 split 时以 `SPLIT_GROUP_LEAKAGE` 失败关闭；trace 逐条过
+  `decision_trace.v1` 校验；
 - manifest `ready=false` 时默认拒绝训练，必须显式 `--allow-unready`，且产物
   `deployment_status=experimental_only`；`ready=true` 也最多到 `shadow_eligible`，
   `production_eligible` 永远为 `false`（上线仍需 shadow/canary 与人工门）；
+- `dataset_tier=synthetic` 的纯合成数据集即使达到样本门禁，产物也强制为 `experimental_only`
+  （`synthetic_only=true` 并写入 `synthetic_fixture_only` 阻塞项）；合成数据与真实数据混合时
+  直接以 `SYNTHETIC_DATA_MIXED` 拒绝；
 - 特征只从决策前 `context`、`chosen` 的动作与候选集合大小抽取（字符/词 n-gram + 归一化），
   不读取 `outcome` / `label` / `label_source` / `provenance`，避免标签泄漏；
 - 在 `train` split 上训练 L2 逻辑回归，在 `calibration` split 上拟合 Platt 校准（不足时
@@ -176,11 +181,46 @@ python scripts/model_flywheel.py predict-baseline \
   precision/recall、majority baseline、Brier、ECE、不同置信度阈值下的覆盖率与 abstain 率；
   若 held-out 缺少某一类、样本数 <20 或校准未拟合，会写入 `eval.caveats`，避免只看 accuracy 误判；
 - 产物：`model.json`（含 manifest digest、feature_version、vocab、权重、bias、校准参数、
-  digest）、`eval_report.json`、`predictions.heldout.jsonl`；重复训练同一数据与参数结果确定。
+  digest）、`eval_report.json`、`predictions.heldout.jsonl`；同一数据与参数下模型权重和评估结果确定（artifact 的 `created_at` 与整体 digest 随运行时间变化）。
 
 当前真实法律团队导出只有 2 条、未过门禁，因此只能用于验证训练链路/接口和实验性基线，
 不能当作有效准确率或上线依据。`tests/test_model_flywheel_trainer.py` 覆盖未过门禁拒绝、
 `--allow-unready` 实验工件、hash 篡改拒绝、特征无标签泄漏、推理输出和 CLI 端到端。
+
+## 5.2 合成 fixture（用于构造测试，不是真实数据）
+
+为了在真实样本不足时仍能验证契约、分组切分、训练收敛、Platt 校准和 abstain 行为，新增
+`src/bench/model_flywheel/synthetic.py` 与 `generate-synthetic` 子命令：
+
+```bash
+python scripts/model_flywheel.py generate-synthetic \
+  --pack domains/finance-workbench/model-pack.yaml \
+  --out /path/to/synthetic-finance \
+  --records 600 --seed synthetic-v1
+```
+
+约束与设计：
+
+- 每条 trace 固定 `provenance.dataset_tier=synthetic`、`source_system=model_flywheel.synthetic_fixture`、
+  `label_source=synthetic_fixture`，`summary.json` 带 `synthetic=true` 与明确警告；
+- 上下文只含决策前特征（任务清晰度、证据完整性、候选 profile），标签由这些特征按已知规则加
+  噪声生成，用于测试学习/校准/切片逻辑，**不能**用其指标推断真实领域效果；
+- trainer 对纯合成数据强制 `experimental_only`，即使 `dataset_manifest.ready=true`；
+  合成与真实数据混合会被拒绝；
+- `tests/test_model_flywheel_synthetic.py` 新增 10 个测试：合成 tier 契约与确定性、600 条金融
+  fixture 达到门禁但只能实验性训练/推理、法律 `legal.contract_clause_verdict` 显式决策点、
+  planned 决策点仍被 instrumentation 门禁阻塞、混合数据拒绝、tier/label/split 计数不一致拒绝、
+  split_group 泄漏拒绝、CLI 端到端。
+
+2027-01-01 本机合成 fixture 实跑（产物在 `/Users/chengsishi/finddata/model-flywheel-synthetic/2027-01-01-fixtures/`）：
+
+| 决策点 | 样本/切分 | held-out 结果 | 说明 |
+| --- | --- | --- | --- |
+| `finance.analysis_spawn_outcome` | 600 条（passed 306 / failed 294）；train 418 / cal 57 / val 65 / test 60 | accuracy 0.916667 vs majority 0.55；Brier 0.162268；ECE 0.293596 | `ready=true` 但 `experimental_only`、`production_eligible=false` |
+| `legal.contract_clause_verdict` | 600 条（pass 298 / fail 302）；train 442 / cal 57 / val 52 / test 49 | accuracy 0.938776 vs majority 0.591837；Brier 0.165865；ECE 0.327132 | 同上，仅证明通用链路可在另一决策点工作 |
+
+这组结果只证明“特征 → 训练 → held-out 预测 → 校准/abstain 报告”链路在合成已知信号上有效；
+ECE 偏高也说明当前 250-epoch 基线的概率校准仍然较弱，不能作为真实模型效果或上线依据。
 
 ## 6. 法律之后怎么复制到金融/客户个人模型
 

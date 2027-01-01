@@ -12,6 +12,9 @@ Examples:
       --export-dir /path/to/ability-v28 \
       --out /path/to/2027-01-01-finance-workbench-pack-v1
   python scripts/model_flywheel.py validate-manifest --manifest /path/to/dataset_manifest.json
+  python scripts/model_flywheel.py generate-synthetic \
+      --pack domains/finance-workbench/model-pack.yaml \
+      --out /path/to/synthetic-fixture --records 400
   python scripts/model_flywheel.py train-baseline \
       --manifest /path/to/dataset_manifest.json --out /path/to/model-out --allow-unready
   python scripts/model_flywheel.py predict-baseline --model /path/to/model.json --trace trace.json
@@ -40,6 +43,7 @@ from src.bench.model_flywheel.legal_exporter import (  # noqa: E402
     load_domain_pack,
 )
 from src.bench.model_flywheel.spawn_exporter import export_spawn_pack  # noqa: E402
+from src.bench.model_flywheel.synthetic import generate_synthetic_dataset  # noqa: E402
 from src.bench.model_flywheel.trainer import (  # noqa: E402
     DEFAULT_ABSTAIN_THRESHOLD,
     DEFAULT_EPOCHS,
@@ -98,6 +102,22 @@ def cmd_collect_spawn(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_generate_synthetic(args: argparse.Namespace) -> int:
+    summary = generate_synthetic_dataset(
+        Path(args.pack),
+        Path(args.out),
+        decision_point=args.decision_point,
+        records=args.records,
+        seed=args.seed,
+        positive_ratio=args.positive_ratio,
+        noise_rate=args.noise_rate,
+        split_seed=args.split_seed,
+        version=args.version,
+    )
+    _emit(summary)
+    return 0
+
+
 def cmd_validate_manifest(args: argparse.Namespace) -> int:
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     validate_dataset_manifest(manifest)
@@ -135,6 +155,7 @@ def cmd_train_baseline(args: argparse.Namespace) -> int:
             "digest": artifact["digest"],
             "deployment_status": artifact["deployment_status"],
             "production_eligible": artifact["production_eligible"],
+            "synthetic_only": bool(artifact.get("synthetic_only", False)),
             "data_gate_ready": artifact["data_gate_ready"],
             "training_summary": artifact["training_summary"],
             "eval": artifact["eval"],
@@ -179,6 +200,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_manifest = sub.add_parser("validate-manifest", help="validate a dataset_manifest.v1 JSON file")
     p_manifest.add_argument("--manifest", required=True)
     p_manifest.set_defaults(func=cmd_validate_manifest)
+
+    p_synth = sub.add_parser(
+        "generate-synthetic",
+        help="generate a clearly labeled synthetic fixture dataset for pipeline testing (never real evidence)",
+    )
+    p_synth.add_argument("--pack", required=True)
+    p_synth.add_argument("--out", required=True)
+    p_synth.add_argument("--decision-point", help="binary decision point id (defaults to pack spawn point or sole binary point)")
+    p_synth.add_argument("--records", type=int, default=400)
+    p_synth.add_argument("--seed", default="synthetic-v1")
+    p_synth.add_argument("--positive-ratio", type=float, default=0.5)
+    p_synth.add_argument("--noise-rate", type=float, default=0.08)
+    p_synth.add_argument("--split-seed", default=DEFAULT_SPLIT_SEED)
+    p_synth.add_argument("--version", default="0.1.0")
+    p_synth.set_defaults(func=cmd_generate_synthetic)
 
     p_train = sub.add_parser("train-baseline", help="verify dataset gate and train an experimental linear baseline")
     p_train.add_argument("--manifest", required=True)

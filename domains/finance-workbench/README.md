@@ -51,7 +51,7 @@ python scripts/model_flywheel.py train-baseline \
   --allow-unready
 ```
 
-产物在 `.../2027-01-01-finance-workbench-baseline-v1`：`model.json`、`eval_report.json`、`predictions.heldout.jsonl`，模型 digest `b1dc02edd346bd7a20fd8ce88c7b269177df33920c1084ef496211aa77b78aac`，`deployment_status=experimental_only`、`production_eligible=false`。
+产物在 `.../2027-01-01-finance-workbench-baseline-v1`：`model.json`、`eval_report.json`、`predictions.heldout.jsonl`，`deployment_status=experimental_only`、`production_eligible=false`（`model.json` 的 digest 每次运行因 `created_at` 不同而变化，`eval_report.json` 的 `model_digest` 与当次 `model.json` 一致）。
 
 | 指标 | 值 | 解读 |
 | --- | --- | --- |
@@ -62,6 +62,10 @@ python scripts/model_flywheel.py train-baseline \
 | eval caveats | `heldout_split_missing_label: failed`、`heldout_n_below_20: 2`、`calibration_not_fitted: insufficient calibration split` | trainer 已显式写入评估报告 |
 
 这次训练只证明"真实金融观测 → 通用导出 → 数据门禁 → 受控基线训练/评测"全链路可运行；**不能**用来宣称金融决策模型已经有效，更不能上线。
+
+### 4.1 合成 fixture 测试（非真实数据）
+
+真实样本达到门禁前，可用 `scripts/model_flywheel.py generate-synthetic --pack domains/finance-workbench/model-pack.yaml --out <dir> --records 600` 构造带 `dataset_tier=synthetic` 的确定性 fixture，用来验证契约、分组切分、训练与校准链路。trainer 对纯合成数据集强制 `experimental_only`、`synthetic_only=true`，并拒绝与真实数据混合；其指标不能当作金融模型效果。详见 `docs/model-flywheel.md` 5.2 节。
 
 ## 5. 缺口与下一步
 

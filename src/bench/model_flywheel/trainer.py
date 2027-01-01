@@ -90,6 +90,17 @@ def _write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> None:
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def _count_values(values: Iterable[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _sorted_counts(mapping: dict[str, Any]) -> dict[str, int]:
+    return {str(k): int(v) for k, v in sorted(mapping.items())}
+
+
 def load_verified_dataset(manifest_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], Path]:
     """Load + validate manifest, verify source hashes, load decision traces."""
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -138,6 +149,32 @@ def load_verified_dataset(manifest_path: Path) -> tuple[dict[str, Any], list[dic
                 "DOMAIN_MISMATCH",
                 f"trace[{idx}] domain={trace['domain']!r} != manifest {manifest['domain_id']!r}",
             )
+
+    actual_tiers = _count_values(str(t["provenance"]["dataset_tier"]) for t in traces)
+    actual_labels = _count_values(str(_label_of(t) or "unlabeled") for t in traces)
+    actual_splits = _count_values(str(t["split"]) for t in traces)
+    for name, actual, declared in (
+        ("tier_counts", actual_tiers, manifest["tier_counts"]),
+        ("label_counts", actual_labels, manifest["label_counts"]),
+        ("split_counts", actual_splits, manifest["split_counts"]),
+    ):
+        if actual != _sorted_counts(declared):
+            raise ModelTrainingError(
+                f"DATASET_{name.upper()}_MISMATCH",
+                f"trace rows disagree with manifest {name}: rows={actual} manifest={_sorted_counts(declared)}",
+            )
+
+    group_splits: dict[str, set[str]] = {}
+    for trace in traces:
+        group = str(trace["provenance"]["split_group"])
+        group_splits.setdefault(group, set()).add(str(trace["split"]))
+    leaked = {group: sorted(s) for group, s in group_splits.items() if len(s) > 1}
+    if leaked:
+        raise ModelTrainingError(
+            "SPLIT_GROUP_LEAKAGE",
+            "one or more provenance.split_group values appear in multiple splits",
+            {"leaked_groups": leaked},
+        )
     return manifest, traces, trace_path
 
 
@@ -378,6 +415,14 @@ def train_baseline(
     version: str = "0.1.0",
 ) -> dict[str, Any]:
     manifest, traces, trace_path = load_verified_dataset(manifest_path)
+    has_synthetic = manifest["tier_counts"].get("synthetic", 0) > 0
+    synthetic_only = has_synthetic and set(manifest["tier_counts"]) == {"synthetic"}
+    if has_synthetic and not synthetic_only:
+        raise ModelTrainingError(
+            "SYNTHETIC_DATA_MIXED",
+            "synthetic fixture traces must not be mixed with non-synthetic training data",
+            {"tier_counts": manifest["tier_counts"]},
+        )
     if not manifest["ready"] and not allow_unready:
         raise ModelTrainingError(
             "DATASET_NOT_READY",
@@ -475,6 +520,10 @@ def train_baseline(
 
     feature_weights = {vocab[i]: round(w, 6) for i, w in enumerate(weights) if abs(w) >= 1e-6}
     created_at = _now_iso()
+    blocking_reasons = list(manifest["blocking_reasons"])
+    if synthetic_only:
+        blocking_reasons.append("synthetic_fixture_only: not real evidence and never production-eligible")
+    deployment_status = "experimental_only" if (not manifest["ready"] or synthetic_only) else "shadow_eligible"
     artifact: dict[str, Any] = {
         "schema": MODEL_ARTIFACT_SCHEMA,
         "model_id": f"{manifest['domain_id']}.{manifest['decision_point']}.baseline-logreg",
@@ -491,9 +540,9 @@ def train_baseline(
         "training_manifest_path": str(manifest_path),
         "trace_path": str(trace_path),
         "data_gate_ready": bool(manifest["ready"]),
-        "deployment_status": "shadow_eligible" if manifest["ready"] else "experimental_only",
+        "deployment_status": deployment_status,
         "production_eligible": False,
-        "blocking_reasons": list(manifest["blocking_reasons"]),
+        "blocking_reasons": blocking_reasons,
         "training_summary": {
             "record_count": manifest["record_count"],
             "split_counts": manifest["split_counts"],
@@ -514,6 +563,8 @@ def train_baseline(
         "eval": eval_metrics,
         "abstain_threshold": abstain_threshold,
     }
+    if synthetic_only:
+        artifact["synthetic_only"] = True
     artifact["digest"] = canonical_sha256(artifact)
     output_dir.mkdir(parents=True, exist_ok=True)
     _write_json(output_dir / "model.json", artifact)
@@ -522,10 +573,12 @@ def train_baseline(
         "model_digest": artifact["digest"],
         "eval": eval_metrics,
         "data_gate_ready": manifest["ready"],
-        "blocking_reasons": manifest["blocking_reasons"],
+        "blocking_reasons": blocking_reasons,
         "deployment_status": artifact["deployment_status"],
         "production_eligible": False,
     }
+    if synthetic_only:
+        eval_report["synthetic_only"] = True
     _write_json(output_dir / "eval_report.json", eval_report)
     if eval_rows:
         _write_jsonl(output_dir / "predictions.heldout.jsonl", eval_rows)
@@ -557,4 +610,5 @@ def predict_baseline(model: dict[str, Any], trace: dict[str, Any]) -> dict[str, 
         "model_digest": model.get("digest"),
         "deployment_status": model.get("deployment_status"),
         "production_eligible": bool(model.get("production_eligible")),
+        "synthetic_only": bool(model.get("synthetic_only", False)),
     }

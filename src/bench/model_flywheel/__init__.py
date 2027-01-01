@@ -21,6 +21,13 @@ from .spawn_exporter import (
     select_spawn_decision_point,
 )
 
+from .synthetic import (
+    SYNTHETIC_SOURCE_SYSTEM,
+    build_synthetic_traces,
+    generate_synthetic_dataset,
+    select_binary_decision_point,
+)
+
 from .trainer import (
     FEATURE_VERSION,
     MODEL_ARTIFACT_SCHEMA,
@@ -47,6 +54,10 @@ __all__ = [
     "build_spawn_traces",
     "export_spawn_pack",
     "select_spawn_decision_point",
+    "SYNTHETIC_SOURCE_SYSTEM",
+    "build_synthetic_traces",
+    "generate_synthetic_dataset",
+    "select_binary_decision_point",
     "MODEL_ARTIFACT_SCHEMA",
     "ModelTrainingError",
     "load_verified_dataset",
