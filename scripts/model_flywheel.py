@@ -8,6 +8,9 @@ Examples:
       --export-dir /path/to/ability-v28 \
       --out /path/to/2027-01-01-law-workbench-pack-v1
   python scripts/model_flywheel.py validate-manifest --manifest /path/to/dataset_manifest.json
+  python scripts/model_flywheel.py train-baseline \
+      --manifest /path/to/dataset_manifest.json --out /path/to/model-out --allow-unready
+  python scripts/model_flywheel.py predict-baseline --model /path/to/model.json --trace trace.json
 """
 
 from __future__ import annotations
@@ -31,6 +34,16 @@ from src.bench.model_flywheel.legal_exporter import (  # noqa: E402
     ModelFlywheelExportError,
     export_legal,
     load_domain_pack,
+)
+from src.bench.model_flywheel.trainer import (  # noqa: E402
+    DEFAULT_ABSTAIN_THRESHOLD,
+    DEFAULT_EPOCHS,
+    DEFAULT_L2,
+    DEFAULT_LR,
+    DEFAULT_MAX_VOCAB,
+    ModelTrainingError,
+    predict_baseline,
+    train_baseline,
 )
 
 
@@ -84,6 +97,41 @@ def cmd_validate_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_train_baseline(args: argparse.Namespace) -> int:
+    artifact = train_baseline(
+        Path(args.manifest),
+        Path(args.out),
+        allow_unready=args.allow_unready,
+        max_vocab=args.max_vocab,
+        epochs=args.epochs,
+        lr=args.lr,
+        l2=args.l2,
+        abstain_threshold=args.abstain_threshold,
+        version=args.version,
+    )
+    _emit(
+        {
+            "ok": True,
+            "model_id": artifact["model_id"],
+            "version": artifact["version"],
+            "digest": artifact["digest"],
+            "deployment_status": artifact["deployment_status"],
+            "production_eligible": artifact["production_eligible"],
+            "data_gate_ready": artifact["data_gate_ready"],
+            "training_summary": artifact["training_summary"],
+            "eval": artifact["eval"],
+        }
+    )
+    return 0
+
+
+def cmd_predict_baseline(args: argparse.Namespace) -> int:
+    model = json.loads(Path(args.model).read_text(encoding="utf-8"))
+    trace = json.loads(Path(args.trace).read_text(encoding="utf-8"))
+    _emit({"ok": True, "prediction": predict_baseline(model, trace)})
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="FACET domain model flywheel contracts/export")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -104,6 +152,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_manifest = sub.add_parser("validate-manifest", help="validate a dataset_manifest.v1 JSON file")
     p_manifest.add_argument("--manifest", required=True)
     p_manifest.set_defaults(func=cmd_validate_manifest)
+
+    p_train = sub.add_parser("train-baseline", help="verify dataset gate and train an experimental linear baseline")
+    p_train.add_argument("--manifest", required=True)
+    p_train.add_argument("--out", required=True)
+    p_train.add_argument("--allow-unready", action="store_true", help="allow an unready dataset; output is experimental_only")
+    p_train.add_argument("--max-vocab", type=int, default=DEFAULT_MAX_VOCAB)
+    p_train.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
+    p_train.add_argument("--lr", type=float, default=DEFAULT_LR)
+    p_train.add_argument("--l2", type=float, default=DEFAULT_L2)
+    p_train.add_argument("--abstain-threshold", type=float, default=DEFAULT_ABSTAIN_THRESHOLD)
+    p_train.add_argument("--version", default="0.1.0")
+    p_train.set_defaults(func=cmd_train_baseline)
+
+    p_predict = sub.add_parser("predict-baseline", help="run one decision trace through a trained baseline model")
+    p_predict.add_argument("--model", required=True)
+    p_predict.add_argument("--trace", required=True)
+    p_predict.set_defaults(func=cmd_predict_baseline)
     return parser
 
 
@@ -112,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (ModelFlywheelContractError, ModelFlywheelExportError) as exc:
+    except (ModelFlywheelContractError, ModelFlywheelExportError, ModelTrainingError) as exc:
         _emit({"ok": False, "error": exc.as_dict()})
         return 1
 

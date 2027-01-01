@@ -151,6 +151,12 @@ model_recipes:
     training_ref: src/bench/obs/decision_model.py
     evaluation_ref: docs/model-training-decision-model.md
     description: 复用 bench-obs 决策模型基线的团队结果预测配方，样本达标前仅作实验性基线。
+  - id: legal-decision-trace-baseline
+    target_decision_points: [legal.contract_clause_verdict, legal.contract_review_spawn]
+    model_family: linear
+    training_ref: src/bench/model_flywheel/trainer.py
+    evaluation_ref: docs/model-flywheel.md
+    description: 通用 decision_trace.v1 纯 Python 基线训练器：校验 manifest/hash 与数据门禁，未达门禁只产出 experimental_only 工件；用于在两个法律决策点上建立可复现的校准与 abstain 基线，不代表生产模型。
 
 evaluation:
   frozen_eval_required: true

@@ -15,6 +15,15 @@ from .contracts import (
     validate_domain_pack,
 )
 
+from .trainer import (
+    FEATURE_VERSION,
+    MODEL_ARTIFACT_SCHEMA,
+    ModelTrainingError,
+    load_verified_dataset,
+    predict_baseline,
+    train_baseline,
+)
+
 __all__ = [
     "ABILITY_CARD_SCHEMA",
     "DATASET_MANIFEST_SCHEMA",
@@ -28,4 +37,10 @@ __all__ = [
     "validate_dataset_manifest",
     "validate_decision_trace",
     "validate_domain_pack",
+    "FEATURE_VERSION",
+    "MODEL_ARTIFACT_SCHEMA",
+    "ModelTrainingError",
+    "load_verified_dataset",
+    "predict_baseline",
+    "train_baseline",
 ]

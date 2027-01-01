@@ -132,6 +132,47 @@ python scripts/model_flywheel.py validate-manifest \
   - `passed=1 < 20`、`failed=1 < 20` 每类门禁；
 - Judge-C 文件当前不在干净的 `main` 工作树中（`data/finetune/judge-c/*.jsonl` 被 `.gitignore` 忽略，可复跑导出脚本生成）；导出器已支持 `--judge-c`，拿到真实文件即可导出 `legal.contract_clause_verdict` 数据集与清单，不会用 manifest 里的统计数字伪造行级样本。
 
+
+## 5.1 基线训练/评估器（`trainer.py`）
+
+在契约与导出之后，`src/bench/model_flywheel/trainer.py` 提供纯 Python、可复现的
+`decision_trace.v1` 基线训练器（无 sklearn/torch 依赖），把飞轮从“有数据清单”推进到
+“可验证地训练 + 冻结 held-out 评估”。
+
+命令行：
+
+```bash
+# 数据未过门禁时必须显式 --allow-unready；产物只能 experimental_only
+python scripts/model_flywheel.py train-baseline \
+  --manifest /path/to/dataset_manifest.legal.contract_review_spawn.json \
+  --out /path/to/model-out \
+  --allow-unready
+
+# 单条 trace 推理
+python scripts/model_flywheel.py predict-baseline \
+  --model /path/to/model-out/model.json \
+  --trace /path/to/one_trace.json
+```
+
+硬门禁与边界：
+
+- 读取 `dataset_manifest.v1` 并重新校验 schema/digest；校验 `traces.*.jsonl` 的 sha256 与
+  `record_count`；trace 逐条过 `decision_trace.v1` 校验；
+- manifest `ready=false` 时默认拒绝训练，必须显式 `--allow-unready`，且产物
+  `deployment_status=experimental_only`；`ready=true` 也最多到 `shadow_eligible`，
+  `production_eligible` 永远为 `false`（上线仍需 shadow/canary 与人工门）；
+- 特征只从决策前 `context`、`chosen` 的动作与候选集合大小抽取（字符/词 n-gram + 归一化），
+  不读取 `outcome` / `label` / `label_source` / `provenance`，避免标签泄漏；
+- 在 `train` split 上训练 L2 逻辑回归，在 `calibration` split 上拟合 Platt 校准（不足时
+  降级为恒等映射并显式标注），在 `test`（否则 `validation`）上报告混淆矩阵、每类
+  precision/recall、majority baseline、Brier、ECE、不同置信度阈值下的覆盖率与 abstain 率；
+- 产物：`model.json`（含 manifest digest、feature_version、vocab、权重、bias、校准参数、
+  digest）、`eval_report.json`、`predictions.heldout.jsonl`；重复训练同一数据与参数结果确定。
+
+当前真实法律团队导出只有 2 条、未过门禁，因此只能用于验证训练链路/接口和实验性基线，
+不能当作有效准确率或上线依据。`tests/test_model_flywheel_trainer.py` 覆盖未过门禁拒绝、
+`--allow-unready` 实验工件、hash 篡改拒绝、特征无标签泄漏、推理输出和 CLI 端到端。
+
 ## 6. 法律之后怎么复制到金融/客户个人模型
 
 新增领域时：
