@@ -178,7 +178,7 @@ def test_priority_domain_packs_have_expected_abilities_and_pattern_decision_poin
         assert primary["source_kind"] == "spawn_execution"
         assert primary["instrumentation_status"] == "active"
         assert secondary["source_kind"] == "labeled_examples"
-        assert secondary["instrumentation_status"] == "planned"
+        assert secondary["instrumentation_status"] == "active"
         assert secondary["verifier_refs"]
         if domain_id == "erp":
             assert secondary["evaluation"]["release_gate"].get("require_point_in_time_split") is True

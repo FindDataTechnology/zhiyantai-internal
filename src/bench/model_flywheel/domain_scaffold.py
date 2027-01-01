@@ -39,6 +39,7 @@ from .legal_exporter import (
     read_jsonl,
 )
 from .spawn_exporter import build_spawn_traces
+from .verifiers import is_verifier_implemented
 
 CATALOG_SCHEMA = "domain_flywheel_catalog.v1"
 COVERAGE_SCHEMA = "domain_flywheel_coverage.v1"
@@ -440,6 +441,10 @@ def build_domain_pack(
     pattern_verifiers = [dict(v) for v in spec["verifiers"]]
     pattern_verifier_ids = [v["id"] for v in pattern_verifiers]
 
+    secondary_instrumentation = (
+        "active" if all(is_verifier_implemented(vid) for vid in pattern_verifier_ids) else "planned"
+    )
+
     point_in_time = bool(secondary.get("point_in_time"))
     secondary_release_gate: dict[str, bool] = {
         "require_frozen_held_out": True,
@@ -549,7 +554,7 @@ def build_domain_pack(
                 },
                 "feature_groups": secondary["feature_groups"],
                 "verifier_refs": pattern_verifier_ids,
-                "instrumentation_status": "planned",
+                "instrumentation_status": secondary_instrumentation,
                 "min_labeled_samples": 200,
                 "min_per_class": 20,
                 "evaluation": {
@@ -583,7 +588,7 @@ def build_domain_pack(
             "release_gates": [
                 "必须存在冻结 held-out 测试集，禁止用训练样本回评。",
                 "必须报告按类召回、校准误差、abstain 覆盖率与按切片表现，不能只看总体准确率。",
-                "失败/风险类样本不足、instrumentation_status=planned 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。",
+                "失败/风险类样本不足、instrumentation_status 非 active 或数据门禁未通过时，模型只能 experimental/shadow，不得自动放行。",
                 "不得把模型自述、未复核弱标签、计划文案或占位链接当作真实真值或已交付证据。",
             ],
         },
@@ -604,6 +609,8 @@ def render_pack_yaml(pack: dict[str, Any]) -> str:
 
 
 def render_pack_readme(pack: dict[str, Any], entry: dict[str, Any]) -> str:
+    semantic_dp = next((dp for dp in pack["decision_points"] if dp.get("source_kind") == "labeled_examples"), None)
+    secondary_instrumentation = semantic_dp["instrumentation_status"] if semantic_dp else "planned"
     lines = [
         f"# {pack['title']}",
         "",
@@ -664,7 +671,14 @@ def render_pack_readme(pack: dict[str, Any], entry: dict[str, Any]) -> str:
         "",
         "- 真实数据未达门禁（min_labeled_samples=200、min_per_class=20）时，训练产物只能是 `experimental_only`，`production_eligible=false`。",
         "- 合成的 `dataset_tier=synthetic` 数据只用于验证链路与校准，不能作为真实模型效果或上线依据。",
-        "- 语义决策点当前为 `planned`，需要真实标注数据与对应验证器后再接入训练/评测。",
+        (
+            f"- 语义决策点 `instrumentation_status={secondary_instrumentation}`；"
+            + (
+                "确定性验证器已实现，可按特征组校验并配合 collect-labeled 采集，达到 200/20 门禁前只能 experimental/shadow。"
+                if secondary_instrumentation == "active"
+                else "需要真实标注数据与对应验证器后再接入训练/评测。"
+            )
+        ),
         "",
     ]
     return "\n".join(lines)

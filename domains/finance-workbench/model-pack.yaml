@@ -160,7 +160,7 @@ decision_points:
       adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；不接受回测收益或未复核模型自评作为真值，禁止用未来行情信息判定当时结论。
     feature_groups: [ticker_or_industry, thesis, evidence_refs, data_vintage, valuation_assumptions, risk_disclosure]
     verifier_refs: [finance-evidence-completeness, finance-point-in-time-check, leakage-reground-check]
-    instrumentation_status: planned
+    instrumentation_status: active
     min_labeled_samples: 200
     min_per_class: 20
     evaluation:

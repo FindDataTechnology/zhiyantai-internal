@@ -104,7 +104,7 @@ decision_points:
   - entry-link-reachability
   - copy-consistency-check
   - public-claims-evidence
-  instrumentation_status: planned
+  instrumentation_status: active
   min_labeled_samples: 200
   min_per_class: 20
   evaluation:

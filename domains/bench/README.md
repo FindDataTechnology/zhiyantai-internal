@@ -20,7 +20,7 @@
 | id | instrumentation_status | source_kind | title |
 | --- | --- | --- | --- |
 | `bench.spawn_outcome` | `active` | `spawn_execution` | 评测基准任务 spawn 执行结果 |
-| `bench.analysis_claim_verdict` | `planned` | `labeled_examples` | 分析结论可复核性判定 |
+| `bench.analysis_claim_verdict` | `active` | `labeled_examples` | 分析结论可复核性判定 |
 
 ## 常用命令
 
@@ -44,4 +44,4 @@ python scripts/model_flywheel.py collect-labeled \
 
 - 真实数据未达门禁（min_labeled_samples=200、min_per_class=20）时，训练产物只能是 `experimental_only`，`production_eligible=false`。
 - 合成的 `dataset_tier=synthetic` 数据只用于验证链路与校准，不能作为真实模型效果或上线依据。
-- 语义决策点当前为 `planned`，需要真实标注数据与对应验证器后再接入训练/评测。
+- 语义决策点 `instrumentation_status=active`；确定性验证器已实现，可按特征组校验并配合 collect-labeled 采集，达到 200/20 门禁前只能 experimental/shadow。

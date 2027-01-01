@@ -104,7 +104,7 @@ def test_finance_pack_is_valid_and_selects_spawn_decision_point():
     assert dp["min_ability_count"] == 1
     planned = [d for d in pack["decision_points"] if d["id"] == "finance.investment_claim_verdict"]
     assert len(planned) == 1
-    assert planned[0]["instrumentation_status"] == "planned"
+    assert planned[0]["instrumentation_status"] == "active"
     assert [r["id"] for r in pack["model_recipes"]] == [
         "finance-spawn-outcome-logreg",
         "finance-investment-claim-qwen-lora",

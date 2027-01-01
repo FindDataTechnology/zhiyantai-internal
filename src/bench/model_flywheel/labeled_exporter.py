@@ -37,6 +37,7 @@ from .legal_exporter import (
     load_domain_pack,
     write_jsonl,
 )
+from .verifiers import evaluate_semantic_verifiers, is_verifier_implemented
 
 LABELED_EXPORT_SCHEMA = "model_flywheel_labeled_export.v1"
 LABELED_SOURCE_SYSTEM = "model_flywheel.labeled_examples"
@@ -266,6 +267,8 @@ def build_labeled_traces(
                 {"line": line_no, "field": "human_override"},
             )
 
+        semantic_eval = evaluate_semantic_verifiers(list(dp.get("verifier_refs") or []), context)
+
         trace = {
             "schema": DECISION_TRACE_SCHEMA,
             "decision_id": f"{dp['id']}:{example_id}",
@@ -298,6 +301,8 @@ def build_labeled_traces(
                 "dataset_tier": tier,
                 "training_eligibility": True,
                 "split_group": split_group,
+                "semantic_verifier_verdict": semantic_eval["verdict"],
+                "semantic_verifiers": semantic_eval["results"],
             },
             "split": "unassigned",
         }
@@ -311,6 +316,45 @@ def build_labeled_traces(
         stats["matched"] += 1
 
     return traces, stats
+
+
+def _summarize_semantic_verifiers(dp: dict[str, Any], traces: list[dict[str, Any]]) -> dict[str, Any]:
+    refs = list(dp.get("verifier_refs") or [])
+    agreement = {"agree": 0, "disagree": 0, "unknown": 0}
+    by_verifier: dict[str, dict[str, Any]] = {
+        vid: {"status": "passed" if is_verifier_implemented(vid) else "unimplemented", "passed": 0, "failed": 0, "failed_reason_codes": {}}
+        for vid in refs
+    }
+    for trace in traces:
+        verdict = trace.get("provenance", {}).get("semantic_verifier_verdict")
+        label = trace.get("outcome", {}).get("label")
+        if verdict == "passed" and label == "pass" or verdict == "failed" and label == "fail":
+            agreement["agree"] += 1
+        elif verdict == "unknown":
+            agreement["unknown"] += 1
+        else:
+            agreement["disagree"] += 1
+        for result in trace.get("provenance", {}).get("semantic_verifiers") or []:
+            bucket = by_verifier.setdefault(
+                result["verifier_id"],
+                {"status": result["status"], "passed": 0, "failed": 0, "failed_reason_codes": {}},
+            )
+            if result["status"] == "passed":
+                bucket["passed"] += 1
+            elif result["status"] == "failed":
+                bucket["status"] = "failed"
+                bucket["failed"] += 1
+                for code in result.get("reason_codes") or []:
+                    bucket["failed_reason_codes"][code] = bucket["failed_reason_codes"].get(code, 0) + 1
+            else:
+                bucket["status"] = result["status"]
+    return {
+        "schema": "semantic_verifier_summary.v1",
+        "implemented": bool(refs) and all(is_verifier_implemented(vid) for vid in refs),
+        "refs": refs,
+        "agreement": agreement,
+        "by_verifier": by_verifier,
+    }
 
 
 def export_labeled_pack(
@@ -353,6 +397,7 @@ def export_labeled_pack(
     )
     manifest_path = output_dir / f"dataset_manifest.{dp['id']}.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    verifier_summary = _summarize_semantic_verifiers(dp, traces)
     summary = {
         "schema": LABELED_EXPORT_SCHEMA,
         "domain_id": pack["domain_id"],
@@ -365,6 +410,7 @@ def export_labeled_pack(
         "manifest_digest": manifest["digest"],
         "ready": manifest["ready"],
         "blocking_reasons": manifest["blocking_reasons"],
+        "semantic_verifiers": verifier_summary,
     }
     (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary

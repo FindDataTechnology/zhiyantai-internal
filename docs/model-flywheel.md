@@ -262,7 +262,7 @@ python scripts/model_flywheel.py generate-synthetic \
 
 ### 7.1 五套领域模式模板
 
-| pattern | 领域数 | 领域 | pattern 级语义决策点（planned） | 规划模型 family |
+| pattern | 领域数 | 领域 | pattern 级语义决策点（active，验证器已实现） | 规划模型 family |
 | --- | --- | --- | --- | --- |
 | `analysis-workbench` | 5 | law-workbench、data-ontology、bench、investment-research、marketing | `<domain>.analysis_claim_verdict` | `llm_lora` |
 | `retrieval-catalog` | 3 | serious-text、gov-politics、education | `<domain>.retrieval_grounding_verdict` | `hybrid` |
@@ -272,7 +272,7 @@ python scripts/model_flywheel.py generate-synthetic \
 
 每个生成的 `domain_pack.v1` 包含：
 
-- 两个决策点：主决策点 `<domain>.spawn_outcome`（`source_kind=spawn_execution`、`instrumentation_status=active`、passed/failed、200 样本 / 每类 20 样本门禁）和 pattern 级语义决策点（`source_kind=labeled_examples`、`instrumentation_status=planned`，必须先补齐标注数据与对应验证器才可训练）；
+- 两个决策点：主决策点 `<domain>.spawn_outcome`（`source_kind=spawn_execution`、`instrumentation_status=active`、passed/failed、200 样本 / 每类 20 样本门禁）和 pattern 级语义决策点（`source_kind=labeled_examples`、`instrumentation_status=active`，确定性验证器已实现；真实数据未达 200/20 门禁前不可训练）；
 - 来自真实 Ability 快照的 abilities（只写入快照中存在的 `ability_id/version/digest/name`，不编造能力）；
 - pattern 级验证器、标签/许可/租户隔离政策、slices 与模型配方（线性 spawn 基线 + 规划中的语义配方）。
 
@@ -317,7 +317,7 @@ python scripts/model_flywheel.py audit-coverage \
 | `erp` | 1 张 Ability 卡，0 条带标签轨迹 | accuracy 0.929825 vs majority 0.543860；Brier 0.072512；ECE 0.083137 | `erp.transaction_reconciliation_verdict` |
 | `marketing` | 3 张 Ability 卡，0 条带标签轨迹 | accuracy 0.918367 vs majority 0.612245；Brier 0.076973；ECE 0.047152 | `marketing.analysis_claim_verdict` |
 
-下一步若要让某领域从 `scaffolded` 变为真实可用：按该领域真实业务接入 FACET spawn 观测或专家标注，补足 200 样本 / 每类 20 样本门禁并把 pattern 语义决策点的验证器从 `planned` 落到可执行；`audit-coverage` 会按真实导出重算状态，不能靠改 YAML 声明“已覆盖”。客户个人/领域模型在同一 pack 上只增加租户私有校准、私有 adapter 或私有决策头，不跨租户共享原始数据。
+下一步若要让某领域从 `scaffolded` 变为真实可用：按该领域真实业务接入 FACET spawn 观测或专家标注，补足 200 样本 / 每类 20 样本门禁；pattern 语义决策点的确定性验证器已于 2027-01-02 补齐并激活，数据侧接入见 `docs/model-flywheel-labeling.md`；`audit-coverage` 会按真实导出重算状态，不能靠改 YAML 声明“已覆盖”。客户个人/领域模型在同一 pack 上只增加租户私有校准、私有 adapter 或私有决策头，不跨租户共享原始数据。
 
 ### 7.4 语义决策点标注采集：`collect-labeled`（2027-01-01）
 
@@ -349,3 +349,21 @@ python scripts/model_flywheel.py collect-labeled \
 - `--decision-point` 缺省时仅当 pack 恰好声明一个 `labeled_examples` 决策点才自动选择，否则以 `LABELED_DECISION_POINT_AMBIGUOUS` 要求显式指定；指向 `spawn_execution` 决策点会以 `WRONG_DECISION_POINT_KIND` 拒绝；
 - 对 `instrumentation_status=planned` 的决策点允许导出用于采集，但 manifest 会保留 `instrumentation_not_active: planned` 阻塞且 `ready=false`，不能训练；只有补齐验证器、修改 pack 激活 instrumentation 并重跑导出后才可能通过门禁；
 - 该导出器只做格式、标签策略、泄漏与门禁校验，不生成或补造标注；真实样本仍需领域专家按 `evidence_refs` 逐条提供。测试用临时 fixture 验证这些规则（`tests/test_model_flywheel_labeled.py`）。
+
+### 7.5 语义决策点确定性验证器与 `instrumentation_status=active`（2027-01-02）
+
+此前 5 套领域模式生成的 14 个语义决策点（外加 `finance.investment_claim_verdict`）只有描述性 `verifier_refs`，没有可执行实现，`instrumentation_status` 一直是 `planned`，即使收集到 200 条专家标注也无法过 `instrumentation_not_active` 门。本次补齐确定性验证器：
+
+- 模块：`src/bench/model_flywheel/verifiers.py`（18 个纯函数、逐条 fail-closed、只读决策前 `context`、不读取 `label`/`verdict`/`outcome`）。
+- 覆盖：
+  - `analysis-workbench`：`analysis-evidence-completeness` / `analysis-reproducible-calculation` / `leakage-precheck-context`
+  - `retrieval-catalog`：`retrieval-grounding-check` / `catalog-license-policy` / `source-freshness-check`
+  - `transaction-fulfillment`：`transaction-state-transition-check` / `ledger-reconciliation-check` / `transaction-idempotency-evidence`
+  - `execution-tooling`：`artifact-acceptance-check` / `execution-receipt-evidence` / `permission-quota-check`
+  - `surface-entry`：`entry-link-reachability` / `copy-consistency-check` / `public-claims-evidence`
+  - `finance-workbench`：`finance-evidence-completeness` / `finance-point-in-time-check` / `leakage-reground-check`
+- 激活：`domain_scaffold.py` 在生成 pack 时仅当该 pattern 的全部 `verifier_refs` 都有实现才写 `instrumentation_status: active`；现有 13 个 pattern 生成包与 `finance-workbench` 的语义决策点已更新为 `active`（法律 `legal.contract_clause_verdict` 原先已有专用 `legal_exporter.py` 与 active 状态，不在本次 18 个 pattern 验证器内）。
+- 采集：`collect-labeled` 对每条样本运行该决策点的全部验证器，把逐验证器结果写入 trace 的 `provenance.semantic_verifiers` 与 `provenance.semantic_verifier_verdict`，并在 `summary.semantic_verifiers` 汇总 `implemented`、与人工标签的 `agreement{agree,disagree,unknown}`、各验证器 `passed/failed` 与失败原因码。人工/专家标签仍是训练真值；验证器不一致不会丢弃 gold/silver 行，而是显式记录供审片与模型对比。
+- 特征组最小字段：各 pattern 的 `feature_groups` 即验证器读取的 `context` 字段（如教育要求 `query/returned_items/provenance/license_tier/freshness/coverage`；ERP 要求 `entity_state/event/idempotency_key/external_receipts/ledger_entries/reconciliation_diff`；投研要求 `ticker_or_industry/thesis/evidence_refs/data_vintage/valuation_assumptions/risk_disclosure`）。缺字段按 fail-closed 记失败原因码。
+- 验收：`tests/test_model_flywheel_semantic_verifiers.py` 覆盖 18 个验证器的通过/失败/缺失字段、全部 pack 语义决策点 active 且 refs 有实现、`collect-labeled` 记录验证器与人工标签不一致但不丢行；既有 `test_model_flywheel_labeled.py` 用真实 education pack 达到 200 条数据门禁并只产出 `shadow_eligible`。`uv run --frozen pytest tests/test_model_flywheel*.py tests/test_flywheel_export.py` → 88 passed。
+- 证据边界：验证器是确定性规则基线，不是模型效果；达到 200 条/每类 20 条且带 `evidence_refs` 后仍需冻结 held-out、校准与 abstain 评审，`production_eligible` 依旧不由数据门禁单独决定。

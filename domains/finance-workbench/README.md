@@ -19,7 +19,7 @@
 | 决策点 | 状态 | 数据源 | 标签 | 说明 |
 | --- | --- | --- | --- | --- |
 | `finance.analysis_spawn_outcome` | `active` | `spawn_execution`（bench-obs） | `passed` / `failed` | 给定金融/投研 Ability 配置与任务上下文，预测该次 spawn 是否通过 FACET work record 验收；最小能力数 1。 |
-| `finance.investment_claim_verdict` | `planned` | `labeled_examples` | `pass` / `fail` | 投研结论/建议是否满足证据与合规要求；暂无真实标注集与导出器，YAML 中仅有 LoRA 配方占位。 |
+| `finance.investment_claim_verdict` | `active` | `labeled_examples` | `pass` / `fail` | 投研结论/建议是否满足证据与合规要求；已接入 `collect-labeled` 导出器与 3 个确定性验证器（证据完整性、point-in-time、泄露重接地），仍缺真实标注集。 |
 
 共同数据门禁：至少 200 条已标注样本、每类至少 20 条；`finance.investment_claim_verdict` 另要求冻结 held-out、point-in-time 切分、校准与 abstain 策略。门禁未过时 `manifest.ready=false`，训练器默认拒训；显式 `--allow-unready` 也只产出 `deployment_status=experimental_only`、`production_eligible=false`。
 
@@ -72,7 +72,7 @@ python scripts/model_flywheel.py train-baseline \
 1. **样本量与覆盖**：17 条远低于 200 门槛，failed 仅 7 条；需要持续从真实 spawn/work 观测积累，尤其是失败样本与 16 个尚未出现的 Ability。
 2. **标签质量**：当前只把 `outcome.status=passed/failed` 且带 work record 证据的样本作为标签；`unavailable/pending` 必须排除，不伪造标签或被拒候选。
 3. **切分**：后续样本量提升后需按任务/标的/时间窗口做 point-in-time 分组切分，避免时间泄漏；当前 17 条只做确定性 `split_group` 切分。
-4. **投研结论判定**：`finance.investment_claim_verdict` 仍为 planned，需要真实标注数据、证据完整性验证器与 point-in-time 校验，再接 LoRA/规则混合配方。
+4. **投研结论判定**：`finance.investment_claim_verdict` 已 `active`，导出器与 3 个确定性验证器已就绪；仍需收集 200 条/每类 20 条真实标注（带 `evidence_refs` 与 point-in-time 数据口径），过门禁后再接 LoRA/规则混合配方。
 5. **租户与客户个人模型**：领域包只提供公共底座；客户私有信号、校准与决策头必须租户内隔离，不能把私有数据写回公共训练集。
 
 相关文档：`docs/model-flywheel.md`、`domains/law-workbench/model-pack.yaml`。

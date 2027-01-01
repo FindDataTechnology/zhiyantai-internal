@@ -68,13 +68,22 @@ def _education_active_pack(tmp_path: Path) -> Path:
     return pack_path
 
 
+def _education_planned_pack(tmp_path: Path) -> Path:
+    pack = yaml.safe_load(EDUCATION_PACK.read_text(encoding="utf-8"))
+    target = next(dp for dp in pack["decision_points"] if dp["id"] == "education.retrieval_grounding_verdict")
+    target["instrumentation_status"] = "planned"
+    pack_path = tmp_path / "education-planned-pack.yaml"
+    pack_path.write_text(yaml.safe_dump(pack, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return pack_path
+
+
 def test_collect_labeled_exports_planned_pattern_dp_honestly(tmp_path):
     rows = [_row(i, "pass" if i % 2 == 0 else "fail") for i in range(6)]
     input_path = tmp_path / "education-grounding.jsonl"
     out = tmp_path / "export"
     _write_rows(input_path, rows)
 
-    summary = export_labeled_pack(EDUCATION_PACK, input_path, out)
+    summary = export_labeled_pack(_education_planned_pack(tmp_path), input_path, out)
     assert summary["schema"] == LABELED_EXPORT_SCHEMA
     assert summary["decision_point"] == "education.retrieval_grounding_verdict"
     assert summary["record_count"] == 6
@@ -106,7 +115,7 @@ def test_collect_labeled_exports_planned_pattern_dp_honestly(tmp_path):
 
 
 def test_collect_labeled_active_dp_reaches_ready_and_trains_shadow_only(tmp_path):
-    pack_path = _education_active_pack(tmp_path)
+    pack_path = EDUCATION_PACK
     rows = []
     for i in range(200):
         label = "pass" if i % 2 == 0 else "fail"
@@ -126,6 +135,19 @@ def test_collect_labeled_active_dp_reaches_ready_and_trains_shadow_only(tmp_path
     assert manifest["label_counts"] == {"fail": 100, "pass": 100}
     assert manifest["label_sources"] == {"ai_reviewer": 67, "human": 133}
     assert manifest["tier_counts"] == {"gold": 133, "silver": 67}
+
+    semantic = summary["semantic_verifiers"]
+    assert semantic["implemented"] is True
+    assert semantic["agreement"]["agree"] == 100
+    assert semantic["agreement"]["disagree"] == 100
+    for result in semantic["by_verifier"].values():
+        assert result["status"] == "passed"
+        assert result["passed"] == 200
+        assert result["failed"] == 0
+    traces = [json.loads(line) for line in Path(summary["trace_file"]).read_text(encoding="utf-8").splitlines() if line]
+    assert all(trace["provenance"]["semantic_verifier_verdict"] == "passed" for trace in traces)
+    assert all(len(trace["provenance"]["semantic_verifiers"]) == 3 for trace in traces)
+    assert all(trace["provenance"]["semantic_verifiers"][0]["schema"] == "semantic_verifier_result.v1" for trace in traces)
 
     artifact = train_baseline(Path(summary["manifest"]), tmp_path / "model")
     assert artifact["deployment_status"] == "shadow_eligible"
@@ -210,7 +232,13 @@ def test_collect_labeled_cli_end_to_end(tmp_path):
     payload = json.loads(completed.stdout)
     assert payload["record_count"] == 3
     assert payload["ready"] is False
-    assert "instrumentation_not_active: planned" in payload["blocking_reasons"]
+    assert not any("instrumentation_not_active" in reason for reason in payload["blocking_reasons"])
+    assert payload["semantic_verifiers"]["implemented"] is True
+    assert payload["semantic_verifiers"]["refs"] == [
+        "retrieval-grounding-check",
+        "catalog-license-policy",
+        "source-freshness-check",
+    ]
     assert (out / "dataset_manifest.education.retrieval_grounding_verdict.json").exists()
 
     wrong = subprocess.run(

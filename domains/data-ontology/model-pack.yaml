@@ -106,7 +106,7 @@ decision_points:
   - analysis-evidence-completeness
   - analysis-reproducible-calculation
   - leakage-precheck-context
-  instrumentation_status: planned
+  instrumentation_status: active
   min_labeled_samples: 200
   min_per_class: 20
   evaluation:

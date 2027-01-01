@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from src.bench.model_flywheel.contracts import (
     DATASET_TIERS,
@@ -164,8 +165,13 @@ def test_synthetic_law_clause_verdict_uses_another_decision_point(tmp_path):
 
 
 def test_planned_finance_decision_point_stays_blocked_by_instrumentation_gate(tmp_path):
+    pack = yaml.safe_load(FINANCE_PACK.read_text(encoding="utf-8"))
+    target = next(dp for dp in pack["decision_points"] if dp["id"] == "finance.investment_claim_verdict")
+    target["instrumentation_status"] = "planned"
+    planned_pack = tmp_path / "finance-planned-pack.yaml"
+    planned_pack.write_text(yaml.safe_dump(pack, allow_unicode=True, sort_keys=False), encoding="utf-8")
     summary = generate_synthetic_dataset(
-        FINANCE_PACK,
+        planned_pack,
         tmp_path / "planned",
         decision_point="finance.investment_claim_verdict",
         records=240,

@@ -110,7 +110,7 @@ decision_points:
   - artifact-acceptance-check
   - execution-receipt-evidence
   - permission-quota-check
-  instrumentation_status: planned
+  instrumentation_status: active
   min_labeled_samples: 200
   min_per_class: 20
   evaluation:
