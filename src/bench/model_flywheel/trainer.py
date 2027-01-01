@@ -32,9 +32,9 @@ from .contracts import (
 )
 
 MODEL_ARTIFACT_SCHEMA = "decision_baseline.v1"
-FEATURE_VERSION = "decision_trace_text_v1"
+FEATURE_VERSION = "decision_trace_text_v2"
 DEFAULT_MAX_VOCAB = 2000
-DEFAULT_EPOCHS = 250
+DEFAULT_EPOCHS = 600
 DEFAULT_LR = 0.15
 DEFAULT_L2 = 0.01
 DEFAULT_ABSTAIN_THRESHOLD = 0.60
@@ -196,9 +196,16 @@ def _flatten_context(value: Any, path: str = "") -> Iterable[tuple[str, Any]]:
         yield path, value
 
 
+def _is_technical_noise_token(token: str) -> bool:
+    """Drop opaque numeric IDs and long hex digests that dilute text features."""
+    if token.isdigit():
+        return True
+    return len(token) >= 8 and all(ch in "0123456789abcdef" for ch in token)
+
+
 def _text_tokens(text: str) -> list[str]:
     lowered = text.lower()
-    tokens = _ASCII_WORD_RE.findall(lowered)
+    tokens = [tok for tok in _ASCII_WORD_RE.findall(lowered) if not _is_technical_noise_token(tok)]
     for run in _CJK_RUN_RE.findall(text):
         # Unigrams + bigrams carry enough signal for a tiny baseline while
         # keeping the vocabulary bounded for small legal datasets.
@@ -300,7 +307,7 @@ def _fit_logreg(
     return weights, bias
 
 
-def _fit_platt(logits: list[float], labels: list[int], *, epochs: int = 200, lr: float = 0.05) -> dict[str, Any]:
+def _fit_platt(logits: list[float], labels: list[int], *, epochs: int = 2000, lr: float = 0.05) -> dict[str, Any]:
     if len(set(labels)) < 2 or len(logits) < 2:
         return {"a": 1.0, "b": 0.0, "status": "identity_insufficient_calibration_split", "n": len(logits)}
     a, b = 1.0, 0.0

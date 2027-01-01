@@ -90,9 +90,10 @@ def cmd_collect_legal(args: argparse.Namespace) -> int:
 
 
 def cmd_collect_spawn(args: argparse.Namespace) -> int:
+    export_dirs = [Path(d) for d in args.export_dir]
     summary = export_spawn_pack(
         Path(args.pack),
-        Path(args.export_dir),
+        export_dirs[0] if len(export_dirs) == 1 else export_dirs,
         Path(args.out),
         decision_point=args.decision_point,
         seed=args.seed,
@@ -190,7 +191,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_spawn = sub.add_parser("collect-spawn", help="export ability cards + observed spawn traces for any domain pack")
     p_spawn.add_argument("--pack", required=True)
-    p_spawn.add_argument("--export-dir", required=True, help="directory containing ability_snapshots.jsonl/spawn_executions.jsonl")
+    p_spawn.add_argument(
+        "--export-dir",
+        required=True,
+        action="append",
+        help="directory containing ability_snapshots.jsonl/spawn_executions.jsonl; repeat to merge multiple export dates",
+    )
     p_spawn.add_argument("--out", required=True)
     p_spawn.add_argument("--decision-point", help="optional explicit spawn decision point id (defaults to pack source_kind=spawn_execution)")
     p_spawn.add_argument("--seed", default=DEFAULT_SPLIT_SEED)

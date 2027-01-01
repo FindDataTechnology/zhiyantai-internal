@@ -109,15 +109,17 @@ python scripts/model_flywheel.py validate-manifest \
   --manifest /path/to/dataset_manifest.legal.contract_review_spawn.json
 
 # 任意领域包（如金融）通用导出：Ability 卡 + spawn 观测轨迹 + 数据集清单
+# --export-dir 可重复传入多个导出日期目录；快照按 published_at 取最新，spawn 按 execution_id 跨目录去重
 python scripts/model_flywheel.py collect-spawn \
   --pack domains/finance-workbench/model-pack.yaml \
+  --export-dir /path/to/2026-12-29-ability-obs \
   --export-dir /path/to/2026-12-30-ability-v28-sprint-obs \
   --out /path/to/2027-01-01-finance-workbench-pack-v1
 ```
 
 导出器行为：
 
-- `collect-spawn` 是通用入口，按领域包声明的 Ability 集合匹配真实 spawn 行，按 `source_kind=spawn_execution` 自动选择决策点（也可 `--decision-point` 显式指定），按 `spawn_execution_id` 去重，只导出 `passed/failed` 且带任务标识的轨迹；`unavailable/pending` 计入 `skipped_unlabeled`，绝不伪造标签；
+- `collect-spawn` 是通用入口，按领域包声明的 Ability 集合匹配真实 spawn 行，按 `source_kind=spawn_execution` 自动选择决策点（也可 `--decision-point` 显式指定），按 `spawn_execution_id` 去重（多目录时按输入顺序先到先得），只导出 `passed/failed` 且带任务标识的轨迹；`unavailable/pending` 计入 `skipped_unlabeled`，绝不伪造标签；多目录输入时 Ability 快照按 `(ability_id, version)` 合并并选择最新 `published_at`，`summary.json.inputs` 记录每个输入目录的行数；
 - `ability_cards.jsonl`：只生成领域包声明的 Ability；缺失快照会进入 `summary.json.ability_cards.missing`，不会编造；
 - `traces.<decision_point>.jsonl`：只导出有真实标签的记录，未标注的会记入 `stats.skipped_unlabeled`；
 - 团队 spawn 轨迹保留真实 `abilities`、`ability_set_digest`、任务与验收结果；`candidate_set_complete=false`；
@@ -175,9 +177,10 @@ python scripts/model_flywheel.py predict-baseline \
   （`synthetic_only=true` 并写入 `synthetic_fixture_only` 阻塞项）；合成数据与真实数据混合时
   直接以 `SYNTHETIC_DATA_MIXED` 拒绝；
 - 特征只从决策前 `context`、`chosen` 的动作与候选集合大小抽取（字符/词 n-gram + 归一化），
-  不读取 `outcome` / `label` / `label_source` / `provenance`，避免标签泄漏；
-- 在 `train` split 上训练 L2 逻辑回归，在 `calibration` split 上拟合 Platt 校准（不足时
-  降级为恒等映射并显式标注），在 `test`（否则 `validation`）上报告混淆矩阵、每类
+  不读取 `outcome` / `label` / `label_source` / `provenance`，避免标签泄漏；`decision_trace_text_v2`
+  会过滤纯数字 ID 和长度 ≥8 的十六进制摘要 token，避免随机 ID 稀释词表；
+- 在 `train` split 上训练 L2 逻辑回归（默认 600 epochs），在 `calibration` split 上拟合 Platt 校准
+  （默认 2000 次迭代；样本不足时降级为恒等映射并显式标注），在 `test`（否则 `validation`）上报告混淆矩阵、每类
   precision/recall、majority baseline、Brier、ECE、不同置信度阈值下的覆盖率与 abstain 率；
   若 held-out 缺少某一类、样本数 <20 或校准未拟合，会写入 `eval.caveats`，避免只看 accuracy 误判；
 - 产物：`model.json`（含 manifest digest、feature_version、vocab、权重、bias、校准参数、
@@ -216,11 +219,11 @@ python scripts/model_flywheel.py generate-synthetic \
 
 | 决策点 | 样本/切分 | held-out 结果 | 说明 |
 | --- | --- | --- | --- |
-| `finance.analysis_spawn_outcome` | 600 条（passed 306 / failed 294）；train 418 / cal 57 / val 65 / test 60 | accuracy 0.916667 vs majority 0.55；Brier 0.162268；ECE 0.293596 | `ready=true` 但 `experimental_only`、`production_eligible=false` |
-| `legal.contract_clause_verdict` | 600 条（pass 298 / fail 302）；train 442 / cal 57 / val 52 / test 49 | accuracy 0.938776 vs majority 0.591837；Brier 0.165865；ECE 0.327132 | 同上，仅证明通用链路可在另一决策点工作 |
+| `finance.analysis_spawn_outcome` | 600 条（passed 306 / failed 294）；train 418 / cal 57 / val 65 / test 60 | accuracy 0.916667 vs majority 0.55；Brier 0.076105；ECE 0.012446 | `ready=true` 但 `experimental_only`、`production_eligible=false` |
+| `legal.contract_clause_verdict` | 600 条（pass 298 / fail 302）；train 442 / cal 57 / val 52 / test 49 | accuracy 0.938776 vs majority 0.591837；Brier 0.057640；ECE 0.024820 | 同上，仅证明通用链路可在另一决策点工作 |
 
 这组结果只证明“特征 → 训练 → held-out 预测 → 校准/abstain 报告”链路在合成已知信号上有效；
-ECE 偏高也说明当前 250-epoch 基线的概率校准仍然较弱，不能作为真实模型效果或上线依据。
+过滤随机 ID 并加长训练/校准迭代后 ECE 从 0.29–0.33 降到 0.01–0.02，但仍只是合成 fixture，不能作为真实模型效果或上线依据。
 
 ## 6. 法律之后怎么复制到金融/客户个人模型
 
@@ -236,7 +239,7 @@ ECE 偏高也说明当前 250-epoch 基线的概率校准仍然较弱，不能�
 - `traces.finance.analysis_spawn_outcome.jsonl`：17 条带标签真实轨迹（`passed=10`、`failed=7`）；扫描 60 条，领域匹配 21 条、跳过 4 条 `unavailable`、39 条非本领域，去重 0、低于最小能力数 0；带标签轨迹中仅 `commercial-analysis-research`(15)、`commercial-analysis-company`(1)、`commercial-analysis-store`(1) 出现，其余 16 个 Ability 当前没有带标签 spawn 观测；
 - `dataset_manifest.finance.analysis_spawn_outcome.json`：`record_count=17`、`split_counts={train:14, test:2, validation:1}`、`ready=false`，阻塞项 `sample_count_below_minimum: 17 < 200`、`label_class_below_minimum: passed=10 < 20`、`label_class_below_minimum: failed=7 < 20`，digest `9ee8050d6f9dd38d134c0d90974e49d2045310422f6ff1c22306fa924009cd1f`。
 
-实验性训练产物：`/Users/chengsishi/finddata/obs-training-exports/2027-01-01-finance-workbench-baseline-v1`，`deployment_status=experimental_only`、`production_eligible=false`；train n=14（passed 8/failed 6）、calibration n=0（恒等映射）、held-out test n=2 且全为 passed；accuracy=1.0 与 majority_baseline=1.0 相同，Brier 0.156212、ECE 0.395236；`eval.caveats=[heldout_split_missing_label: failed, heldout_n_below_20: 2, calibration_not_fitted: insufficient calibration split]`。该产物只用于验证链路，不能宣称金融模型有效或上线。
+实验性训练产物：`/Users/chengsishi/finddata/obs-training-exports/2027-01-01-finance-workbench-baseline-v1`，`deployment_status=experimental_only`、`production_eligible=false`；train n=14（passed 8/failed 6）、calibration n=0（恒等映射）、held-out test n=2 且全为 passed；accuracy=1.0 与 majority_baseline=1.0 相同，Brier 0.137882、ECE 0.371324；`eval.caveats=[heldout_split_missing_label: failed, heldout_n_below_20: 2, calibration_not_fitted: insufficient calibration split]`。该产物只用于验证链路，不能宣称金融模型有效或上线。
 
 ### 6.2 复制到新领域/客户个人模型的步骤
 

@@ -25,6 +25,7 @@ from src.bench.model_flywheel.trainer import (
     ModelTrainingError,
     load_verified_dataset,
     predict_baseline,
+    trace_features,
     trace_text,
     train_baseline,
 )
@@ -209,6 +210,17 @@ def test_trace_text_excludes_outcome_and_hidden_label_fields(tmp_path):
     nested = copy.deepcopy(traces[0])
     nested["context"]["meta"] = {"verdict": "SECRET_NESTED_VERDICT_VALUE"}
     assert "SECRET_NESTED_VERDICT_VALUE" not in trace_text(nested)
+
+
+def test_feature_tokens_drop_numeric_ids_and_hex_digests(tmp_path):
+    trace = _trace(0, "pass", "train", "合同条款明确")
+    trace["context"]["task"] = {"id": "task-000123456"}
+    trace["context"]["ability_set_digest"] = "a" * 64
+    trace["context"]["note"] = "keep-me"
+    tokens = trace_features(trace)
+    assert "000123456" not in tokens
+    assert "a" * 64 not in tokens
+    assert "keep" in tokens
 
 
 def test_predict_baseline_returns_probability_and_abstain(tmp_path):

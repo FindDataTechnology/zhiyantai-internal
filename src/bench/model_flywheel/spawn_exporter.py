@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .contracts import (
     DECISION_TRACE_SCHEMA,
@@ -53,6 +53,33 @@ def _number_or_none(value: Any) -> float | None:
 
 def _pack_ability_ids(pack: dict[str, Any]) -> set[str]:
     return {a["ability_id"] for a in pack["abilities"]}
+
+
+def _normalize_export_dirs(export_dir: Path | Sequence[Path]) -> list[Path]:
+    if isinstance(export_dir, (str, Path)):
+        dirs = [Path(export_dir)]
+    else:
+        dirs = [Path(d) for d in export_dir]
+    if not dirs:
+        raise ModelFlywheelExportError("SOURCE_MISSING", "at least one export-dir is required")
+    return dirs
+
+
+def _merge_snapshots(batches: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Merge ability snapshots across exports; latest published_at wins per version."""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    for batch in batches:
+        for snap in batch:
+            key = (str(snap.get("ability_id") or ""), str(snap.get("version") or ""))
+            stamp = str(snap.get("published_at") or snap.get("published_at_ms") or "")
+            previous = merged.get(key)
+            if previous is None:
+                merged[key] = snap
+                continue
+            prev_stamp = str(previous.get("published_at") or previous.get("published_at_ms") or "")
+            if stamp >= prev_stamp:
+                merged[key] = snap
+    return list(merged.values())
 
 
 def select_spawn_decision_point(pack: dict[str, Any], decision_point: str | None = None) -> dict[str, Any]:
@@ -224,25 +251,52 @@ def build_spawn_traces(
 
 def export_spawn_pack(
     pack_path: Path,
-    export_dir: Path,
+    export_dir: Path | Sequence[Path],
     output_dir: Path,
     *,
     decision_point: str | None = None,
     seed: str = DEFAULT_SPLIT_SEED,
     version: str = "0.1.0",
 ) -> dict[str, Any]:
-    """Export ability cards + observed spawn decision traces for any domain pack."""
+    """Export ability cards + observed spawn traces for any domain pack.
+
+    ``export_dir`` may be a single directory or a sequence of export directories
+    (e.g. observations from multiple dates). Snapshot versions are merged by
+    latest ``published_at``; spawn rows are concatenated and deduplicated by
+    ``spawn_execution_id`` in input order (first occurrence wins).
+    """
     pack = load_domain_pack(pack_path)
     dp_obj = select_spawn_decision_point(pack, decision_point)
     dp = dp_obj["id"]
-    snapshots_path = export_dir / "ability_snapshots.jsonl"
-    spawn_path = export_dir / "spawn_executions.jsonl"
-    if not snapshots_path.exists():
-        raise ModelFlywheelExportError("SOURCE_MISSING", f"missing {snapshots_path}")
-    if not spawn_path.exists():
-        raise ModelFlywheelExportError("SOURCE_MISSING", f"missing {spawn_path}")
-    snapshots = read_jsonl(snapshots_path)
-    spawn_rows = read_jsonl(spawn_path)
+    export_dirs = _normalize_export_dirs(export_dir)
+
+    snapshot_batches: list[list[dict[str, Any]]] = []
+    spawn_batches: list[list[dict[str, Any]]] = []
+    inputs: list[dict[str, Any]] = []
+    source_files: list[dict[str, Any]] = []
+    for directory in export_dirs:
+        snapshots_path = directory / "ability_snapshots.jsonl"
+        spawn_path = directory / "spawn_executions.jsonl"
+        if not snapshots_path.exists():
+            raise ModelFlywheelExportError("SOURCE_MISSING", f"missing {snapshots_path}")
+        if not spawn_path.exists():
+            raise ModelFlywheelExportError("SOURCE_MISSING", f"missing {spawn_path}")
+        snap_batch = read_jsonl(snapshots_path)
+        spawn_batch = read_jsonl(spawn_path)
+        snapshot_batches.append(snap_batch)
+        spawn_batches.append(spawn_batch)
+        inputs.append(
+            {
+                "export_dir": str(directory),
+                "ability_snapshots": len(snap_batch),
+                "spawn_executions": len(spawn_batch),
+            }
+        )
+        source_files.append({"path": str(spawn_path), "sha256": file_sha256(spawn_path), "rows": len(spawn_batch)})
+        source_files.append({"path": str(snapshots_path), "sha256": file_sha256(snapshots_path), "rows": len(snap_batch)})
+
+    snapshots = _merge_snapshots(snapshot_batches)
+    spawn_rows = [row for batch in spawn_batches for row in batch]
     created_at = _now_iso()
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -260,8 +314,7 @@ def export_spawn_pack(
         traces,
         [
             {"path": str(trace_path), "sha256": file_sha256(trace_path), "rows": len(traces)},
-            {"path": str(spawn_path), "sha256": file_sha256(spawn_path), "rows": len(spawn_rows)},
-            {"path": str(snapshots_path), "sha256": file_sha256(snapshots_path), "rows": len(snapshots)},
+            *source_files,
         ],
         dataset_id=f"{pack['domain_id']}.{dp}",
         version=version,
@@ -288,5 +341,6 @@ def export_spawn_pack(
         datasets=datasets,
         stats={dp: stats},
     )
+    summary["inputs"] = inputs
     (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return summary

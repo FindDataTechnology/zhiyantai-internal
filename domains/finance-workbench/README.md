@@ -58,7 +58,7 @@ python scripts/model_flywheel.py train-baseline \
 | train n | 14（passed 8 / failed 6） | 仅够跑通特征与优化链路 |
 | calibration n | 0 | 校准退化为恒等映射，ECE 不可用于上线判断 |
 | held-out test n | 2（全为 passed） | 缺少 failed 样本；accuracy 1.0 与 majority_baseline 1.0 相同，不能说明模型有效 |
-| Brier / ECE | 0.156212 / 0.395236 | ECE 偏高且未校准 |
+| Brier / ECE | 0.137882 / 0.371324 | ECE 偏高且未校准 |
 | eval caveats | `heldout_split_missing_label: failed`、`heldout_n_below_20: 2`、`calibration_not_fitted: insufficient calibration split` | trainer 已显式写入评估报告 |
 
 这次训练只证明"真实金融观测 → 通用导出 → 数据门禁 → 受控基线训练/评测"全链路可运行；**不能**用来宣称金融决策模型已经有效，更不能上线。

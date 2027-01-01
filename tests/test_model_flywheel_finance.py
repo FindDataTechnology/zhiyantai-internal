@@ -220,6 +220,98 @@ def test_export_spawn_from_finance_fixture_normalizes_cost_and_skips_noise(tmp_p
     assert manifest["ready"] is False
 
 
+def test_collect_spawn_merges_multiple_exports_with_latest_snapshot_and_cross_dir_dedup(tmp_path):
+    old_export = tmp_path / "old-export"
+    new_export = tmp_path / "new-export"
+    old_export.mkdir()
+    new_export.mkdir()
+
+    old_research = _snapshot(RESEARCH, "旧研究名称")
+    old_research["published_at"] = "2026-12-29T00:00:00Z"
+    new_research = _snapshot(RESEARCH, "新研究名称")
+    new_research["published_at"] = "2026-12-30T00:00:00Z"
+    company = _snapshot(COMPANY, "公司基本面与估值")
+
+    old_rows = {
+        "ability_snapshots.jsonl": [old_research],
+        "spawn_executions.jsonl": [
+            _spawn("exec-pass", "passed", abilities=[RESEARCH], cost={"amount": 0.01, "currency": "USD"}),
+            _spawn("exec-pending", "unavailable", abilities=[RESEARCH]),
+        ],
+    }
+    new_rows = {
+        "ability_snapshots.jsonl": [new_research, company],
+        "spawn_executions.jsonl": [
+            _spawn("exec-pass", "passed", abilities=[RESEARCH], cost={"amount": 0.01, "currency": "USD"}),
+            _spawn("exec-fail", "failed", abilities=[RESEARCH, COMPANY], cost=None),
+        ],
+    }
+    for directory, rows in ((old_export, old_rows), (new_export, new_rows)):
+        for name, items in rows.items():
+            with open(directory / name, "w", encoding="utf-8") as fh:
+                for row in items:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    out = tmp_path / "merged-out"
+    # Pass newer export first: latest published_at must still win for the duplicate
+    # research snapshot regardless of directory order.
+    summary = export_spawn_pack(FINANCE_PACK, [new_export, old_export], out)
+
+    assert summary["ability_cards"]["written"] == 2
+    assert len(summary["inputs"]) == 2
+    assert summary["inputs"][0]["export_dir"] == str(new_export)
+    assert summary["inputs"][1]["export_dir"] == str(old_export)
+    dataset = summary["datasets"][0]
+    assert dataset["record_count"] == 2
+    assert dataset["ready"] is False
+    stats = summary["stats"]["finance.analysis_spawn_outcome"]
+    assert stats == {
+        "scanned": 4,
+        "matched": 3,
+        "skipped_unlabeled": 1,
+        "skipped_not_domain": 0,
+        "skipped_duplicate": 1,
+        "skipped_below_min_ability_count": 0,
+    }
+
+    cards = {card["ability_id"]: card for card in read_jsonl(out / "ability_cards.jsonl")}
+    assert cards["commercial-analysis-research"]["name"] == "新研究名称"
+    assert cards["commercial-analysis-company"]["name"] == "公司基本面与估值"
+
+    manifest = json.loads((out / "dataset_manifest.finance.analysis_spawn_outcome.json").read_text(encoding="utf-8"))
+    validate_dataset_manifest(manifest)
+    source_paths = {Path(src["path"]).resolve() for src in manifest["source_files"]}
+    assert (new_export / "spawn_executions.jsonl").resolve() in source_paths
+    assert (old_export / "spawn_executions.jsonl").resolve() in source_paths
+    assert (new_export / "ability_snapshots.jsonl").resolve() in source_paths
+    assert (old_export / "ability_snapshots.jsonl").resolve() in source_paths
+
+    cli_out = tmp_path / "merged-cli"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/model_flywheel.py"),
+            "collect-spawn",
+            "--pack",
+            str(FINANCE_PACK),
+            "--export-dir",
+            str(new_export),
+            "--export-dir",
+            str(old_export),
+            "--out",
+            str(cli_out),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["datasets"][0]["record_count"] == 2
+    assert len(payload["inputs"]) == 2
+
+
 def test_collect_spawn_cli_end_to_end(tmp_path):
     export_dir = tmp_path / "export"
     export_dir.mkdir()

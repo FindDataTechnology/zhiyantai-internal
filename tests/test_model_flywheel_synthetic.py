@@ -24,6 +24,7 @@ from src.bench.model_flywheel.synthetic import (
     select_binary_decision_point,
 )
 from src.bench.model_flywheel.trainer import (
+    FEATURE_VERSION,
     ModelTrainingError,
     load_verified_dataset,
     predict_baseline,
@@ -102,6 +103,12 @@ def test_synthetic_finance_dataset_trains_as_experimental_even_when_gate_ready(t
     out = tmp_path / "model"
     artifact = train_baseline(manifest_path, out)
     assert artifact["data_gate_ready"] is True
+    assert artifact["feature_version"] == FEATURE_VERSION
+    assert all(not tok.isdigit() for tok in artifact["vocab"])
+    assert all(
+        not (len(tok) >= 8 and all(ch in "0123456789abcdef" for ch in tok))
+        for tok in artifact["vocab"]
+    )
     assert artifact["synthetic_only"] is True
     assert artifact["deployment_status"] == "experimental_only"
     assert artifact["production_eligible"] is False
@@ -114,6 +121,8 @@ def test_synthetic_finance_dataset_trains_as_experimental_even_when_gate_ready(t
     assert artifact["eval"]["confusion"]["tp"] > 0
     assert artifact["eval"]["confusion"]["tn"] > 0
     assert artifact["eval"]["accuracy"] > artifact["eval"]["majority_baseline"]
+    assert artifact["eval"]["brier"] < 0.12
+    assert artifact["eval"]["ece"] < 0.1
 
     report = json.loads((out / "eval_report.json").read_text(encoding="utf-8"))
     assert report["synthetic_only"] is True
