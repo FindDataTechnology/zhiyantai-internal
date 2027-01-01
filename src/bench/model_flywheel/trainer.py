@@ -463,6 +463,15 @@ def train_baseline(
     if eval_rows:
         eval_metrics["abstain_threshold"] = abstain_threshold
         eval_metrics["abstain_rate"] = round(sum(1 for r in eval_rows if r["abstain"]) / len(eval_rows), 6)
+        caveats: list[str] = []
+        missing_eval_labels = sorted(set(labels_order) - set(eval_labels))
+        if missing_eval_labels:
+            caveats.append(f"heldout_split_missing_label: {','.join(missing_eval_labels)}")
+        if len(eval_labels) < 20:
+            caveats.append(f"heldout_n_below_20: {len(eval_labels)}")
+        if calibration.get("status") != "fitted":
+            caveats.append("calibration_not_fitted: insufficient calibration split")
+        eval_metrics["caveats"] = caveats
 
     feature_weights = {vocab[i]: round(w, 6) for i, w in enumerate(weights) if abs(w) >= 1e-6}
     created_at = _now_iso()

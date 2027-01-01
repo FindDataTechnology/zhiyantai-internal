@@ -1,7 +1,7 @@
 # FACET 领域模型飞轮（Domain Model Flywheel）
 
-> 首个试点：`domains/law-workbench/model-pack.yaml`（`domain_pack.v1`，版本 `0.1.0`）。
-> 实现：`src/bench/model_flywheel/`、`scripts/model_flywheel.py`、`tests/test_model_flywheel.py`。
+> 首个试点：`domains/law-workbench/model-pack.yaml`；第二个领域包：`domains/finance-workbench/model-pack.yaml`（均为 `domain_pack.v1`，版本 `0.1.0`）。
+> 实现：`src/bench/model_flywheel/`、`scripts/model_flywheel.py`、`tests/test_model_flywheel*.py`。
 
 ## 1. 定位
 
@@ -107,10 +107,17 @@ python scripts/model_flywheel.py collect-legal \
 # 校验生成的数据集清单
 python scripts/model_flywheel.py validate-manifest \
   --manifest /path/to/dataset_manifest.legal.contract_review_spawn.json
+
+# 任意领域包（如金融）通用导出：Ability 卡 + spawn 观测轨迹 + 数据集清单
+python scripts/model_flywheel.py collect-spawn \
+  --pack domains/finance-workbench/model-pack.yaml \
+  --export-dir /path/to/2026-12-30-ability-v28-sprint-obs \
+  --out /path/to/2027-01-01-finance-workbench-pack-v1
 ```
 
 导出器行为：
 
+- `collect-spawn` 是通用入口，按领域包声明的 Ability 集合匹配真实 spawn 行，按 `source_kind=spawn_execution` 自动选择决策点（也可 `--decision-point` 显式指定），按 `spawn_execution_id` 去重，只导出 `passed/failed` 且带任务标识的轨迹；`unavailable/pending` 计入 `skipped_unlabeled`，绝不伪造标签；
 - `ability_cards.jsonl`：只生成领域包声明的 Ability；缺失快照会进入 `summary.json.ability_cards.missing`，不会编造；
 - `traces.<decision_point>.jsonl`：只导出有真实标签的记录，未标注的会记入 `stats.skipped_unlabeled`；
 - 团队 spawn 轨迹保留真实 `abilities`、`ability_set_digest`、任务与验收结果；`candidate_set_complete=false`；
@@ -131,6 +138,7 @@ python scripts/model_flywheel.py validate-manifest \
   - `2 < 200` 总样本门禁；
   - `passed=1 < 20`、`failed=1 < 20` 每类门禁；
 - Judge-C 文件当前不在干净的 `main` 工作树中（`data/finetune/judge-c/*.jsonl` 被 `.gitignore` 忽略，可复跑导出脚本生成）；导出器已支持 `--judge-c`，拿到真实文件即可导出 `legal.contract_clause_verdict` 数据集与清单，不会用 manifest 里的统计数字伪造行级样本。
+- 2027-01-01 从线上 `law-bench` pod 抽取真实仓库后复核：当前库只有 `clauses=186`、`pipeline_runs=6`、`eval_runs=23`、`eval_criteria_results=1303`、`rubrics=94`、`criteria=883` 等少量记录；用现有 bootstrap 路径生成 150 个 envelope，仅 6 个置信度 ≥0.6，经审批/提升得到 5 条 bootstrap gold，但 `reground_judge_c.py check` 显示 5/5 的 `clause_text.body` 与 `reasoning` 文本近重复（5/5 prefix、3/5 equal），JOIN 可修复 0 条、丢弃 5 条，grounding margin=0，`build` 拒绝产出。因此 `legal.contract_clause_verdict` 的**真实 grounded 训练样本当前为 0**；未接地的 `judge_c_gold.bootstrap.jsonl` 只能当审计证据，不能作为训练真值或导出输入。要关闭该门禁需要补真实历史库或人工标注，而不是放宽接地检查。
 
 
 ## 5.1 基线训练/评估器（`trainer.py`）
@@ -166,6 +174,7 @@ python scripts/model_flywheel.py predict-baseline \
 - 在 `train` split 上训练 L2 逻辑回归，在 `calibration` split 上拟合 Platt 校准（不足时
   降级为恒等映射并显式标注），在 `test`（否则 `validation`）上报告混淆矩阵、每类
   precision/recall、majority baseline、Brier、ECE、不同置信度阈值下的覆盖率与 abstain 率；
+  若 held-out 缺少某一类、样本数 <20 或校准未拟合，会写入 `eval.caveats`，避免只看 accuracy 误判；
 - 产物：`model.json`（含 manifest digest、feature_version、vocab、权重、bias、校准参数、
   digest）、`eval_report.json`、`predictions.heldout.jsonl`；重复训练同一数据与参数结果确定。
 
@@ -175,11 +184,27 @@ python scripts/model_flywheel.py predict-baseline \
 
 ## 6. 法律之后怎么复制到金融/客户个人模型
 
+第二个领域包 `domains/finance-workbench/model-pack.yaml`（说明见 `domains/finance-workbench/README.md`）已经用同一套通用 `collect-spawn` 导出器完成复制，证明无须为每个领域重写 exporter。
+
+### 6.1 金融试点实跑（2027-01-01，真实数据，未过门禁）
+
+输入同上的 v28 obs 导出（78 条 Ability 快照、60 条 spawn 观测）。
+
+输出：`/Users/chengsishi/finddata/obs-training-exports/2027-01-01-finance-workbench-pack-v1`
+
+- `ability_cards.jsonl`：19 张金融 Ability 卡（3 个 commercial-analysis + 13 个 investment-research + 3 个 securities-trading，均来自真实快照）；
+- `traces.finance.analysis_spawn_outcome.jsonl`：17 条带标签真实轨迹（`passed=10`、`failed=7`）；扫描 60 条，领域匹配 21 条、跳过 4 条 `unavailable`、39 条非本领域，去重 0、低于最小能力数 0；带标签轨迹中仅 `commercial-analysis-research`(15)、`commercial-analysis-company`(1)、`commercial-analysis-store`(1) 出现，其余 16 个 Ability 当前没有带标签 spawn 观测；
+- `dataset_manifest.finance.analysis_spawn_outcome.json`：`record_count=17`、`split_counts={train:14, test:2, validation:1}`、`ready=false`，阻塞项 `sample_count_below_minimum: 17 < 200`、`label_class_below_minimum: passed=10 < 20`、`label_class_below_minimum: failed=7 < 20`，digest `9ee8050d6f9dd38d134c0d90974e49d2045310422f6ff1c22306fa924009cd1f`。
+
+实验性训练产物：`/Users/chengsishi/finddata/obs-training-exports/2027-01-01-finance-workbench-baseline-v1`，`deployment_status=experimental_only`、`production_eligible=false`；train n=14（passed 8/failed 6）、calibration n=0（恒等映射）、held-out test n=2 且全为 passed；accuracy=1.0 与 majority_baseline=1.0 相同，Brier 0.156212、ECE 0.395236；`eval.caveats=[heldout_split_missing_label: failed, heldout_n_below_20: 2, calibration_not_fitted: insufficient calibration split]`。该产物只用于验证链路，不能宣称金融模型有效或上线。
+
+### 6.2 复制到新领域/客户个人模型的步骤
+
 新增领域时：
 
-1. 新建 `domains/<domain>/model-pack.yaml`（复用 `domain_pack.v1`）；
+1. 新建 `domains/<domain>/model-pack.yaml`（复用 `domain_pack.v1`）与说明 README；
 2. 列出该领域真实 Ability（带版本与 digest）、任务分类、决策点、标签来源/规范与验证器；
-3. 写导出器把真实运行/专家数据转成 `decision_trace.v1`，生成 `dataset_manifest.v1` 并过数据门禁；
+3. 若决策点是 spawn 执行结果，直接用 `collect-spawn` 导出；其他数据源写专属 exporter，把真实运行/专家数据转成 `decision_trace.v1`，生成 `dataset_manifest.v1` 并过数据门禁；
 4. 用模型配方依次跑规则/线性/GBDT/embedding/LoRA 对比，冻结 held-out 评测；
 5. 过门后才 shadow → canary → 上线；客户个人模型在同一领域包上只增加私有校准/私有 adapter/私有决策头，不跨租户共享原始数据。
 

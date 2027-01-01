@@ -7,6 +7,10 @@ Examples:
       --pack domains/law-workbench/model-pack.yaml \
       --export-dir /path/to/ability-v28 \
       --out /path/to/2027-01-01-law-workbench-pack-v1
+  python scripts/model_flywheel.py collect-spawn \
+      --pack domains/finance-workbench/model-pack.yaml \
+      --export-dir /path/to/ability-v28 \
+      --out /path/to/2027-01-01-finance-workbench-pack-v1
   python scripts/model_flywheel.py validate-manifest --manifest /path/to/dataset_manifest.json
   python scripts/model_flywheel.py train-baseline \
       --manifest /path/to/dataset_manifest.json --out /path/to/model-out --allow-unready
@@ -35,6 +39,7 @@ from src.bench.model_flywheel.legal_exporter import (  # noqa: E402
     export_legal,
     load_domain_pack,
 )
+from src.bench.model_flywheel.spawn_exporter import export_spawn_pack  # noqa: E402
 from src.bench.model_flywheel.trainer import (  # noqa: E402
     DEFAULT_ABSTAIN_THRESHOLD,
     DEFAULT_EPOCHS,
@@ -73,6 +78,19 @@ def cmd_collect_legal(args: argparse.Namespace) -> int:
         Path(args.export_dir),
         Path(args.out),
         judge_c_path=Path(args.judge_c) if args.judge_c else None,
+        seed=args.seed,
+        version=args.version,
+    )
+    _emit(summary)
+    return 0
+
+
+def cmd_collect_spawn(args: argparse.Namespace) -> int:
+    summary = export_spawn_pack(
+        Path(args.pack),
+        Path(args.export_dir),
+        Path(args.out),
+        decision_point=args.decision_point,
         seed=args.seed,
         version=args.version,
     )
@@ -148,6 +166,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_collect.add_argument("--seed", default=DEFAULT_SPLIT_SEED)
     p_collect.add_argument("--version", default="0.1.0")
     p_collect.set_defaults(func=cmd_collect_legal)
+
+    p_spawn = sub.add_parser("collect-spawn", help="export ability cards + observed spawn traces for any domain pack")
+    p_spawn.add_argument("--pack", required=True)
+    p_spawn.add_argument("--export-dir", required=True, help="directory containing ability_snapshots.jsonl/spawn_executions.jsonl")
+    p_spawn.add_argument("--out", required=True)
+    p_spawn.add_argument("--decision-point", help="optional explicit spawn decision point id (defaults to pack source_kind=spawn_execution)")
+    p_spawn.add_argument("--seed", default=DEFAULT_SPLIT_SEED)
+    p_spawn.add_argument("--version", default="0.1.0")
+    p_spawn.set_defaults(func=cmd_collect_spawn)
 
     p_manifest = sub.add_parser("validate-manifest", help="validate a dataset_manifest.v1 JSON file")
     p_manifest.add_argument("--manifest", required=True)

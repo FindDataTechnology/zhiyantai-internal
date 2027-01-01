@@ -1,0 +1,292 @@
+"""Generic observed-spawn exporter for domain model flywheel packs.
+
+Unlike ``legal_exporter.py`` (which also handles Judge-C labeled examples), this
+module focuses on the reusable part shared by every domain that can observe
+real ``spawn_executions.jsonl`` rows: ability cards + spawn-outcome decision
+traces + dataset manifest.
+
+No rejected candidates are fabricated: historical observations only contain
+the selected configuration, so ``candidate_set_complete`` stays ``false``.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .contracts import (
+    DECISION_TRACE_SCHEMA,
+    validate_decision_trace,
+)
+from .legal_exporter import (
+    DEFAULT_SPLIT_SEED,
+    ModelFlywheelExportError,
+    assign_splits,
+    build_ability_cards,
+    build_dataset_manifest,
+    exporter_summary,
+    file_sha256,
+    load_domain_pack,
+    read_jsonl,
+    write_jsonl,
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _number_or_none(value: Any) -> float | None:
+    """Extract a numeric metric; tolerate ``{"amount": .., "currency": ..}``."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, dict):
+        amount = value.get("amount")
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+            return amount
+    return None
+
+
+def _pack_ability_ids(pack: dict[str, Any]) -> set[str]:
+    return {a["ability_id"] for a in pack["abilities"]}
+
+
+def select_spawn_decision_point(pack: dict[str, Any], decision_point: str | None = None) -> dict[str, Any]:
+    """Pick the decision point for spawn outcomes (explicit or source_kind)."""
+    if decision_point:
+        dp = next((d for d in pack["decision_points"] if d["id"] == decision_point), None)
+        if dp is None:
+            raise ModelFlywheelExportError(
+                "UNKNOWN_DECISION_POINT",
+                f"pack does not declare decision point {decision_point!r}",
+                {"available": [d["id"] for d in pack["decision_points"]]},
+            )
+        return dp
+    matches = [d for d in pack["decision_points"] if d.get("source_kind") == "spawn_execution"]
+    if len(matches) != 1:
+        raise ModelFlywheelExportError(
+            "SPAWN_DECISION_POINT_AMBIGUOUS",
+            "pass --decision-point or declare exactly one decision point with source_kind=spawn_execution",
+            {"matches": [d["id"] for d in matches]},
+        )
+    return matches[0]
+
+
+def build_spawn_traces(
+    pack: dict[str, Any],
+    spawn_rows: list[dict[str, Any]],
+    *,
+    decision_point: str,
+    source_name: str = "spawn_executions.jsonl",
+    min_ability_count: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Observed spawn outcomes for a domain pack -> decision_trace.v1 rows.
+
+    Matching is by pack ability ids; duplicates by spawn_execution_id are
+    skipped deterministically. Only passed/failed outcomes become labeled
+    traces; unavailable/pending rows are counted but never used.
+    """
+    dp = next((d for d in pack["decision_points"] if d["id"] == decision_point), None)
+    if dp is None:
+        raise ModelFlywheelExportError(
+            "UNKNOWN_DECISION_POINT",
+            f"pack does not declare decision point {decision_point!r}",
+            {"available": [d["id"] for d in pack["decision_points"]]},
+        )
+    labels = set(dp["labels"])
+    if not {"passed", "failed"}.issubset(labels):
+        raise ModelFlywheelExportError(
+            "SPAWN_LABELS_UNSUPPORTED",
+            f"spawn exporter expects passed/failed labels, got {sorted(labels)}",
+        )
+    if min_ability_count is None:
+        min_ability_count = int(dp.get("min_ability_count") or 1)
+
+    ability_ids = _pack_ability_ids(pack)
+    traces: list[dict[str, Any]] = []
+    seen_exec_ids: set[str] = set()
+    stats = {
+        "scanned": len(spawn_rows),
+        "matched": 0,
+        "skipped_unlabeled": 0,
+        "skipped_not_domain": 0,
+        "skipped_duplicate": 0,
+        "skipped_below_min_ability_count": 0,
+    }
+    for row in spawn_rows:
+        abilities = row.get("abilities") or []
+        if not any(a.get("ability_id") in ability_ids for a in abilities):
+            stats["skipped_not_domain"] += 1
+            continue
+        if int(row.get("ability_count") or len(abilities)) < min_ability_count:
+            stats["skipped_below_min_ability_count"] += 1
+            continue
+        outcome = row.get("outcome") or {}
+        execution_id = str(row.get("spawn_execution_id") or outcome.get("execution_id") or "")
+        task = row.get("task") or {}
+        task_id = str(row.get("task_id") or task.get("id") or "")
+        if not execution_id:
+            execution_id = f"{task_id}:{len(traces)}"
+        if execution_id in seen_exec_ids:
+            stats["skipped_duplicate"] += 1
+            continue
+        seen_exec_ids.add(execution_id)
+        stats["matched"] += 1
+
+        status = str(outcome.get("status") or "")
+        if status not in ("passed", "failed"):
+            stats["skipped_unlabeled"] += 1
+            continue
+        if not task_id:
+            stats["skipped_unlabeled"] += 1
+            continue
+
+        signals = row.get("training_signals") or {}
+        is_team = len(abilities) >= 2
+        candidate_kind = "team_config" if is_team else "ability_config"
+        action = "execute_team" if is_team else "execute_ability"
+        trace = {
+            "schema": DECISION_TRACE_SCHEMA,
+            "decision_id": f"{decision_point}:{execution_id}",
+            "trace_type": "decision",
+            "decision_point": decision_point,
+            "domain": pack["domain_id"],
+            "task_id": task_id,
+            "tenant_id": str(row.get("tenant_id") or "default"),
+            "occurred_at": str(row.get("created_at") or outcome.get("latest_at") or "unknown"),
+            "policy_version": "observed-working-configuration.v1",
+            "model_version": row.get("model") if isinstance(row.get("model"), str) else None,
+            "context": {
+                "task": {
+                    "id": task_id,
+                    "title": task.get("title"),
+                    "packRef": task.get("packRef"),
+                    "roleId": task.get("roleId"),
+                },
+                "abilities": abilities,
+                "ability_count": len(abilities),
+                "ability_domains": row.get("ability_domains") or [],
+                "ability_lineage_families": row.get("ability_lineage_families") or [],
+                "ability_set_digest": row.get("ability_set_digest"),
+                "harness": row.get("harness"),
+                "mode": row.get("mode"),
+                "agent_id": row.get("agent_id"),
+            },
+            "candidates": [
+                {
+                    "candidate_id": "observed_config",
+                    "kind": candidate_kind,
+                    "abilities": abilities,
+                    "ability_set_digest": row.get("ability_set_digest"),
+                    "harness": row.get("harness"),
+                    "model": row.get("model"),
+                }
+            ],
+            "candidate_set_complete": False,
+            "chosen": {
+                "candidate_id": "observed_config",
+                "action": action,
+                "score": None,
+                "confidence": None,
+                "abstain": False,
+                "reason_codes": ["observed_execution"],
+            },
+            "outcome": {
+                "status": status,
+                "label": status,
+                "label_source": "facet.work_record.work_verdict",
+                "evidence_refs": [f"spawn_execution:{execution_id}", f"task:{task_id}"],
+                "failure_class": (row.get("training_sample") or {}).get("failure_class"),
+                "cost_usd": _number_or_none(signals.get("cost")),
+                "latency_ms": _number_or_none(signals.get("latency_ms")),
+                "human_override": None,
+                "observed_at": outcome.get("done_at") or outcome.get("latest_at"),
+            },
+            "provenance": {
+                "source_system": "bench-obs",
+                "source_ref": f"{source_name}#{execution_id}",
+                "dataset_tier": "observed",
+                "training_eligibility": True,
+                "eligibility_basis": "domain_spawn_outcome",
+                "source_training_eligibility": row.get("training_eligibility"),
+                "split_group": f"task:{task_id}",
+            },
+            "split": "unassigned",
+        }
+        validate_decision_trace(trace)
+        traces.append(trace)
+    return traces, stats
+
+
+def export_spawn_pack(
+    pack_path: Path,
+    export_dir: Path,
+    output_dir: Path,
+    *,
+    decision_point: str | None = None,
+    seed: str = DEFAULT_SPLIT_SEED,
+    version: str = "0.1.0",
+) -> dict[str, Any]:
+    """Export ability cards + observed spawn decision traces for any domain pack."""
+    pack = load_domain_pack(pack_path)
+    dp_obj = select_spawn_decision_point(pack, decision_point)
+    dp = dp_obj["id"]
+    snapshots_path = export_dir / "ability_snapshots.jsonl"
+    spawn_path = export_dir / "spawn_executions.jsonl"
+    if not snapshots_path.exists():
+        raise ModelFlywheelExportError("SOURCE_MISSING", f"missing {snapshots_path}")
+    if not spawn_path.exists():
+        raise ModelFlywheelExportError("SOURCE_MISSING", f"missing {spawn_path}")
+    snapshots = read_jsonl(snapshots_path)
+    spawn_rows = read_jsonl(spawn_path)
+    created_at = _now_iso()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cards, missing = build_ability_cards(pack, snapshots, spawn_rows)
+    cards_path = output_dir / "ability_cards.jsonl"
+    write_jsonl(cards_path, cards)
+
+    traces, stats = build_spawn_traces(pack, spawn_rows, decision_point=dp)
+    assign_splits(traces, seed)
+    trace_path = output_dir / f"traces.{dp}.jsonl"
+    write_jsonl(trace_path, traces)
+    manifest = build_dataset_manifest(
+        pack,
+        dp,
+        traces,
+        [
+            {"path": str(trace_path), "sha256": file_sha256(trace_path), "rows": len(traces)},
+            {"path": str(spawn_path), "sha256": file_sha256(spawn_path), "rows": len(spawn_rows)},
+            {"path": str(snapshots_path), "sha256": file_sha256(snapshots_path), "rows": len(snapshots)},
+        ],
+        dataset_id=f"{pack['domain_id']}.{dp}",
+        version=version,
+        created_at=created_at,
+        seed=seed,
+    )
+    manifest_path = output_dir / f"dataset_manifest.{dp}.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    datasets = [
+        {
+            "decision_point": dp,
+            "manifest": str(manifest_path),
+            "manifest_digest": manifest["digest"],
+            "record_count": len(traces),
+            "ready": manifest["ready"],
+            "blocking_reasons": manifest["blocking_reasons"],
+        }
+    ]
+    summary = exporter_summary(
+        pack,
+        output_dir=output_dir,
+        ability_cards=cards,
+        missing_abilities=missing,
+        datasets=datasets,
+        stats={dp: stats},
+    )
+    (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return summary

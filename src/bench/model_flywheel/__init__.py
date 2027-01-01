@@ -15,6 +15,12 @@ from .contracts import (
     validate_domain_pack,
 )
 
+from .spawn_exporter import (
+    build_spawn_traces,
+    export_spawn_pack,
+    select_spawn_decision_point,
+)
+
 from .trainer import (
     FEATURE_VERSION,
     MODEL_ARTIFACT_SCHEMA,
@@ -38,6 +44,9 @@ __all__ = [
     "validate_decision_trace",
     "validate_domain_pack",
     "FEATURE_VERSION",
+    "build_spawn_traces",
+    "export_spawn_pack",
+    "select_spawn_decision_point",
     "MODEL_ARTIFACT_SCHEMA",
     "ModelTrainingError",
     "load_verified_dataset",

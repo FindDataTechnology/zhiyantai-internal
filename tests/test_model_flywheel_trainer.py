@@ -164,6 +164,9 @@ def test_train_baseline_gates_and_artifacts_experimental_only(tmp_path):
     assert artifact["training_summary"]["heldout_split"] == "test"
     assert artifact["eval"]["status"] == "evaluated"
     assert artifact["eval"]["accuracy"] >= 0.5
+    assert "heldout_n_below_20: 4" in artifact["eval"]["caveats"]
+    assert not any(c.startswith("heldout_split_missing_label") for c in artifact["eval"]["caveats"])
+    assert not any(c.startswith("calibration_not_fitted") for c in artifact["eval"]["caveats"])
     assert (out / "model.json").exists()
     assert (out / "eval_report.json").exists()
     assert (out / "predictions.heldout.jsonl").exists()

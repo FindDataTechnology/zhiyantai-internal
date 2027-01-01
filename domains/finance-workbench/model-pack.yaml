@@ -1,0 +1,219 @@
+schema: domain_pack.v1
+domain_id: finance-workbench
+version: 0.1.0
+title: 金融与投研工作台领域模型包
+description: 金融、投研与模拟交易场景的首个 Domain Model Pack，复用 model-flywheel 契约，统一真实 Ability、决策点、标签策略、验证器与模型配方。
+status: pilot
+
+ontology_ref:
+  layer: domain
+  path: domains/finance-workbench/README.md
+
+data_policy:
+  sensitivity: high
+  tenant_isolation: true
+  license_policy: 仅使用仓内授权数据、带来源与期数的行情/财务数据、客户租户内授权数据；禁止把客户私有持仓、交易或投研数据跨租户混入公共训练集；第三方行情与财务数据必须遵守其许可证与再分发限制。
+  label_sources:
+    - human
+    - ai_reviewer
+    - machine_self_eval
+    - facet.work_record.work_verdict
+  label_ground_truth_rules:
+    - 只有带验收证据或明确标注来源的样本才可进入训练；机器自评、回测结果和未复核的弱标签不得伪装成人工真值。
+    - 训练前必须检查输入上下文不包含 verdict、outcome、label、result 等标签泄漏字段；行情/财务标签必须按 point-in-time 口径生成。
+    - 按任务/标的/时间窗口分组切分 train/calibration/validation/test，金融时间序列评测不得随机打乱造成未来信息泄漏。
+    - 数值计算、估值、回测和风险指标必须由确定性工具或可复现脚本产出；缺少数据通道或权限时显式中止，不得编造价格、财务数据或目标价。
+
+abilities:
+  - ability_id: commercial-analysis-company
+    version: 1.0.0
+    digest: 9f713da41b7068a7b0fca6f874f7da752553c9d3a84d586292a6bb66f0292204
+    role: 商业分析 · 公司基本面与估值
+  - ability_id: commercial-analysis-research
+    version: 1.0.0
+    digest: ac8ae6c45c9abd9c314745e3df99f7166a39100d787189a2c575ef0dbe0f377b
+    role: 商业分析 · 行业与宏观研究
+  - ability_id: commercial-analysis-store
+    version: 1.0.0
+    digest: 05ebde7bfdc13832904876a2b5a762c1fcaf29c3a50cb56356c5c4584f92443f
+    role: 商业分析 · 单店经营与商业计划
+  - ability_id: corporate-investment-advice
+    version: 1.0.0
+    digest: e1967f064b894ab7b897020a1fa6945c4451bdd41be823a37c64cbeeaad9219d
+    role: 公司投研与投资建议
+  - ability_id: industry-chain-analysis
+    version: 1.0.0
+    digest: 1068e05983806d2ea5b0bbcbf634d9e1ea42f5664c0ea74d5dbef378c6852ef8
+    role: 行业与产业链分析
+  - ability_id: macro-region-analysis
+    version: 1.0.0
+    digest: d6d19b9dbcfdfbe04499cdffff4e1f7338374e781f4036f6f131c2aed5afca4e
+    role: 宏观与区域分析
+  - ability_id: options-research
+    version: 1.0.0
+    digest: afe7a4c2310f7c41664fc920b249f0dcc5aaf879f604a9938a2beb58bbe945bd
+    role: 期权研究与定价
+  - ability_id: portfolio-risk-management
+    version: 1.0.0
+    digest: 852623f601e8debee511307f651f601e870467245023020c726f343673980684
+    role: 组合风险与再平衡
+  - ability_id: quant-strategy-and-rotation
+    version: 1.0.0
+    digest: 3fe3a9816fc64eda602e5268ca38f1e4503e75d5737b45af9a1c73b2715ce019
+    role: 策略、因子与轮动
+  - ability_id: report-breakdown
+    version: 1.0.0
+    digest: 6a73116b509f5f832cff1778e3d468126ae5174169ed0b242f37226473628fe2
+    role: 研报与公告拆解
+  - ability_id: event-and-expectation-tracking
+    version: 1.0.0
+    digest: 8d32ba0a993d80bef2d4704b282f44243de0a975b331967bd6abdb749d89a9f6
+    role: 事件与预期差跟踪
+  - ability_id: sentiment-analysis
+    version: 1.0.0
+    digest: 0f70febbbd3e76a8184fcb7847e761e93100a272ab05ca1a6f026cc7248ced61
+    role: 公告舆情审读与跟踪
+  - ability_id: info-source-dashboard
+    version: 1.0.0
+    digest: 8baf5b203516a4ad9696372c1e9d7947fdc6a766381af39849f57363ed4762b5
+    role: 信息源与数据看板
+  - ability_id: store-business-checkup
+    version: 1.0.0
+    digest: 5a1fb6039dbd06b8edfd257468c997b55441dd4382d7a167b102b70f0dd8ec98
+    role: 单店经营体检
+  - ability_id: artifact-building
+    version: 1.0.0
+    digest: 86cb347c97609c54cec14094bff98ca661cc992a855dce3507223d7344ca3061
+    role: 产物构建与发布
+  - ability_id: data-stewardship
+    version: 1.0.0
+    digest: 04b471f38307dfa4f52706caba7321b2b82991be69649253b7be9577772a2457
+    role: 数据治理与修正
+  - ability_id: paper-trading-conversation
+    version: 1.0.0
+    digest: 2df7de3d56b79f09cf52b09990b6ce2f7aabce85b675892fbb5b931cdb1765e8
+    role: 模拟盘对话操作
+  - ability_id: paper-trading-market-inspection
+    version: 1.0.0
+    digest: 5542ee7ed637e78cded31b5131f302ad8458b4dda20dcd87e41080b6251e16ed
+    role: 行情覆盖检查
+  - ability_id: paper-trading-strategy
+    version: 1.0.0
+    digest: eec743f9b77a3dbdd45c95a3803084373a106d12745e84f5ebd47777a9eaa71e
+    role: 策略与回测
+
+task_taxonomy:
+  - id: company_fundamental_analysis
+    title: 公司基本面与估值
+    description: 基于三表、杜邦、现金流质量、财务红旗与估值模型分析上市公司，不编造数据或目标价。
+  - id: industry_macro_research
+    title: 行业与宏观研究
+    description: 从信息源看板到宏观周期、产业链传导、行业景气与区域比较，输出带来源与期数的研究判断。
+  - id: investment_advice_review
+    title: 投资建议审阅
+    description: 审阅投研报告、投资建议与多空论据，检查证据充分性、估值假设与风险披露。
+  - id: portfolio_risk_management
+    title: 组合风险与再平衡
+    description: 风险预算、回撤体检、止损纪律与再平衡方案，并保留数据口径与风控参数。
+  - id: paper_trading_simulation
+    title: 模拟盘与回测
+    description: 仅操作本人模拟盘账户，覆盖行情覆盖检查、策略模板、回测解读与纸面运行。
+  - id: store_business_planning
+    title: 单店经营与商业计划
+    description: 单店经营体检、盈亏平衡、现金周期与开店商业计划，不承诺盈利并显式标注缺失基数。
+
+decision_points:
+  - id: finance.analysis_spawn_outcome
+    title: 金融分析任务 spawn 执行结果
+    question: 给定金融/投研 Ability 配置与任务上下文，该次 spawn 执行是否通过验收？
+    source_kind: spawn_execution
+    min_ability_count: 1
+    action_space: [passed, failed]
+    labels: [passed, failed]
+    positive_label: passed
+    label_policy:
+      sources: [facet.work_record.work_verdict]
+      requires_evidence: true
+      adjudication: 以 FACET work record 的 work_verdict / gate verdict 为验收标签；不以 done、模型自述或回测收益替代 passed，unavailable/pending 不进入训练集。
+    feature_groups: [task, abilities, ability_set_digest, harness, runtime, model]
+    verifier_refs: [spawn-execution-outcome, facet-spawn-outcome-evidence, finance-numeric-reproducibility]
+    instrumentation_status: active
+    min_labeled_samples: 200
+    min_per_class: 20
+    evaluation:
+      primary_metric: failure_recall_at_safe_coverage
+      release_gate:
+        require_frozen_held_out: true
+        require_candidate_sets: true
+        require_calibration: true
+        require_point_in_time_split: true
+  - id: finance.investment_claim_verdict
+    title: 投研结论与建议判定
+    question: 给定标的、数据口径、证据与研究结论，该投研结论/建议是否满足证据与合规要求（pass/fail）？
+    source_kind: labeled_examples
+    action_space: [pass, fail]
+    labels: [pass, fail]
+    positive_label: pass
+    label_policy:
+      sources: [human, ai_reviewer, machine_self_eval]
+      requires_evidence: true
+      adjudication: 优先级为人工复核 > 带依据的 ai_reviewer > 机器自评仅作失败分析；不接受回测收益或未复核模型自评作为真值，禁止用未来行情信息判定当时结论。
+    feature_groups: [ticker_or_industry, thesis, evidence_refs, data_vintage, valuation_assumptions, risk_disclosure]
+    verifier_refs: [finance-evidence-completeness, finance-point-in-time-check, leakage-reground-check]
+    instrumentation_status: planned
+    min_labeled_samples: 200
+    min_per_class: 20
+    evaluation:
+      primary_metric: cost_sensitive_recall_at_precision
+      release_gate:
+        require_frozen_held_out: true
+        require_calibration: true
+        require_abstain_policy: true
+        require_point_in_time_split: true
+
+verifiers:
+  - id: spawn-execution-outcome
+    kind: runtime
+    description: 读取 FACET spawn execution 的真实 outcome.status 与 work_verdict，排除 unavailable/pending。
+  - id: facet-spawn-outcome-evidence
+    kind: evidence
+    description: 通过 spawn_execution/task 证据引用回溯验收记录。
+  - id: finance-numeric-reproducibility
+    kind: rule
+    description: 金额、估值、收益率与风险指标必须由确定性工具或可复现脚本产出，并带数据来源与期数。
+  - id: finance-evidence-completeness
+    kind: schema
+    description: 投研结论必须给出数据口径、证据引用、假设与风险披露；缺失关键证据不得判 pass。
+  - id: finance-point-in-time-check
+    kind: leakage_check
+    description: 检查训练与评测输入只包含当时可获得的数据，禁止未来行情或事后修订财务数据泄漏。
+  - id: leakage-reground-check
+    kind: leakage_check
+    description: 检查标签或推理文本近重复泄漏进上下文特征。
+
+model_recipes:
+  - id: finance-spawn-outcome-logreg
+    target_decision_points: [finance.analysis_spawn_outcome]
+    model_family: linear
+    training_ref: src/bench/model_flywheel/trainer.py
+    evaluation_ref: docs/model-flywheel.md
+    description: decision_trace.v1 纯 Python 基线训练器，用于金融 spawn 执行结果预测；未达数据门禁仅产出 experimental_only 工件，不代表生产模型。
+  - id: finance-investment-claim-qwen-lora
+    target_decision_points: [finance.investment_claim_verdict]
+    model_family: llm_lora
+    training_ref: planned:scripts/finetune/train_sft.py
+    evaluation_ref: docs/model-flywheel.md
+    description: 面向投研结论判定的领域 LoRA 配方占位；待 finance.investment_claim_verdict 真实标注数据达到门禁并冻结 point-in-time held-out 后再接入训练与评测。
+
+evaluation:
+  frozen_eval_required: true
+  slices: [task_type, label_source, market_regime, data_vintage, ability_lineage]
+  release_gates:
+    - 必须存在冻结 held-out 测试集，金融时间序列按时间/标的/任务分组切分，禁止用训练样本回评或随机打乱造成未来信息泄漏。
+    - 必须报告按类召回、校准误差、abstain 覆盖率和按切片表现，不能只看总体准确率。
+    - 失败/风险类样本不足或数据门禁未通过时，模型只能 shadow，不得自动放行；数值结论必须由确定性工具复核。
+    - 不得将回测收益、模拟盘盈亏或未复核机器自评直接作为训练真值。
+
+provenance:
+  source: bench-obs export 2026-12-30-ability-v28-sprint-obs; docs/model-flywheel.md; domains/law-workbench/model-pack.yaml
+  updated_at: '2027-01-01'
