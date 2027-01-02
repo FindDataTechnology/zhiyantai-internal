@@ -187,13 +187,13 @@ draft → contract_validated → smoke_tested → published → deprecated
 
 **可量化的验收指标**：每个 Ability 至少有独立调用次数、p50/p95 延迟、成本、成功率、失败类型分布；对同域兄弟 Ability 观测选择混淆率；候选生成器对该 Ability 的 `oracle recall@K`；以及是否足以支撑训练/评估的最小样本。能力拆分调整后要在固定真实样本集上重算这些指标，不能只看 manifest 更整齐。
 
-## 12. v0.1-draft 盘点结果与契约政策（2027-01-02，platform@6c15f817ec；首次盘点 bcaf4eff29，registry 同步后重生成）
+## 12. v0.1-draft 盘点结果与契约政策（2027-01-02，platform@2d44b62bfe；首次盘点 bcaf4eff29，registry 同步与 legal-research 对齐后重生成）
 
 只读盘点工具 `scripts/ability_inventory.py` 合并三类目录来源（`abilities/**/*.json`、`docs/ability-portfolio/ability-manifests/*.ability.json`、`web/public/domains.json#abilityCatalog`），并由 `scripts/backfill_ability_manifests.py` 从 live registry / public pack skills / board-ops 声明补齐 catalog-only 条目：
 
 - `abilities/domain-owners.json`（`ability-domain-owners/1`）：21 个 domain 的责任团队注册表；Ability 级 `owner` 保留为可选覆盖，平台解析器 `lib/ability-owner-registry.js` 规则为 `manifest.owner > domain registry > null`。
 - `docs/ability-portfolio/ability-contract-policy.json`（`facet.ability-contract-policy/1`）：权限显式化规则与高风险人工审名单；审核清单见 `docs/ability-portfolio/high-risk-owner-review-checklist.md`。
-- `reports/2027-01-02-ability-inventory.json` / `.md`（`catalog_digest=949ee8673372abe89723de6b7da043eee3a9fd8f6a57b2cbb5913ace7b7e8184`）
+- `reports/2027-01-02-ability-inventory.json` / `.md`（`catalog_digest=7d2933d62bf9ebc0f7e8646384637b67b11ab62b67cf3d0735d3ef35915863b9`）
 - `reports/2027-01-02-ability-catalog-reconciliation.json` / `.md`（三边对账：manifest × catalog × 线上 `/api/abilities/<id>`；回填后 catalog-only **0**）
 - `reports/2027-01-02-ability-manifest-backfill.json` / `.md`（回填审计：40 个新增 manifest 的来源、版本、policy bump 与 25 个既有 manifest 的 policy 归一化）
 
@@ -222,7 +222,7 @@ draft → contract_validated → smoke_tested → published → deprecated
 
 1. 7 个高风险 ability 已按用户 2027-01-02 委托完成代理复核并记为 `approved`（`docs/ability-portfolio/high-risk-owner-review-checklist.md`）；这是用户委托的代理复核记录，逐项保留条件已在清单列明，后续变更仍需重审。
 2. `manual` 档只能用 `human` 或 `ai_reviewer` 标签（AI 标签为 silver），不能算确定性真值；`unknown`（已弃用 `meeting-stt`）不产生 gold labels。
-3. 线上 registry 已在 2027-01-02 按 platform@6c15f817ec 同步（`reports/2027-01-02-ability-registry-sync.{json,md}`）：同步前 61 → 同步后 105，发布 102 个版本（44 missing + 58 newer，全部 validate 通过、0 失败），线上抽检 `/api/abilities/content-production-team`、`model-training-job` 均为 200；发布前备份 `/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-sync.sql`（sha256 `f47e570b…`）。保留例外：`legal-research` 线上 1.2.1 高于仓库 canonical 1.1.2（portfolio 重复快照），未降级；线上多出 `erp-ledger` 未删除。当前 facet 镜像 `facet-p5data` 已含 `lib/chat-task-plan.js` 与 `lib/ability-owner-registry.js`；治理 JSON 文件不进 runtime 镜像，manifest 以 registry 入库为准。
+3. 线上 registry 已在 2027-01-02 按 platform@6c15f817ec 同步（`reports/2027-01-02-ability-registry-sync.{json,md}`）：同步前 61 → 同步后 105，发布 102 个版本（44 missing + 58 newer，全部 validate 通过、0 失败），线上抽检 `/api/abilities/content-production-team`、`model-training-job` 均为 200；发布前备份 `/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-sync.sql`（sha256 `f47e570b…`）。`legal-research` 例外已对齐：以线上 1.2.1 manifest 为基线合入 canonical 的 `presentation` 与显式 `verification_policy` 后抬 patch 为 1.2.2（platform `2d44b62bfe`），已发布 `stable`（digest `e06f77a7…`，线上抽检 latest/stable=1.2.2）；发布前备份 `/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-legal-research-122.sql`（sha256 `bf55323e…`）。线上多出 `erp-ledger` 未删除（已 deprecated，保留历史版本）。当前 facet 镜像 `facet-p5data` 已含 `lib/chat-task-plan.js` 与 `lib/ability-owner-registry.js`；治理 JSON 文件不进 runtime 镜像，manifest 以 registry 入库为准。
 4. 领域模型包的能力针脚已按 2027-01-02 真实运行时快照同步（`sync-pack-abilities`，见 `docs/model-flywheel.md` §7.3.2）：8 个缺失能力补入法律/严肃文本与金融/证券领域包，15 条版本/digest 漂移刷新；重跑 `audit-coverage` 后结构性能力缺口为 0，剩余为 13 个领域 `no_labeled_observations` 与 4 个 `observed_unready`（样本门禁未达），属于真实数据采集缺口。
 
 ## 13. 契约政策执行约定（2027-01-02 之后的稳定规则）

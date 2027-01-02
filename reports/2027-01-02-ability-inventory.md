@@ -1,9 +1,9 @@
 # Ability Inventory & Catalog v0.1-draft
 
 - schema: `facet.ability-inventory/1`
-- catalog_digest: `949ee8673372abe89723de6b7da043eee3a9fd8f6a57b2cbb5913ace7b7e8184`
-- generated_at: `2027-01-02T05:48:28Z`
-- source: `FindDataTechnology/platform` @ `6c15f817ecc000192290f6437131d6f201a13735`
+- catalog_digest: `7d2933d62bf9ebc0f7e8646384637b67b11ab62b67cf3d0735d3ef35915863b9`
+- generated_at: `2027-01-02T06:31:52Z`
+- source: `FindDataTechnology/platform` @ `2d44b62bfe32f95799c966133b5d48d2bb6390ac`
 
 ## Summary
 
@@ -146,7 +146,7 @@ None.
 | contract-review | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
 | criminal-defense | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
 | labor-compensation | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
-| legal-research | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| legal-research | serious-text | 1.2.2 | finddata/serious-text | manual | published_candidate | — |
 | legal-selfhelp | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
 | literature-evidence-search | serious-text | 1.1.0 | finddata/serious-text | deterministic | published_candidate | — |
 | litigation-docs | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |

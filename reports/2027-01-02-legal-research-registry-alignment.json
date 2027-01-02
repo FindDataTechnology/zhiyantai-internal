@@ -1,0 +1,32 @@
+{
+  "schema": "facet.ability-registry-alignment/1",
+  "generated_at": "2027-01-02T06:32:17Z",
+  "ability_id": "legal-research",
+  "platform_commit": "2d44b62bfe32f95799c966133b5d48d2bb6390ac",
+  "reason": "canonical abilities/legal-research/ability.json was 1.1.2 while live registry and portfolio snapshot were 1.2.1; live 1.2.1 lacked presentation and explicit verification_policy",
+  "merge": "live 1.2.1 manifest + canonical presentation + canonical explicit manual verification_policy; patch version bumped to 1.2.2",
+  "backup": {
+    "path": "/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-legal-research-122.sql",
+    "sha256": "bf55323e2a942a9e068ef3ae6cd6edba63c0c6c25f6b1bea6e9e86da1303d1f1"
+  },
+  "publish": {
+    "version": "1.2.2",
+    "digest": "e06f77a7eda9f3312f33c77311dfcc85163c7b8e2f8ead991fa5c7d8492ae1d4",
+    "channel": "stable",
+    "published_at": "2027-01-02T06:31:32.143Z",
+    "published_by": "ability-sync-main-20270102"
+  },
+  "live_verified": {
+    "latest_version": "1.2.2",
+    "stable_version": "1.2.2",
+    "manifest_version": "1.2.2",
+    "manifest_has_verification_policy": true,
+    "manifest_has_presentation": true,
+    "abilities_count": 105
+  },
+  "inventory": {
+    "catalog_digest": "7d2933d62bf9ebc0f7e8646384637b67b11ab62b67cf3d0735d3ef35915863b9",
+    "errors": 0
+  },
+  "notes": "erp-ledger remains live-only deprecated, intentionally retained."
+}

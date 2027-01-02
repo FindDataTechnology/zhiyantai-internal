@@ -1,7 +1,7 @@
 {
   "schema": "facet.ability-inventory/1",
   "catalog_version": "v0.1-draft",
-  "catalog_digest": "949ee8673372abe89723de6b7da043eee3a9fd8f6a57b2cbb5913ace7b7e8184",
+  "catalog_digest": "7d2933d62bf9ebc0f7e8646384637b67b11ab62b67cf3d0735d3ef35915863b9",
   "summary": {
     "total": 104,
     "manifests": 104,
@@ -5909,7 +5909,7 @@
     },
     {
       "id": "legal-research",
-      "version": "1.1.2",
+      "version": "1.2.2",
       "name": "法律检索与效力核查",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -5920,7 +5920,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "legal-research/ability.json",
-      "manifest_sha256": "67f2808f621945a19e2b502809f5686fe6464a62ade6215a2df366de8520391b",
+      "manifest_sha256": "e06f77a7eda9f3312f33c77311dfcc85163c7b8e2f8ead991fa5c7d8492ae1d4",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -7456,7 +7456,7 @@
       "note": "duplicate manifest in extra source ignored; primary manifest kept"
     }
   ],
-  "generated_at": "2027-01-02T05:48:28Z",
+  "generated_at": "2027-01-02T06:31:52Z",
   "source": {
     "path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities",
     "extra_dirs": [
@@ -7466,7 +7466,7 @@
     "domain_owners_file": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/domain-owners.json",
     "contract_policy_file": "/Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-contract-policy.json",
     "repo": "FindDataTechnology/platform",
-    "commit": "6c15f817ecc000192290f6437131d6f201a13735"
+    "commit": "2d44b62bfe32f95799c966133b5d48d2bb6390ac"
   },
   "consumer_refs": {
     "schema": "facet.ability-consumer-refs/1",
