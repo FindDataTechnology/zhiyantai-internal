@@ -142,7 +142,7 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 ### 必须完成（不依赖 GPU）
 
 - [ ] 冻结 `facet.ability/1` 稳定字段与 catalog snapshot 格式（见 ability-system blueprint）；
-- [ ] 落地 `task_plan_event/1` 校验器、append-only 写入与测试；
+- [x] 落地 `task_plan_event/1` 校验器与测试（`src/bench/model_flywheel/task_plan.py`、`tests/test_task_plan_event.py`，2027-01-02）；append-only 写入待接采集路径；
 - [ ] 在 spawn/chat/work 路径记录候选集、选中集、选择来源、目录快照 digest；
 - [ ] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`；
 - [ ] 复用 `decision_model.py` 落 CPU 基线 scorer 与 shadow 推理；
@@ -150,7 +150,7 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 - [ ] 准备 `train_sft.py verify`（仅 tokenizer）与合成 fixture 测试；
 - [ ] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单；
 - [ ] 写自动采集/导出/告警的 launchd/systemd 运行手册；
-- [ ] 生成当前能力目录盘点与 `coverage_gap` backlog。
+- [x] 生成当前能力目录盘点与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}`，53 个 Ability / 4 个未解析 consumer ref）。
 
 ### 硬件到位后立刻做（按顺序）
 
