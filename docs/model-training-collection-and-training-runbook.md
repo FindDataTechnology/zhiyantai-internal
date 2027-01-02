@@ -150,7 +150,8 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 - [x] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟（`src/bench/model_flywheel/plan_eval.py`、`scripts/plan_eval.py`、`tests/test_plan_eval.py`，2027-01-02；方法 caveat 见报告）；
 - [x] 准备 `train_sft.py verify --fixture`（无需下载 tokenizer 的合成 fixture）与 pytest（`scripts/finetune/train_sft.py`、`tests/test_train_sft_fixture.py`，2027-01-02）；
 - [x] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单（`scripts/finetune/configs/qwen3-8b-qlora.json`、`scripts/finetune/configs/qwen3.8-27b-qlora.json`、`docs/model-training-model-card-and-rollback.md`，2027-01-02）；
-- [x] 写自动采集/导出/告警的 launchd/systemd 运行手册（`docs/model-training-host-runbook.md`、`scripts/finetune/deploy/*`、`scripts/finetune/run_flywheel_cycle.sh`，2027-01-02；systemd 模板未在 Linux 实机验证）；
+- [x] 写自动采集/导出/告警的 launchd/systemd 运行手册（`docs/model-training-host-runbook.md`、`scripts/finetune/deploy/*`、`scripts/finetune/run_flywheel_cycle.sh`，2027-01-02；systemd 模板已在 Linux systemd 249 做静态 verify，未在 GPU 宿主机实装）；
+- [x] 领域 `model-pack.yaml` 能力针脚与真实运行时快照对齐（`sync-pack-abilities`，2027-01-02：4 个 pack 更新 15 条版本/digest、补入 8 个缺失能力，结构性能力缺口清零；见 `docs/model-flywheel.md` §7.3.2 与 `reports/2027-01-02-domain-pack-ability-sync.{json,md}`）；
 - [x] 生成当前能力目录盘点、三边对账与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}` + `reports/2027-01-02-ability-catalog-reconciliation.{json,md}` + `reports/2027-01-02-ability-manifest-backfill.{json,md}`：104 manifests / 73 catalog 全覆盖 / known 104；catalog-only 0；owner/permissions/verifier/contract 缺口均 0（deterministic 27 / manual 76 / unknown 1 已弃用；published_candidate 102 / deprecated 2）；7 个高风险已按用户委托完成代理复核（approved 7 / required 0）；40 个 catalog-only 已补 25 live 恢复 + 6 pack skills + 9 board-ops）。
 
 ### 硬件到位后立刻做（按顺序）
