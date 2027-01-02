@@ -1,0 +1,34 @@
+# task_plan 采集上线实证 + Embedding 源接线（2027-01-02）
+
+> 范围：GPU/硬件之外的本轮收尾。事实均来自 2027-01-02 晚些时候的集群/仓内实证；未伪造真实数据集或真实 Qwen3-Embedding 结果。
+
+## 1. 生产 facet 已带候选模块运行
+
+- 线上 `fd-prod/facet` 镜像：`ccr.ccs.tencentyun.com/finddata/zhiyantai-facet:facet-4019d9a`（`facet` deployment revision 753→754；并行发布已滚到 `facet-4019d9a`）。
+- pod 内实证：`/app/lib/chat-task-plan.js` 已导入并调用 `buildRuleCandidatesForTask`，`/app/lib/task-plan-candidates.js` 在位。
+- 该镜像对应的 platform 源提交包含 `9d2c13597f`（`feat(task-plan): record ranked rule candidates in decision snapshots`）。
+
+## 2. 生产启用 FACET_WORK_STORE_URL 并实证写入
+
+- 根因：此前 `fd-prod/facet` 未配置 `FACET_WORK_STORE_URL`/`FACET_ROOT`，`facet chat` 的 `task_plan_event/1` 采集会返回 `skipped: no_work_store`。
+- 变更：`fd-infra-deploy` GitHub `origin/main` 与 Gitee `main` 同时快进提交 `47e1f80f`（`deploy(facet): enable FACET_WORK_STORE_URL for task_plan_event capture`），新增 env `FACET_WORK_STORE_URL` 引用 `facet-pg-env` 的 `FACET_PG_URI`（复用 `facet` 角色 + `facet` 库，符合单 PG 实例逻辑隔离原则）。
+- ArgoCD `all-services-prod` 同步成功（revision `47e1f80f`），`fd-prod/facet` deployment revision 754，pod 重新就绪；`/api/health` 200。
+- pod 内普通 `node` 脚本实证（注意：探针脚本曾用 `node --input-type=module -e` 导致 worker 继承 `--input-type` 报错，被 `pg-wire` 静默吞掉后误报 `PG_TIMEOUT`；改成落 `.mjs` 文件普通 `node` 执行后正常）：
+  - `openChatWorkStore(process.env)` → `opened:true, backend:"postgres", path:"postgresql://facet:***@10.43.52.25:5432/facet"`，`ledgerNow()` 正常返回，`work_*` 表初始化完成，`task_plan` 行数 0。
+  - 生产库真实写入探针（`recordChatTaskPlanEvent`，2-capability pack，prompt「来了一个新需求，帮我派任务」）→ `skipped:null, persisted:true, candidateCount:3, selectorSource:"rule"`；`listRecords("task_plan")` 读到 1 行 `task_plan_event/1`、3 个候选（rule 单能力/两能力组合）。
+  - 探针随后从 `work_records` 删除并复核，生产库恢复干净（无伪造训练样本残留）。
+- 仍未产出真实 `task_plan_event` 数据集：需要真实 chat 决策持续发生（或运行真实 pack 的 `facet chat` CLI）；采集配置与读写路径已就绪，但生产 facet 精简镜像内 CLI 依赖的 `/app/agent-runner/harness/acp.js` 不在镜像中，`facet chat` 只能在装齐 CLI 的运行环境使用。
+
+## 3. 候选召回第四源 `embedding` 接线（lawbench `b064624`）
+
+- 新增 `src/bench/model_flywheel/plan_embedding.py`：stdlib HTTP 客户端，支持 `openai`（`POST /embeddings`，Bearer，`model`，可选 `dimensions`）与 `local`（`POST /embed`，`{"input": [...]}`）两种协议、批量 64、响应向量数量/维度/数值校验，任何异常抛 `EmbeddingClientError`，不伪造向量。
+- `plan_candidates.py` 新增 `embedding` 源与 `--embedding-endpoint/--embedding-model/--embedding-protocol/--embedding-api-key/--embedding-dimensions/--min-embedding-score`：任务文本与 Ability 扁平文本（id/name/description/tags/triggers/provides/keywords/contract/presentation）批量 embedding 后按 cosine 排序，`generation_source="embedding"`；无 embedder 时 `embedding_unavailable`，异常时 `embedding_failed:...`，`embedding_used` 仅真实取得合法向量时为 true，`catalog.embedding` 披露 model/dimensions/reason。
+- `plan_candidate_eval.py` 新增 `--history-sources` 与同样 embedding flags；leave-one-out 评测可包含 `embedding` 并披露 `history_sources.embedding.rows_used` / `model`。
+- 验证：`tests/test_plan_candidates.py` 新增 5 项（cosine 排序、缺 embedder 如实为空、embedder 失败如实披露、本地 HTTP stub 的 OpenAI 协议 + CLI 端到端、LOO embedding 评测），全量 `test_plan_candidates.py + test_task_plan_event.py + test_plan_exporter.py + test_plan_eval.py` 共 41 passed。
+- 真实 Qwen3-Embedding 调用未完成：本机未配置 embedding 凭据；cheap 集群 `law-rag/embedding-svc` 当前 pod `embed-api-svc-...` 0/1 Error（端口 6100 拒连），无法取得真实向量。待服务恢复或提供可用 gateway 凭据后，直接加 `--embedding-endpoint ... --embedding-model Qwen/Qwen3-Embedding-8B --embedding-dimensions 1024`（gateway）或 `--embedding-protocol local`（in-cluster `/embed`）即可跑真实对比。
+
+## 4. 仍待事项
+
+- 真实 `task_plan_event` 数据集 → 首份真实候选 recall@K 报告（需真实运行流量进入 work store）。
+- 真实 Qwen3-Embedding 服务/模型调用（依赖可用 embedding endpoint）。
+- 训练/GPU 相关（不在本轮范围内）。
