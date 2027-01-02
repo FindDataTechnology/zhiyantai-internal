@@ -1,0 +1,286 @@
+{
+  "candidates": [
+    {
+      "abilities": [
+        "contract-review@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "rule",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:9ad21f9363711730deed3ecb97e5f5388c3518cc1f0a612885fde1250798c453",
+      "plan_id": "p_9ad21f936371"
+    },
+    {
+      "abilities": [
+        "matter-workspace@1.1.0"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:44c08a54d50aa2dc4e8a899f473531b58120f9e6f4aa5bee2b07343636e55792",
+      "plan_id": "p_44c08a54d50a"
+    },
+    {
+      "abilities": [
+        "litigation-docs@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "rule",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:151d17b4413a5c089250080a38d8d50a2dfb590b75a676c243c54a3fc1075fb6",
+      "plan_id": "p_151d17b4413a"
+    },
+    {
+      "abilities": [
+        "legal-selfhelp@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:7732401caa546eee294f0ccf7af577c05b987ee35f361281b7cfc6936010ed4a",
+      "plan_id": "p_7732401caa54"
+    },
+    {
+      "abilities": [
+        "legal-research@1.2.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:509bd0ae84715ccad2981b36b17c8307beff9635adc1f1b09d0ff22fe3ccb991",
+      "plan_id": "p_509bd0ae8471"
+    },
+    {
+      "abilities": [
+        "civil-litigation@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:b7c002ece43b1909f8cbb397c0f71d37b192b4c10ee533e7aeeae736c36e7682",
+      "plan_id": "p_b7c002ece43b"
+    },
+    {
+      "abilities": [
+        "criminal-defense@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:f319e00d989a8ffa33663396e9a14ada73d162af6082ce52ab223479a6656c6a",
+      "plan_id": "p_f319e00d989a"
+    },
+    {
+      "abilities": [
+        "labor-compensation@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:5b3287d0ca284728b2d3309f3efc6bef64c7fcb713cf28929632e910d254d0a4",
+      "plan_id": "p_5b3287d0ca28"
+    },
+    {
+      "abilities": [
+        "policy-interpretation@1.1.2"
+      ],
+      "edges": [],
+      "eligible": true,
+      "generation_source": "embedding",
+      "ineligible_reason": null,
+      "plan_hash": "sha256:8a8ccbaba24ebc5e0cb7e77bcee93131918292aeb05b5f8a1d931a740f5ec716",
+      "plan_id": "p_8a8ccbaba24e"
+    }
+  ],
+  "catalog": {
+    "ability_count": 33,
+    "domain_filter": "law-workbench",
+    "eligible_count": 9,
+    "embedding": {
+      "dimensions": 1024,
+      "enabled": true,
+      "model": "Qwen/Qwen3-Embedding-8B",
+      "reason": null,
+      "used": true
+    },
+    "embedding_model": "Qwen/Qwen3-Embedding-8B",
+    "embedding_used": true,
+    "history": {
+      "history_examples": null,
+      "leave_one_out": false,
+      "pass_templates": 0
+    },
+    "history_templates": 0,
+    "retrieval": "multi_source",
+    "scope": "model_pack",
+    "scope_ability_ids": 14,
+    "sources": [
+      "rule",
+      "embedding"
+    ]
+  },
+  "created_at": "2027-01-02T11:54:23Z",
+  "domain": "law-workbench",
+  "empty_reason": null,
+  "ok": true,
+  "ranked": [
+    {
+      "ability_id": "contract-review",
+      "ability_ids": [
+        "contract-review"
+      ],
+      "generation_source": "rule",
+      "plan_hash": "sha256:9ad21f9363711730deed3ecb97e5f5388c3518cc1f0a612885fde1250798c453",
+      "plan_id": "p_9ad21f936371",
+      "rank": 1,
+      "score": 23.595557,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/contract-review/ability.json",
+      "source_rank": 1,
+      "version": "1.1.2"
+    },
+    {
+      "ability_id": "matter-workspace",
+      "ability_ids": [
+        "matter-workspace"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:44c08a54d50aa2dc4e8a899f473531b58120f9e6f4aa5bee2b07343636e55792",
+      "plan_id": "p_44c08a54d50a",
+      "rank": 2,
+      "score": 0.571213,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/matter-workspace/ability.json",
+      "source_rank": 2,
+      "version": "1.1.0"
+    },
+    {
+      "ability_id": "litigation-docs",
+      "ability_ids": [
+        "litigation-docs"
+      ],
+      "generation_source": "rule",
+      "plan_hash": "sha256:151d17b4413a5c089250080a38d8d50a2dfb590b75a676c243c54a3fc1075fb6",
+      "plan_id": "p_151d17b4413a",
+      "rank": 3,
+      "score": 0.914194,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/litigation-docs/ability.json",
+      "source_rank": 3,
+      "version": "1.1.2"
+    },
+    {
+      "ability_id": "legal-selfhelp",
+      "ability_ids": [
+        "legal-selfhelp"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:7732401caa546eee294f0ccf7af577c05b987ee35f361281b7cfc6936010ed4a",
+      "plan_id": "p_7732401caa54",
+      "rank": 4,
+      "score": 0.510554,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/legal-selfhelp/ability.json",
+      "source_rank": 3,
+      "version": "1.1.2"
+    },
+    {
+      "ability_id": "legal-research",
+      "ability_ids": [
+        "legal-research"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:509bd0ae84715ccad2981b36b17c8307beff9635adc1f1b09d0ff22fe3ccb991",
+      "plan_id": "p_509bd0ae8471",
+      "rank": 5,
+      "score": 0.501169,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/legal-research/ability.json",
+      "source_rank": 5,
+      "version": "1.2.2"
+    },
+    {
+      "ability_id": "civil-litigation",
+      "ability_ids": [
+        "civil-litigation"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:b7c002ece43b1909f8cbb397c0f71d37b192b4c10ee533e7aeeae736c36e7682",
+      "plan_id": "p_b7c002ece43b",
+      "rank": 6,
+      "score": 0.477309,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/civil-litigation/ability.json",
+      "source_rank": 6,
+      "version": "1.1.2"
+    },
+    {
+      "ability_id": "criminal-defense",
+      "ability_ids": [
+        "criminal-defense"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:f319e00d989a8ffa33663396e9a14ada73d162af6082ce52ab223479a6656c6a",
+      "plan_id": "p_f319e00d989a",
+      "rank": 7,
+      "score": 0.443551,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/criminal-defense/ability.json",
+      "source_rank": 7,
+      "version": "1.1.2"
+    },
+    {
+      "ability_id": "labor-compensation",
+      "ability_ids": [
+        "labor-compensation"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:5b3287d0ca284728b2d3309f3efc6bef64c7fcb713cf28929632e910d254d0a4",
+      "plan_id": "p_5b3287d0ca28",
+      "rank": 8,
+      "score": 0.42667,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/labor-compensation/ability.json",
+      "source_rank": 8,
+      "version": "1.1.2"
+    },
+    {
+      "ability_id": "policy-interpretation",
+      "ability_ids": [
+        "policy-interpretation"
+      ],
+      "embedding_model": "Qwen/Qwen3-Embedding-8B",
+      "generation_source": "embedding",
+      "plan_hash": "sha256:8a8ccbaba24ebc5e0cb7e77bcee93131918292aeb05b5f8a1d931a740f5ec716",
+      "plan_id": "p_8a8ccbaba24e",
+      "rank": 9,
+      "score": 0.386093,
+      "source_path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/policy-interpretation/ability.json",
+      "source_rank": 9,
+      "version": "1.1.2"
+    }
+  ],
+  "schema": "task_plan_candidate_report/1",
+  "source_counts": {
+    "embedding": 7,
+    "rule": 2
+  },
+  "source_empty_reasons": {
+    "embedding": null,
+    "rule": null
+  },
+  "source_generated_counts": {
+    "embedding": 9,
+    "rule": 3
+  },
+  "task": {
+    "goal": "审查这份采购合同的付款、违约和交付条款，输出风险清单和修改建议"
+  },
+  "top_k": 10
+}

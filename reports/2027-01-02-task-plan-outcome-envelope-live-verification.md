@@ -38,5 +38,5 @@
 
 - 确定性 verdict 回填：Tide gate / verifier 结果尚未写成同 `event_id` 的第二条 `task_plan_outcome/1`；当前 `facet chat` 路径只写 `verdict=unknown` / `label_source=none`。
 - 生产 `fd-prod/facet`：镜像 `ccr.ccs.tencentyun.com/finddata/zhiyantai-facet:facet-debe51b`（pod `facet-7c99d67698-ggt9b`，Running 16m）in-pod grep `/app/lib/chat-task-plan.js` 中 `recordChatTaskPlanOutcome`、`/app/lib/capability-assembly-service.js` 中 `appendTaskPlanOutcome`、`/app/packages/facet-kernel/src/task-plan.js` 中 `TASK_PLAN_OUTCOME_SCHEMA` 均为 0，即尚未含 `074ac3078d`；需按出片→ccr→GitOps→ArgoCD 常规线重建该镜像并 in-pod 复核。真实 Tide ACP 流量入口本机 runtime 已生效；其他节点（如 `win-admin-desktop-ac`）的 Tide runner 用自己的 facet 安装，随各自更新节奏从 gitee main 获取，未逐一验证。
-- 真实 Qwen3-Embedding：仍卡在 `law-rag/embed-api-svc` 的 SiliconFlow 401 `Token is invalid`（secret `embed-api` 的 key 失效），未产出真实向量报告。
+- 真实 Qwen3-Embedding（2027-01-02 晚纠正）：前一版记为「仍卡在 `law-rag/embed-api-svc` 的 SiliconFlow 401」有误——那是 2026-09 遗留的 0.6B 手工服务，不属万星词元路径。万星词元（`sub2api`）的 `embedding-interactive` / `embedding-bulk` 分组已通过 OpenRouter 上游提供 `Qwen/Qwen3-Embedding-8B`（近 30 天 25,364 次真实调用）；已铸专用键 `lawbench-embedding` 并跑通真实向量候选召回（9 候选，embedding 源 7 条），见 `2027-01-02-embedding-route-wanxing-openrouter-verification.md` 与 `2027-01-02-plan-candidate-embedding-wanxing-live.json`。
 - 训练/GPU 相关不在范围内。
