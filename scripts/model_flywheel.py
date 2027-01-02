@@ -22,6 +22,9 @@ Examples:
   python scripts/model_flywheel.py scaffold-catalog \
       --catalog domains/flywheel-catalog.yaml \
       --snapshot /path/to/ability_snapshots.jsonl --out-root .
+  python scripts/model_flywheel.py sync-pack-abilities \
+      --catalog domains/flywheel-catalog.yaml \
+      --snapshot /path/to/ability_snapshots.jsonl --out-root . --write
   python scripts/model_flywheel.py audit-coverage \
       --catalog domains/flywheel-catalog.yaml \
       --export-dir /path/to/ability-v28 \
@@ -47,7 +50,11 @@ from src.bench.model_flywheel.contracts import (  # noqa: E402
     validate_dataset_manifest,
     validate_domain_pack,
 )
-from src.bench.model_flywheel.domain_scaffold import audit_coverage, scaffold_catalog  # noqa: E402
+from src.bench.model_flywheel.domain_scaffold import (  # noqa: E402
+    audit_coverage,
+    scaffold_catalog,
+    sync_pack_abilities,
+)
 from src.bench.model_flywheel.labeled_exporter import export_labeled_pack  # noqa: E402
 from src.bench.model_flywheel.legal_exporter import (  # noqa: E402
     DEFAULT_SPLIT_SEED,
@@ -153,6 +160,18 @@ def cmd_scaffold_catalog(args: argparse.Namespace) -> int:
         domains=args.domain or None,
         write=args.write,
         updated_at=args.updated_at,
+    )
+    _emit(summary)
+    return 0
+
+
+def cmd_sync_pack_abilities(args: argparse.Namespace) -> int:
+    summary = sync_pack_abilities(
+        Path(args.catalog),
+        Path(args.snapshot),
+        Path(args.out_root),
+        domains=args.domain or None,
+        write=args.write,
     )
     _emit(summary)
     return 0
@@ -296,6 +315,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_scaffold.add_argument("--write", action="store_true", help="write missing packs/READMEs (never overwrites existing packs)")
     p_scaffold.add_argument("--updated-at", help="override catalog updated_at for generated provenance")
     p_scaffold.set_defaults(func=cmd_scaffold_catalog)
+
+    p_sync = sub.add_parser(
+        "sync-pack-abilities",
+        help="sync existing domain pack ability version/digest pins from the latest real snapshot (adds missing snapshot abilities)",
+    )
+    p_sync.add_argument("--catalog", required=True)
+    p_sync.add_argument("--snapshot", required=True, help="path to ability_snapshots.jsonl")
+    p_sync.add_argument("--out-root", default=".", help="repo root used to resolve solution_pack paths")
+    p_sync.add_argument("--domain", action="append", help="restrict to catalog domain id; repeatable")
+    p_sync.add_argument("--write", action="store_true", help="apply changes (default is preview only)")
+    p_sync.set_defaults(func=cmd_sync_pack_abilities)
 
     p_audit = sub.add_parser(
         "audit-coverage",

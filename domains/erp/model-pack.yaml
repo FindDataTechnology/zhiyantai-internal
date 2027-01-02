@@ -24,8 +24,8 @@ data_policy:
   - 状态迁移、金额/数量与对账结果必须与外部回执及账本记录一致；必须按账期/实体分组切分并检查 point-in-time，不允许跳过不可逆点或重复入账。
 abilities:
 - ability_id: erp-ledger-core
-  version: 1.0.0
-  digest: 48f45277c785842db07f24aae89a0a30be88968904e3f6465dc9ae4a856b0750
+  version: 1.0.1
+  digest: a6332f8523351f119d2a4968814ac9d9480236f2b7d13433123671e93f77e4a6
   role: 复式账本内核与对账
 task_taxonomy:
 - id: ability:erp-ledger-core

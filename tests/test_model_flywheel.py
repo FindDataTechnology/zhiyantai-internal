@@ -130,9 +130,10 @@ def _snapshot(ability_id: str, version: str, digest: str, name: str, domain: str
     }
 
 
-def _spawn(execution_id: str, status: str, *, legal: bool = True):
+def _spawn(execution_id: str, status: str, *, legal: bool = True, legal_abilities: list[dict[str, str]] | None = None):
     abilities = (
-        [
+        legal_abilities
+        or [
             {"ability_id": "legal-research", "version": "1.2.0", "digest": "f6eec2d1aa9cb9999b551c144dfdf9afe49548be32aef5979a87b186ab694c1d"},
             {"ability_id": "contract-review", "version": "1.0.0", "digest": "7f34de03c87519f47e06b0fe62e636c21935f0d47bb939f78c5b2cb6299e1cf8"},
         ]
@@ -220,20 +221,26 @@ def test_export_legal_from_obs_fixture(tmp_path):
     pack = load_domain_pack(PACK_PATH)
     # Keep only the two abilities for which the fixture has snapshots; still a
     # valid domain pack because the recipes target existing decision points.
-    pack["abilities"] = [a for a in pack["abilities"] if a["ability_id"] in {"legal-research", "contract-review"}]
+    pack_abilities = {a["ability_id"]: a for a in pack["abilities"]}
+    selected = [pack_abilities["legal-research"], pack_abilities["contract-review"]]
+    pack["abilities"] = selected
     validate_domain_pack(pack)
     pack_path = tmp_path / "model-pack.yaml"
     pack_path.write_text(yaml.safe_dump(pack, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    fixture_abilities = [
+        {"ability_id": a["ability_id"], "version": str(a["version"]), "digest": a["digest"]}
+        for a in selected
+    ]
 
     export_dir = tmp_path / "export"
     export_dir.mkdir()
     snapshots = [
-        _snapshot("contract-review", "1.0.0", "7f34de03c87519f47e06b0fe62e636c21935f0d47bb939f78c5b2cb6299e1cf8", "合同审查"),
-        _snapshot("legal-research", "1.2.0", "f6eec2d1aa9cb9999b551c144dfdf9afe49548be32aef5979a87b186ab694c1d", "法律检索与效力核查"),
+        _snapshot("contract-review", str(pack_abilities["contract-review"]["version"]), pack_abilities["contract-review"]["digest"], "合同审查"),
+        _snapshot("legal-research", str(pack_abilities["legal-research"]["version"]), pack_abilities["legal-research"]["digest"], "法律检索与效力核查"),
     ]
     spawn = [
-        _spawn("exec-fail", "failed"),
-        _spawn("exec-pass", "passed"),
+        _spawn("exec-fail", "failed", legal_abilities=fixture_abilities),
+        _spawn("exec-pass", "passed", legal_abilities=fixture_abilities),
         _spawn("exec-non-legal", "passed", legal=False),
     ]
     for name, rows in [("ability_snapshots.jsonl", snapshots), ("spawn_executions.jsonl", spawn)]:

@@ -1,6 +1,6 @@
 # FACET 领域模型飞轮覆盖报告
 
-> as-of: `2027-01-01T21:57:56Z`；catalog `0.1.0`；pattern map `0.2.0`。由 `scripts/model_flywheel.py audit-coverage` 从真实导出目录生成，不是人工估算。
+> as-of: `2027-01-02T06:05:59Z`；catalog `0.1.0`；pattern map `0.2.0`。由 `scripts/model_flywheel.py audit-coverage` 从真实导出目录生成，不是人工估算。
 
 ## 总览
 
@@ -26,13 +26,13 @@
 
 | 领域 | pattern | 线 | 优先级 | 能力（卡片/本域） | 主决策点 | 真实样本 | 数据门禁 | 状态 | 缺口 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `serious-text` | `retrieval-catalog` | `lex` | `normal` | 8/8 · 本域 7/8 | `legal.contract_review_spawn` | 2 (failed=1, passed=1) | blocked（sample_count_below_minimum: 2 < 200） | `observed_unready` | snapshot_abilities_missing_from_pack:1 |
-| `law-workbench` | `analysis-workbench` | `lex` | `normal` | 8/8 · 本域 0/5 | `legal.contract_review_spawn` | 2 (failed=1, passed=1) | blocked（sample_count_below_minimum: 2 < 200） | `observed_unready` | snapshot_abilities_missing_from_pack:5 |
+| `serious-text` | `retrieval-catalog` | `lex` | `normal` | 14/14 · 本域 8/8 | `legal.contract_review_spawn` | 2 (failed=1, passed=1) | blocked（sample_count_below_minimum: 2 < 200） | `observed_unready` | - |
+| `law-workbench` | `analysis-workbench` | `lex` | `normal` | 14/14 · 本域 5/5 | `legal.contract_review_spawn` | 2 (failed=1, passed=1) | blocked（sample_count_below_minimum: 2 < 200） | `observed_unready` | - |
 | `data-ontology` | `analysis-workbench` | `lex` | `normal` | 2/2 · 本域 2/2 | `data-ontology.spawn_outcome` | 0 (-) | 无观测（sample_count_below_minimum: 0 < 200） | `scaffolded` | no_labeled_observations |
 | `serious-social` | `surface-entry` | `lex` | `normal` | 2/2 · 本域 2/2 | `serious-social.spawn_outcome` | 0 (-) | 无观测（sample_count_below_minimum: 0 < 200） | `scaffolded` | no_labeled_observations |
 | `bench` | `analysis-workbench` | `lex` | `normal` | 1/1 · 本域 1/1 | `bench.spawn_outcome` | 0 (-) | 无观测（sample_count_below_minimum: 0 < 200） | `scaffolded` | no_labeled_observations |
-| `investment-research` | `analysis-workbench` | `wire` | `normal` | 19/19 · 本域 13/13 | `finance.analysis_spawn_outcome` | 17 (failed=7, passed=10) | blocked（sample_count_below_minimum: 17 < 200） | `observed_unready` | - |
-| `securities-trading` | `transaction-fulfillment` | `wire` | `normal` | 19/19 · 本域 3/5 | `finance.analysis_spawn_outcome` | 17 (failed=7, passed=10) | blocked（sample_count_below_minimum: 17 < 200） | `observed_unready` | snapshot_abilities_missing_from_pack:2 |
+| `investment-research` | `analysis-workbench` | `wire` | `normal` | 21/21 · 本域 13/13 | `finance.analysis_spawn_outcome` | 17 (failed=7, passed=10) | blocked（sample_count_below_minimum: 17 < 200） | `observed_unready` | - |
+| `securities-trading` | `transaction-fulfillment` | `wire` | `normal` | 21/21 · 本域 5/5 | `finance.analysis_spawn_outcome` | 17 (failed=7, passed=10) | blocked（sample_count_below_minimum: 17 < 200） | `observed_unready` | - |
 | `gov-politics` | `retrieval-catalog` | `wire` | `normal` | 2/2 · 本域 2/2 | `gov-politics.spawn_outcome` | 0 (-) | 无观测（sample_count_below_minimum: 0 < 200） | `scaffolded` | no_labeled_observations |
 | `marketing` | `analysis-workbench` | `wire` | `high` | 3/3 · 本域 2/2 | `marketing.spawn_outcome` | 0 (-) | 无观测（sample_count_below_minimum: 0 < 200） | `scaffolded` | no_labeled_observations |
 | `education` | `retrieval-catalog` | `wire` | `high` | 3/3 · 本域 3/3 | `education.spawn_outcome` | 0 (-) | 无观测（sample_count_below_minimum: 0 < 200） | `scaffolded` | no_labeled_observations |

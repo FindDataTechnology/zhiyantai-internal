@@ -1,0 +1,334 @@
+{
+  "schema": "model_flywheel_pack_sync_report.v1",
+  "generated_at": "2027-01-02T06:06:06Z",
+  "source_snapshot": "/Users/chengsishi/finddata/obs-training-exports/2027-01-02-ability-runtime/ability_snapshots.jsonl",
+  "command": "python scripts/model_flywheel.py sync-pack-abilities --catalog domains/flywheel-catalog.yaml --snapshot <snapshot> --out-root . --write",
+  "write": true,
+  "changed_domain_entries": 6,
+  "domains": [
+    {
+      "action": "updated",
+      "added": [
+        {
+          "ability_id": "policy-interpretation",
+          "version": "1.0.1"
+        }
+      ],
+      "domain_id": "serious-text",
+      "no_snapshot": [
+        "legal-kg-citation-trace"
+      ],
+      "solution_pack": "domains/law-workbench/model-pack.yaml",
+      "updated": [
+        {
+          "ability_id": "legal-research",
+          "from_digest": "f6eec2d1aa9cb9999b551c144dfdf9afe49548be32aef5979a87b186ab694c1d",
+          "from_version": "1.2.0",
+          "to_digest": "2f4ddc286a334bd0da75a57c367804d8606183a6bcf2ad64dccc282600575b3a",
+          "to_version": "1.2.1"
+        },
+        {
+          "ability_id": "contract-review",
+          "from_digest": "7f34de03c87519f47e06b0fe62e636c21935f0d47bb939f78c5b2cb6299e1cf8",
+          "from_version": "1.0.0",
+          "to_digest": "d3e0a904f4ae26b1627663c61801bb2fbcf71a30e38c78de6f3660d5bd932304",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "litigation-docs",
+          "from_digest": "5d05d53bbe5ad3beae4a5d6e097da9fb7b3806de26d41cf0da882b1c4fa1fb4c",
+          "from_version": "1.0.0",
+          "to_digest": "1a5e2a6c24938ffe959b1e43b471c71b075c9cd5e49a8d95900616503220ed1c",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "civil-litigation",
+          "from_digest": "db30ee90f9177efdcd5b686efabe33069d7c621987a6c75e7e8bf69d20ce19ba",
+          "from_version": "1.0.0",
+          "to_digest": "7cbd5bc3040ac3778d87959d2cd9cd66c7c4643f805b1309678da5d798acb1bb",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "criminal-defense",
+          "from_digest": "5e57d48065b6b212b23d12febf7372b1f5d268e9300baaca4ae6ffaa622f4f2d",
+          "from_version": "1.0.0",
+          "to_digest": "c2eb1919445e84e89af4e96ac637a897e96ad6d0063251dcc179b4632f9b7e63",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "labor-compensation",
+          "from_digest": "7c95ca4fd106ea5c4f55856398885788a48b956976d1d8f5ef76844fa3de7e73",
+          "from_version": "1.0.0",
+          "to_digest": "3decc8cb50f3726aae551c7caa4e95b1c5cf366d683c36de9a4f5c76de6955fd",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "legal-selfhelp",
+          "from_digest": "288f56fdaeb8e1aad8f14547089a4a1872076ce46af72a30fc119577593e30b6",
+          "from_version": "1.0.0",
+          "to_digest": "677fca37c7788acfb127d37a3c98e2bc56152ae2644440d545eca2627aac69d2",
+          "to_version": "1.0.1"
+        }
+      ]
+    },
+    {
+      "action": "updated",
+      "added": [
+        {
+          "ability_id": "batch-review",
+          "version": "1.0.1"
+        },
+        {
+          "ability_id": "deliverable-export",
+          "version": "1.0.1"
+        },
+        {
+          "ability_id": "matter-workspace",
+          "version": "1.0.1"
+        },
+        {
+          "ability_id": "review-table-provenance",
+          "version": "1.0.1"
+        },
+        {
+          "ability_id": "vertical-packs",
+          "version": "1.0.1"
+        }
+      ],
+      "domain_id": "law-workbench",
+      "no_snapshot": [
+        "civil-litigation",
+        "contract-review",
+        "criminal-defense",
+        "labor-compensation",
+        "legal-kg-citation-trace",
+        "legal-research",
+        "legal-selfhelp",
+        "litigation-docs",
+        "policy-interpretation"
+      ],
+      "solution_pack": "domains/law-workbench/model-pack.yaml",
+      "updated": []
+    },
+    {
+      "action": "updated",
+      "added": [],
+      "domain_id": "investment-research",
+      "no_snapshot": [
+        "commercial-analysis-company",
+        "commercial-analysis-research",
+        "commercial-analysis-store",
+        "paper-trading-conversation",
+        "paper-trading-market-inspection",
+        "paper-trading-strategy"
+      ],
+      "solution_pack": "domains/finance-workbench/model-pack.yaml",
+      "updated": [
+        {
+          "ability_id": "corporate-investment-advice",
+          "from_digest": "e1967f064b894ab7b897020a1fa6945c4451bdd41be823a37c64cbeeaad9219d",
+          "from_version": "1.0.0",
+          "to_digest": "b9e258566ab2af7f39705153c9cb16d45d4d567c84d4ba7ada84f5313d1f545b",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "industry-chain-analysis",
+          "from_digest": "1068e05983806d2ea5b0bbcbf634d9e1ea42f5664c0ea74d5dbef378c6852ef8",
+          "from_version": "1.0.0",
+          "to_digest": "e177833f69a59d735780d925cf6017e55bc4b1bebd0cfd2649ec12fe9b028d4f",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "macro-region-analysis",
+          "from_digest": "d6d19b9dbcfdfbe04499cdffff4e1f7338374e781f4036f6f131c2aed5afca4e",
+          "from_version": "1.0.0",
+          "to_digest": "2c5b01fdab9f3de6907534733220a8d054c65be48211158be767295b96d56f96",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "store-business-checkup",
+          "from_digest": "5a1fb6039dbd06b8edfd257468c997b55441dd4382d7a167b102b70f0dd8ec98",
+          "from_version": "1.0.0",
+          "to_digest": "260d46197ba7909e74b69a1acc380eece5f141161893baa9a764b469285eb9e2",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "artifact-building",
+          "from_digest": "86cb347c97609c54cec14094bff98ca661cc992a855dce3507223d7344ca3061",
+          "from_version": "1.0.0",
+          "to_digest": "4b27b3a879c42aa932e97b3bbc1115b4fac8632258c409ac30666879898545e1",
+          "to_version": "1.1.0"
+        }
+      ]
+    },
+    {
+      "action": "updated",
+      "added": [
+        {
+          "ability_id": "paper-trading-core",
+          "version": "1.0.0"
+        },
+        {
+          "ability_id": "quant-compute-core",
+          "version": "1.0.0"
+        }
+      ],
+      "domain_id": "securities-trading",
+      "no_snapshot": [
+        "artifact-building",
+        "commercial-analysis-company",
+        "commercial-analysis-research",
+        "commercial-analysis-store",
+        "corporate-investment-advice",
+        "data-stewardship",
+        "event-and-expectation-tracking",
+        "industry-chain-analysis",
+        "info-source-dashboard",
+        "macro-region-analysis",
+        "options-research",
+        "portfolio-risk-management",
+        "quant-strategy-and-rotation",
+        "report-breakdown",
+        "sentiment-analysis",
+        "store-business-checkup"
+      ],
+      "solution_pack": "domains/finance-workbench/model-pack.yaml",
+      "updated": []
+    },
+    {
+      "action": "updated",
+      "added": [],
+      "domain_id": "education",
+      "no_snapshot": [],
+      "solution_pack": "domains/education/model-pack.yaml",
+      "updated": [
+        {
+          "ability_id": "learning-coach",
+          "from_digest": "aea3c00d7b687a9eb7920b4826bdf77ad347ab2b2911c4177f71a850ea93bcf1",
+          "from_version": "1.0.0",
+          "to_digest": "40b21462e457823345df4c4f10bd56a9049a4d113ae3c3acd275ac505c1a80a3",
+          "to_version": "1.0.1"
+        },
+        {
+          "ability_id": "lesson-preparation",
+          "from_digest": "eab50a32d216ef828eab8fe0345624086bdcc4720a5c72c21df49425d5b7ab21",
+          "from_version": "1.0.0",
+          "to_digest": "4113e5dd22dca8e2b739331c8ba0ad3436f37a09b2787f38299c9c766c48fb52",
+          "to_version": "1.0.1"
+        }
+      ]
+    },
+    {
+      "action": "updated",
+      "added": [],
+      "domain_id": "erp",
+      "no_snapshot": [],
+      "solution_pack": "domains/erp/model-pack.yaml",
+      "updated": [
+        {
+          "ability_id": "erp-ledger-core",
+          "from_digest": "48f45277c785842db07f24aae89a0a30be88968904e3f6465dc9ae4a856b0750",
+          "from_version": "1.0.0",
+          "to_digest": "a6332f8523351f119d2a4968814ac9d9480236f2b7d13433123671e93f77e4a6",
+          "to_version": "1.0.1"
+        }
+      ]
+    }
+  ],
+  "coverage_after": {
+    "summary": {
+      "by_pattern": {
+        "analysis-workbench": {
+          "domain_ids": [
+            "law-workbench",
+            "data-ontology",
+            "bench",
+            "investment-research",
+            "marketing"
+          ],
+          "domains": 5,
+          "observed_ready": 0,
+          "observed_unready": 2,
+          "scaffolded": 3
+        },
+        "execution-tooling": {
+          "domain_ids": [
+            "video-creation"
+          ],
+          "domains": 1,
+          "observed_ready": 0,
+          "observed_unready": 0,
+          "scaffolded": 1
+        },
+        "retrieval-catalog": {
+          "domain_ids": [
+            "serious-text",
+            "gov-politics",
+            "education"
+          ],
+          "domains": 3,
+          "observed_ready": 0,
+          "observed_unready": 1,
+          "scaffolded": 2
+        },
+        "surface-entry": {
+          "domain_ids": [
+            "serious-social",
+            "facet",
+            "wanxing",
+            "yizuo-platform"
+          ],
+          "domains": 4,
+          "observed_ready": 0,
+          "observed_unready": 0,
+          "scaffolded": 4
+        },
+        "transaction-fulfillment": {
+          "domain_ids": [
+            "securities-trading",
+            "commitment-market",
+            "erp",
+            "ecommerce"
+          ],
+          "domains": 4,
+          "observed_ready": 0,
+          "observed_unready": 1,
+          "scaffolded": 3
+        }
+      },
+      "by_state": {
+        "observed_unready": 4,
+        "scaffolded": 13
+      },
+      "domains_total": 17,
+      "observed_domains": 4,
+      "pack_valid_domains": 17,
+      "priority_high": [
+        "marketing",
+        "education",
+        "erp"
+      ],
+      "ready_domains": 0
+    },
+    "structural_gaps_total": 0,
+    "domains_with_no_labeled_observations": [
+      "data-ontology",
+      "serious-social",
+      "bench",
+      "gov-politics",
+      "marketing",
+      "education",
+      "facet",
+      "commitment-market",
+      "video-creation",
+      "wanxing",
+      "yizuo-platform",
+      "erp",
+      "ecommerce"
+    ]
+  },
+  "tests": {
+    "command": "pytest -q tests/test_model_flywheel*.py tests/test_coverage_view.py",
+    "passed": 79
+  }
+}

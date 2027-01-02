@@ -43,6 +43,12 @@ $FACET_PY scripts/plan_eval.py \
   --model "$FACET_REPORTS/shadow-$(date +%F)/model.json" \
   --out "$FACET_REPORTS/eval-$(date +%F)"
 
+# 4c) 领域 pack 能力针脚同步（有新的 bench-obs ability 导出时；先不加 --write 审阅 diff）
+$FACET_PY scripts/model_flywheel.py sync-pack-abilities \
+  --catalog domains/flywheel-catalog.yaml \
+  --snapshot /path/to/ability_snapshots.jsonl \
+  --out-root "$FACET_REPO" --write
+
 # 5) 盘点与 catalog 对账
 $FACET_PY scripts/ability_inventory.py \
   --src "$FACET_PLATFORM/abilities" \

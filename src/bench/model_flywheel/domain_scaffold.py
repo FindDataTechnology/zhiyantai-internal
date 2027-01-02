@@ -18,6 +18,7 @@ Both operations are pure/local: no database, no network, no fabricated rows.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -44,6 +45,7 @@ from .verifiers import is_verifier_implemented
 CATALOG_SCHEMA = "domain_flywheel_catalog.v1"
 COVERAGE_SCHEMA = "domain_flywheel_coverage.v1"
 SCAFFOLD_SUMMARY_SCHEMA = "model_flywheel_scaffold_summary.v1"
+PACK_SYNC_SCHEMA = "model_flywheel_pack_sync.v1"
 PATTERN_NAMES = (
     "analysis-workbench",
     "retrieval-catalog",
@@ -772,6 +774,200 @@ def scaffold_catalog(
         "written": sum(1 for r in results if r["action"] == "written"),
         "previewed": sum(1 for r in results if r["action"] == "preview"),
         "existing": sum(1 for r in results if r["action"] == "exists"),
+    }
+
+
+def _sync_abilities_yaml(
+    text: str,
+    updates: dict[str, dict[str, str]],
+    additions: Sequence[dict[str, str]],
+) -> str:
+    """Update version/digest and append missing abilities while keeping YAML style."""
+    lines = text.splitlines(keepends=True)
+    start = next(
+        (i for i, line in enumerate(lines) if line.rstrip("\r\n") == "abilities:"),
+        None,
+    )
+    if start is None:
+        raise ModelFlywheelContractError("domain pack has no top-level abilities: block")
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:", line):
+            end = i
+            break
+    block = lines[start + 1 : end]
+    tail_start = len(block)
+    while tail_start > 0 and not block[tail_start - 1].strip():
+        tail_start -= 1
+    body = block[:tail_start]
+    tail = block[tail_start:]
+
+    current_id: str | None = None
+    item_indent = "  "
+    for idx, line in enumerate(body):
+        header = re.match(r"^(\s*)-\s+ability_id:\s*(\S+)\s*$", line.rstrip("\r\n"))
+        if header:
+            current_id = header.group(2)
+            item_indent = header.group(1)
+            continue
+        if not current_id or current_id not in updates:
+            continue
+        field = re.match(r"^(\s*)(version|digest):\s*\S+\s*$", line.rstrip("\r\n"))
+        if not field:
+            continue
+        key = field.group(2)
+        if key not in updates[current_id]:
+            continue
+        newline = line[len(line.rstrip("\r\n")):] or "\n"
+        body[idx] = f"{field.group(1)}{key}: {updates[current_id][key]}{newline}"
+
+    if additions:
+        if body and not body[-1].endswith(("\n", "\r")):
+            body[-1] += "\n"
+        field_indent = item_indent + "  "
+        for ability in additions:
+            body.append(f"{item_indent}- ability_id: {ability['ability_id']}\n")
+            body.append(f"{field_indent}version: {ability['version']}\n")
+            body.append(f"{field_indent}digest: {ability['digest']}\n")
+            body.append(f"{field_indent}role: {ability['role']}\n")
+    return "".join(lines[: start + 1] + body + tail + lines[end:])
+
+
+def sync_pack_abilities(
+    catalog_path: Path | str,
+    snapshot_path: Path | str,
+    out_root: Path | str,
+    *,
+    domains: Sequence[str] | None = None,
+    write: bool = False,
+) -> dict[str, Any]:
+    """Synchronize existing domain pack ability pins from the latest snapshot.
+
+    Only metadata is touched: existing ``version``/``digest`` values are updated
+    from the latest real snapshot, and abilities present in the snapshot for a
+    domain but absent from its pack are appended with the snapshot's name as
+    role. Existing roles/order and abilities without a snapshot are preserved.
+    """
+    catalog_path = Path(catalog_path)
+    snapshot_path = Path(snapshot_path)
+    out_root = Path(out_root)
+    catalog = load_flywheel_catalog(catalog_path)
+    if not snapshot_path.exists():
+        raise ModelFlywheelExportError("SOURCE_MISSING", f"missing snapshot file {snapshot_path}")
+    latest = latest_ability_snapshots(read_jsonl(snapshot_path))
+    by_domain: dict[str, dict[str, dict[str, Any]]] = {}
+    for ability_id, snapshot in latest.items():
+        domain = str(snapshot.get("domain") or "").strip()
+        if domain:
+            by_domain.setdefault(domain, {})[ability_id] = snapshot
+
+    entries = catalog["domains"]
+    known = {entry["domain_id"] for entry in entries}
+    requested = set(domains) if domains else None
+    if requested:
+        unknown = sorted(requested - known)
+        if unknown:
+            raise ModelFlywheelExportError(
+                "UNKNOWN_DOMAIN",
+                f"catalog does not declare domains: {unknown}",
+                {"available": sorted(known)},
+            )
+
+    results: list[dict[str, Any]] = []
+    for entry in entries:
+        domain_id = entry["domain_id"]
+        if requested and domain_id not in requested:
+            continue
+        pack_path = out_root / entry["solution_pack"]
+        if not pack_path.exists():
+            results.append(
+                {
+                    "domain_id": domain_id,
+                    "solution_pack": entry["solution_pack"],
+                    "action": "missing",
+                    "updated": [],
+                    "added": [],
+                    "no_snapshot": [],
+                }
+            )
+            continue
+        text = pack_path.read_text(encoding="utf-8")
+        pack = yaml.safe_load(text)
+        existing = pack.get("abilities") if isinstance(pack, dict) else None
+        if not isinstance(existing, list):
+            raise ModelFlywheelContractError(f"{entry['solution_pack']}: missing abilities list")
+        domain_snapshots = by_domain.get(domain_id, {})
+        existing_ids = [str(a.get("ability_id") or "") for a in existing if isinstance(a, dict)]
+        updates: dict[str, dict[str, str]] = {}
+        updated: list[dict[str, Any]] = []
+        for ability in existing:
+            if not isinstance(ability, dict):
+                continue
+            ability_id = str(ability.get("ability_id") or "")
+            snapshot = domain_snapshots.get(ability_id)
+            if not snapshot:
+                continue
+            version = str(snapshot.get("version") or "").strip()
+            digest = str(snapshot.get("digest") or "").strip()
+            if not version or not digest:
+                continue
+            if str(ability.get("version") or "") != version or str(ability.get("digest") or "") != digest:
+                updates[ability_id] = {"version": version, "digest": digest}
+                updated.append(
+                    {
+                        "ability_id": ability_id,
+                        "from_version": str(ability.get("version") or ""),
+                        "to_version": version,
+                        "from_digest": str(ability.get("digest") or ""),
+                        "to_digest": digest,
+                    }
+                )
+        additions: list[dict[str, str]] = []
+        for ability_id in sorted(set(domain_snapshots) - set(existing_ids)):
+            validated = _validated_ability(domain_snapshots[ability_id])
+            additions.append(
+                {
+                    "ability_id": ability_id,
+                    "version": validated["version"],
+                    "digest": validated["digest"],
+                    "role": validated["name"],
+                }
+            )
+        no_snapshot = sorted(set(existing_ids) - set(domain_snapshots))
+        changed = bool(updates or additions)
+        action = "unchanged"
+        if changed:
+            new_text = _sync_abilities_yaml(text, updates, additions)
+            validate_domain_pack(yaml.safe_load(new_text))
+            if write:
+                pack_path.write_text(new_text, encoding="utf-8")
+                action = "updated"
+            else:
+                action = "would_update"
+        results.append(
+            {
+                "domain_id": domain_id,
+                "solution_pack": entry["solution_pack"],
+                "action": action,
+                "updated": updated,
+                "added": [
+                    {"ability_id": a["ability_id"], "version": a["version"]} for a in additions
+                ],
+                "no_snapshot": no_snapshot,
+            }
+        )
+
+    return {
+        "schema": PACK_SYNC_SCHEMA,
+        "ok": True,
+        "catalog": str(catalog_path),
+        "snapshot": str(snapshot_path),
+        "out_root": str(out_root),
+        "write": bool(write),
+        "domains": results,
+        "changed": sum(1 for r in results if r["action"] in ("would_update", "updated")),
+        "updated": sum(1 for r in results if r["action"] == "updated"),
     }
 
 

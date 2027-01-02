@@ -25,37 +25,61 @@ data_policy:
 
 abilities:
   - ability_id: legal-research
-    version: 1.2.0
-    digest: f6eec2d1aa9cb9999b551c144dfdf9afe49548be32aef5979a87b186ab694c1d
+    version: 1.2.1
+    digest: 2f4ddc286a334bd0da75a57c367804d8606183a6bcf2ad64dccc282600575b3a
     role: 法律检索与效力核查
   - ability_id: contract-review
-    version: 1.0.0
-    digest: 7f34de03c87519f47e06b0fe62e636c21935f0d47bb939f78c5b2cb6299e1cf8
+    version: 1.0.1
+    digest: d3e0a904f4ae26b1627663c61801bb2fbcf71a30e38c78de6f3660d5bd932304
     role: 合同审查
   - ability_id: legal-kg-citation-trace
     version: 1.0.0
     digest: da54be7c606b0f5820cd00fe6a31eb51c2faf105ac3774394c4389c57a514a78
     role: 法律知识图谱引证追溯
   - ability_id: litigation-docs
-    version: 1.0.0
-    digest: 5d05d53bbe5ad3beae4a5d6e097da9fb7b3806de26d41cf0da882b1c4fa1fb4c
+    version: 1.0.1
+    digest: 1a5e2a6c24938ffe959b1e43b471c71b075c9cd5e49a8d95900616503220ed1c
     role: 诉讼文书与证据整理
   - ability_id: civil-litigation
-    version: 1.0.0
-    digest: db30ee90f9177efdcd5b686efabe33069d7c621987a6c75e7e8bf69d20ce19ba
+    version: 1.0.1
+    digest: 7cbd5bc3040ac3778d87959d2cd9cd66c7c4643f805b1309678da5d798acb1bb
     role: 民事诉讼九步分析
   - ability_id: criminal-defense
-    version: 1.0.0
-    digest: 5e57d48065b6b212b23d12febf7372b1f5d268e9300baaca4ae6ffaa622f4f2d
+    version: 1.0.1
+    digest: c2eb1919445e84e89af4e96ac637a897e96ad6d0063251dcc179b4632f9b7e63
     role: 刑事辩护分析
   - ability_id: labor-compensation
-    version: 1.0.0
-    digest: 7c95ca4fd106ea5c4f55856398885788a48b956976d1d8f5ef76844fa3de7e73
+    version: 1.0.1
+    digest: 3decc8cb50f3726aae551c7caa4e95b1c5cf366d683c36de9a4f5c76de6955fd
     role: 劳动争议与赔偿计算
   - ability_id: legal-selfhelp
-    version: 1.0.0
-    digest: 288f56fdaeb8e1aad8f14547089a4a1872076ce46af72a30fc119577593e30b6
+    version: 1.0.1
+    digest: 677fca37c7788acfb127d37a3c98e2bc56152ae2644440d545eca2627aac69d2
     role: 法律自助
+  - ability_id: policy-interpretation
+    version: 1.0.1
+    digest: f29196b03d2a910a51fbd2ef71e4c2cd75621813aa7c0dd851def554b611d63d
+    role: 政策与政治主体解读
+  - ability_id: batch-review
+    version: 1.0.1
+    digest: e864af34a3c57b03027ce29a176b883a1367f41b24f0c4ad0a183ca862d7d4e1
+    role: 多文件批量审查
+  - ability_id: deliverable-export
+    version: 1.0.1
+    digest: 6ff6b68913eb6739db2933ae3d5b6639dfb820d6d371146015c6a62b7f9bf523
+    role: 审查交付物导出
+  - ability_id: matter-workspace
+    version: 1.0.1
+    digest: 1aecd51356ebaeb83c3f16b6444a484340a06b3517abd0481ccb9fd2c41da03e
+    role: 法律事项工作台
+  - ability_id: review-table-provenance
+    version: 1.0.1
+    digest: 3688ec72876c4fc24d6166ac0d11368af0dd7442f5922fb6ff8ead38775d70a5
+    role: 审查表与引证核验
+  - ability_id: vertical-packs
+    version: 1.0.1
+    digest: e206454362a84d7712a68b36b9d152182979a318f668ed767d85d39b3ba2938e
+    role: 垂直行业包与合规模块
 
 task_taxonomy:
   - id: contract_review

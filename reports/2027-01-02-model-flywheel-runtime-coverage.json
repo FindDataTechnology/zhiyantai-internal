@@ -1,24 +1,20 @@
 {
   "catalog": "domains/flywheel-catalog.yaml",
   "catalog_version": "0.1.0",
-  "created_at": "2027-01-01T21:57:56Z",
+  "created_at": "2027-01-02T06:05:59Z",
   "domains": [
     {
       "abilities": {
-        "pack": 8,
+        "pack": 14,
         "pack_missing_from_snapshots": [],
-        "pack_snapshot_covered": 8,
-        "snapshot_covered": 7,
+        "pack_snapshot_covered": 14,
+        "snapshot_covered": 8,
         "snapshot_domain": 8,
-        "snapshot_missing": [
-          "policy-interpretation"
-        ]
+        "snapshot_missing": []
       },
       "domain_id": "serious-text",
       "error": null,
-      "gaps": [
-        "snapshot_abilities_missing_from_pack:1"
-      ],
+      "gaps": [],
       "line": "lex",
       "observed": {
         "blocking_reasons": [
@@ -60,24 +56,16 @@
     },
     {
       "abilities": {
-        "pack": 8,
+        "pack": 14,
         "pack_missing_from_snapshots": [],
-        "pack_snapshot_covered": 8,
-        "snapshot_covered": 0,
+        "pack_snapshot_covered": 14,
+        "snapshot_covered": 5,
         "snapshot_domain": 5,
-        "snapshot_missing": [
-          "batch-review",
-          "deliverable-export",
-          "matter-workspace",
-          "review-table-provenance",
-          "vertical-packs"
-        ]
+        "snapshot_missing": []
       },
       "domain_id": "law-workbench",
       "error": null,
-      "gaps": [
-        "snapshot_abilities_missing_from_pack:5"
-      ],
+      "gaps": [],
       "line": "lex",
       "observed": {
         "blocking_reasons": [
@@ -255,9 +243,9 @@
     },
     {
       "abilities": {
-        "pack": 19,
+        "pack": 21,
         "pack_missing_from_snapshots": [],
-        "pack_snapshot_covered": 19,
+        "pack_snapshot_covered": 21,
         "snapshot_covered": 13,
         "snapshot_domain": 13,
         "snapshot_missing": []
@@ -307,21 +295,16 @@
     },
     {
       "abilities": {
-        "pack": 19,
+        "pack": 21,
         "pack_missing_from_snapshots": [],
-        "pack_snapshot_covered": 19,
-        "snapshot_covered": 3,
+        "pack_snapshot_covered": 21,
+        "snapshot_covered": 5,
         "snapshot_domain": 5,
-        "snapshot_missing": [
-          "paper-trading-core",
-          "quant-compute-core"
-        ]
+        "snapshot_missing": []
       },
       "domain_id": "securities-trading",
       "error": null,
-      "gaps": [
-        "snapshot_abilities_missing_from_pack:2"
-      ],
+      "gaps": [],
       "line": "wire",
       "observed": {
         "blocking_reasons": [

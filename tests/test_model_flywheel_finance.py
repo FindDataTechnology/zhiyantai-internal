@@ -97,7 +97,7 @@ def _spawn(
 def test_finance_pack_is_valid_and_selects_spawn_decision_point():
     pack = load_domain_pack(FINANCE_PACK)
     assert pack["domain_id"] == "finance-workbench"
-    assert len(pack["abilities"]) == 19
+    assert len(pack["abilities"]) == 21
     dp = select_spawn_decision_point(pack)
     assert dp["id"] == "finance.analysis_spawn_outcome"
     assert dp["instrumentation_status"] == "active"
@@ -165,7 +165,7 @@ def test_export_spawn_from_finance_fixture_normalizes_cost_and_skips_noise(tmp_p
     summary = export_spawn_pack(FINANCE_PACK, export_dir, out)
 
     assert summary["ability_cards"]["written"] == 2
-    assert len(summary["ability_cards"]["missing"]) == 17
+    assert len(summary["ability_cards"]["missing"]) == 19
     dataset = summary["datasets"][0]
     assert dataset["decision_point"] == "finance.analysis_spawn_outcome"
     assert dataset["record_count"] == 2
@@ -348,7 +348,7 @@ def test_collect_spawn_cli_end_to_end(tmp_path):
     assert payload["datasets"][0]["record_count"] == 1
     assert payload["datasets"][0]["ready"] is False
     assert payload["ability_cards"]["written"] == 1
-    assert len(payload["ability_cards"]["missing"]) == 18
+    assert len(payload["ability_cards"]["missing"]) == 20
 
 def test_spawn_trace_carries_bounded_runtime_context():
     pack = load_domain_pack(FINANCE_PACK)

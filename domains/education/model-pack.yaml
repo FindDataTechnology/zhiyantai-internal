@@ -28,12 +28,12 @@ abilities:
   digest: e707302a110815285f6bc5d0d44436e4951891edcce56ccbde85832b2e7e3f3b
   role: 许可目录盯梢
 - ability_id: learning-coach
-  version: 1.0.0
-  digest: aea3c00d7b687a9eb7920b4826bdf77ad347ab2b2911c4177f71a850ea93bcf1
+  version: 1.0.1
+  digest: 40b21462e457823345df4c4f10bd56a9049a4d113ae3c3acd275ac505c1a80a3
   role: 学习伙伴与辅导
 - ability_id: lesson-preparation
-  version: 1.0.0
-  digest: eab50a32d216ef828eab8fe0345624086bdcc4720a5c72c21df49425d5b7ab21
+  version: 1.0.1
+  digest: 4113e5dd22dca8e2b739331c8ba0ad3436f37a09b2787f38299c9c766c48fb52
   role: 备课与课堂
 task_taxonomy:
 - id: ability:edu-catalog-watch

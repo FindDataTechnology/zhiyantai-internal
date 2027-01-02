@@ -291,6 +291,12 @@ python scripts/model_flywheel.py scaffold-catalog \
   --snapshot /path/to/ability_snapshots.jsonl \
   --out-root . --domain education --domain erp --domain marketing --write
 
+# 已有 pack 按最新真实快照同步 ability 版本/digest（预览；加 --write 才写回）
+python scripts/model_flywheel.py sync-pack-abilities \
+  --catalog domains/flywheel-catalog.yaml \
+  --snapshot /path/to/ability_snapshots.jsonl \
+  --out-root .
+
 # 对真实导出做 17 领域覆盖与数据门禁审计（只读，不伪造样本）
 python scripts/model_flywheel.py audit-coverage \
   --catalog domains/flywheel-catalog.yaml \
@@ -299,7 +305,7 @@ python scripts/model_flywheel.py audit-coverage \
   --md-out reports/2027-01-01-model-flywheel-coverage.md
 ```
 
-约束：`scaffold-catalog` 缺省仅预览；只写缺失的 `model-pack.yaml` / `README.md`，不覆盖人工修订；未知 `--domain` 显式失败；生成的 pack 写入前必须通过 `validate_domain_pack`。`audit-coverage` 复用 `build_spawn_traces` + `build_dataset_manifest` 的真实数据门禁，按领域输出 `scaffolded` / `observed_unready` / `observed_ready` / `missing_pack` / `invalid_pack`，并显式列出能力缺口，绝不把 0 观测或合成样本当作真实覆盖。
+约束：`scaffold-catalog` 缺省仅预览；只写缺失的 `model-pack.yaml` / `README.md`，不覆盖人工修订；未知 `--domain` 显式失败；生成的 pack 写入前必须通过 `validate_domain_pack`。`sync-pack-abilities` 同样缺省仅预览，只更新已有能力条目的 `version`/`digest` 并追加本域快照里有、pack 里缺的能力（保留既有顺序/role，不动没有快照的能力），写回前校验 `domain_pack.v1`。`audit-coverage` 复用 `build_spawn_traces` + `build_dataset_manifest` 的真实数据门禁，按领域输出 `scaffolded` / `observed_unready` / `observed_ready` / `missing_pack` / `invalid_pack`，并显式列出能力缺口，绝不把 0 观测或合成样本当作真实覆盖。
 
 ### 7.3 2027-01-01 首次全量覆盖实跑
 
@@ -326,6 +332,10 @@ python scripts/model_flywheel.py audit-coverage \
 这说明：主 `spawn_outcome` 标签本来就由 `facet.work_record.work_verdict` 在运行时自动产生，不依赖人工标注，也不应等人工标注；当前真正的缺口是 (1) 带 Ability 挂载的真实执行量只有 28 条，(2) pattern 语义质量决策点需要把运行上下文（输出、工具调用与证据）带入导出，才能由确定性验证器自动初判，专家只复核分歧样本。
 
 `spawn_exporter.build_spawn_traces` 已把运行时证据写入每条 trace 的 `context.observed_runtime`（有界结构，避免 trace 膨胀）：包括 `task_input` 的 prompt/acceptance、`runtime.pack`、`execution_evidence` 的 executor 输出/错误/验收失败项，以及 `execution_transcript` 的逐轮 prompt/response/tool_events（单段文本 4000 字、工具结果 2000 字、最多 5 条 evidence / 8 轮 / 每轮 20 个工具事件，发生截断时显式 `truncated=true`）。2027-01-02 真实导出上 `finance-workbench` 17/17 条 spawn trace 均带 `observed_runtime`，其中 14 条带逐轮 transcript；下游语义验证器可基于这些证据构造判定上下文，模型训练也可使用这些真实输出与工具调用特征。
+
+### 7.3.2 2027-01-02 领域 pack 能力针脚同步
+
+运行时覆盖报告暴露的 8 个 `snapshot_abilities_missing_from_pack` 与 15 条版本/digest 漂移已修复：用真实导出 `obs-training-exports/2027-01-02-ability-runtime/ability_snapshots.jsonl` 运行新的 `sync-pack-abilities --write`，更新 4 个既有 `model-pack.yaml`（法律/严肃文本共用、金融/投资/证券共用、教育、ERP）。`domains/law-workbench/model-pack.yaml` 补入 `policy-interpretation`、`batch-review`、`deliverable-export`、`matter-workspace`、`review-table-provenance`、`vertical-packs`；`domains/finance-workbench/model-pack.yaml` 补入 `paper-trading-core`、`quant-compute-core`，并按快照刷新版本与 digest。重跑 `audit-coverage` 后 17/17 pack 均有效，结构性能力缺口（`snapshot_abilities_missing_from_pack` / `pack_abilities_missing_from_snapshots`）清零；剩余 13 条 `no_labeled_observations` 是数据侧缺口，4 个 `observed_unready` 仍受 200 样本/每类 20 样本门禁阻塞，不能靠改 YAML 变成 ready。该命令只同步元数据，不修改领域语义、决策点或验证器。
 
 ### 7.4 语义决策点标注采集：`collect-labeled`（2027-01-01）
 

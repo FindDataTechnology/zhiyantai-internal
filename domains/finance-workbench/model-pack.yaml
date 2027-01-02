@@ -38,16 +38,16 @@ abilities:
     digest: 05ebde7bfdc13832904876a2b5a762c1fcaf29c3a50cb56356c5c4584f92443f
     role: 商业分析 · 单店经营与商业计划
   - ability_id: corporate-investment-advice
-    version: 1.0.0
-    digest: e1967f064b894ab7b897020a1fa6945c4451bdd41be823a37c64cbeeaad9219d
+    version: 1.0.1
+    digest: b9e258566ab2af7f39705153c9cb16d45d4d567c84d4ba7ada84f5313d1f545b
     role: 公司投研与投资建议
   - ability_id: industry-chain-analysis
-    version: 1.0.0
-    digest: 1068e05983806d2ea5b0bbcbf634d9e1ea42f5664c0ea74d5dbef378c6852ef8
+    version: 1.0.1
+    digest: e177833f69a59d735780d925cf6017e55bc4b1bebd0cfd2649ec12fe9b028d4f
     role: 行业与产业链分析
   - ability_id: macro-region-analysis
-    version: 1.0.0
-    digest: d6d19b9dbcfdfbe04499cdffff4e1f7338374e781f4036f6f131c2aed5afca4e
+    version: 1.0.1
+    digest: 2c5b01fdab9f3de6907534733220a8d054c65be48211158be767295b96d56f96
     role: 宏观与区域分析
   - ability_id: options-research
     version: 1.0.0
@@ -78,12 +78,12 @@ abilities:
     digest: 8baf5b203516a4ad9696372c1e9d7947fdc6a766381af39849f57363ed4762b5
     role: 信息源与数据看板
   - ability_id: store-business-checkup
-    version: 1.0.0
-    digest: 5a1fb6039dbd06b8edfd257468c997b55441dd4382d7a167b102b70f0dd8ec98
+    version: 1.0.1
+    digest: 260d46197ba7909e74b69a1acc380eece5f141161893baa9a764b469285eb9e2
     role: 单店经营体检
   - ability_id: artifact-building
-    version: 1.0.0
-    digest: 86cb347c97609c54cec14094bff98ca661cc992a855dce3507223d7344ca3061
+    version: 1.1.0
+    digest: 4b27b3a879c42aa932e97b3bbc1115b4fac8632258c409ac30666879898545e1
     role: 产物构建与发布
   - ability_id: data-stewardship
     version: 1.0.0
@@ -101,6 +101,14 @@ abilities:
     version: 1.0.0
     digest: eec743f9b77a3dbdd45c95a3803084373a106d12745e84f5ebd47777a9eaa71e
     role: 策略与回测
+  - ability_id: paper-trading-core
+    version: 1.0.0
+    digest: 700b8108ff6d05f82e9bf1e6da1666b714d80bde12b646ad2163de576f93765e
+    role: 模拟交易内核
+  - ability_id: quant-compute-core
+    version: 1.0.0
+    digest: bfe9e922a77b1cf38953fcc5e1532bee0e52c03264a83b2ad78c62a043ecfea5
+    role: 量化计算与决策内核
 
 task_taxonomy:
   - id: company_fundamental_analysis
