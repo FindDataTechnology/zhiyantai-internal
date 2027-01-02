@@ -186,3 +186,28 @@ draft → contract_validated → smoke_tested → published → deprecated
 - 模型特征里不得不写死领域名/具体 ID 才能区分。
 
 **可量化的验收指标**：每个 Ability 至少有独立调用次数、p50/p95 延迟、成本、成功率、失败类型分布；对同域兄弟 Ability 观测选择混淆率；候选生成器对该 Ability 的 `oracle recall@K`；以及是否足以支撑训练/评估的最小样本。能力拆分调整后要在固定真实样本集上重算这些指标，不能只看 manifest 更整齐。
+
+## 12. v0.1-draft 盘点结果（2027-01-02）
+
+已提供只读盘点工具 `scripts/ability_inventory.py`（核心模块 `src/bench/model_flywheel/ability_inventory.py`），从 `FindDataTechnology/platform@ca1ba778` 的 `abilities/**/*.json`（`schema=ability/1`）生成：
+
+- `reports/2027-01-02-ability-inventory.json`
+- `reports/2027-01-02-ability-inventory.md`
+- 目录版本：`v0.1-draft`，`catalog_digest=1c24abf7f4a6089327996f2854d6b73a98fa052c8c7c8ce8478c3a0984c49e5b`
+
+首轮真实结果：
+
+- 共 **53** 个 ability，覆盖 **21** 个 domain；
+- 状态：**1** 个 `published_candidate`（`commercial-analysis-company`），**50** 个 `draft`，**2** 个 `deprecated`；
+- 缺口（按原因计数，可叠加）：`missing_owner` 27、`missing_permissions` 29、`missing_verifier` 19、`missing_input_contract`/`missing_output_contract` 各 1；
+- 从 `fleet-packs@2db51c2d` 的 87 个 `manifest.json` 收集 `abilityRefs`：8 个 distinct ID，4 个已在目录解析、**4 个未解析**：`artifact-building`（21 处引用）、`content-studio-artifacts`（1）、`facet-tide-sprint`（1）、`quant-compute-core`（2）。
+
+这说明当前最优先的不是训练，也不是新增分类树，而是补齐能力契约的已有缺口：owner、权限、verifier，以及未解析的 consumer refs。未解析项先作为 `coverage_gap` 进入评审，不自动造 manifest，也不影响线上执行。
+
+**v0.1 评审待决清单：**
+
+1. 27 个 `missing_owner` 由谁认领？建议先给 4 个未解析 ref 和 `model-training`/`serious-text`/`erp` 等有真实消费的域指定 owner。
+2. 29 个 `missing_permissions`：没有显式权限的 ability 是继承 harness 权限，还是逐个补 `permissions` 声明？在补齐前保持 `draft`，不进入自动决策候选。
+3. 19 个 `missing_verifier`：哪些能复用现有确定性 verifier，哪些只能先标 `verification_unknown`？没有 verifier 的 ability 训练标签只能来自人工或间接结果，不能冒充确定性真值。
+4. `commercial-analysis-company` 是否作为第一个 `published` 试点（补一条真实 smoke 证据后）？
+5. consumer refs 的 4 个缺口是补 manifest，还是改 pack manifest 指向已有 ability，或明确标为外部/暂缺能力？

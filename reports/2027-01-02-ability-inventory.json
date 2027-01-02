@@ -1,0 +1,2352 @@
+{
+  "schema": "facet.ability-inventory/1",
+  "catalog_version": "v0.1-draft",
+  "catalog_digest": "1c24abf7f4a6089327996f2854d6b73a98fa052c8c7c8ce8478c3a0984c49e5b",
+  "summary": {
+    "total": 53,
+    "statuses": {
+      "deprecated": 2,
+      "draft": 50,
+      "published_candidate": 1
+    },
+    "domains": {
+      "bench": 1,
+      "commercial-analysis": 4,
+      "commitment-market": 1,
+      "data-ontology": 1,
+      "ecommerce": 1,
+      "education": 1,
+      "erp": 2,
+      "facet": 5,
+      "fd-pages": 1,
+      "gov-politics": 1,
+      "investment-research": 1,
+      "law-workbench": 1,
+      "marketing": 1,
+      "model-training": 10,
+      "platform": 2,
+      "securities-trading": 1,
+      "serious-social": 7,
+      "serious-text": 9,
+      "video-creation": 1,
+      "wanxing": 1,
+      "yizuo-platform": 1
+    },
+    "missing_reasons": {
+      "missing_input_contract": 1,
+      "missing_output_contract": 1,
+      "missing_owner": 27,
+      "missing_permissions": 29,
+      "missing_verifier": 19
+    }
+  },
+  "abilities": [
+    {
+      "id": "bench-eval-query",
+      "version": "1.1.0",
+      "name": "评测批次查询",
+      "domain": "bench",
+      "owner": null,
+      "description": "评测批次查询：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "bench-eval-query/ability.json",
+      "manifest_sha256": "717c44463585d7cdec5bd4d1f85311b7162795b4ddc7031568af04cef23333b0",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读查询评测批次；不创建或修改评测批次，不替代 zhiyantai 评测执行与裁决；缺失字段如实返回，不编造分数或通过率。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "commercial-analysis-company",
+      "version": "1.1.0",
+      "name": "商业分析 · 公司基本面与估值",
+      "domain": "commercial-analysis",
+      "owner": "finddata/commercial-analysis",
+      "description": "上市公司三表/杜邦/现金流质量/财务红旗与估值能力（估值需显式权限）",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "commercial-analysis/commercial-analysis-company.json",
+      "manifest_sha256": "8cf71285124e6e53090e205f3bb4b007f20fd3e32270a8f916b8a66f06834a42",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不做无依据的目标价；不构成投资建议"
+      },
+      "verifier_refs": [
+        "估值需 DAAS 价格市值通道，未连接则中止",
+        "数据带来源与期数",
+        "财务红旗可核验"
+      ],
+      "permissions_present": true,
+      "skills_count": 2,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "published_candidate",
+      "status_reasons": []
+    },
+    {
+      "id": "commercial-analysis-pilot",
+      "version": "0.2.0",
+      "name": "商业分析 · 试点整包",
+      "domain": "commercial-analysis",
+      "owner": "finddata/commercial-analysis",
+      "description": "商业分析试点初始整包能力（已拆分为 research/company/store 三个能力，保留历史版本用于谱系训练）",
+      "deprecated": true,
+      "superseded_by": null,
+      "source_file": "commercial-analysis/commercial-analysis-pilot.json",
+      "manifest_sha256": "5f407191f9fc71d637b0d587a6f5fb185b3006f29e8650ae6e1951c909e423d2",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不提供投资建议；不伪造数据"
+      },
+      "verifier_refs": [
+        "数据带来源与期数",
+        "缺口显式标注",
+        "金额/比率由计算器产出"
+      ],
+      "permissions_present": true,
+      "skills_count": 7,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "deprecated",
+      "status_reasons": [
+        "deprecated"
+      ]
+    },
+    {
+      "id": "commercial-analysis-research",
+      "version": "1.1.0",
+      "name": "商业分析 · 行业与宏观研究",
+      "domain": "commercial-analysis",
+      "owner": "finddata/commercial-analysis",
+      "description": "从信息源看板到宏观周期、行业与产业链分析的通用研究能力",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "commercial-analysis/commercial-analysis-research.json",
+      "manifest_sha256": "e9b64af7979fc45c9e4bb77c77cc35733e95d7960d52204cfec3e3e629cbaf90",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不做估值/目标价；不提供投资建议"
+      },
+      "verifier_refs": [
+        "不做未上市/海外实证时标明",
+        "每个指标带来源与期数要求",
+        "缺口显式标注"
+      ],
+      "permissions_present": false,
+      "skills_count": 3,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "commercial-analysis-store",
+      "version": "1.1.0",
+      "name": "商业分析 · 单店经营与商业计划",
+      "domain": "commercial-analysis",
+      "owner": "finddata/commercial-analysis",
+      "description": "单店/开店经营体检与商业计划书草稿能力",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "commercial-analysis/commercial-analysis-store.json",
+      "manifest_sha256": "020ecb3dec322a87c80c53e49f9f4683a859e3e28165d10e0b187f0d99b52ddb",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不承诺盈利；模板待建处显式标注"
+      },
+      "verifier_refs": [
+        "缺基数显式标注",
+        "财务预测含假设/情景/敏感性",
+        "金额/比率由计算器产出"
+      ],
+      "permissions_present": false,
+      "skills_count": 3,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "commitment-contract",
+      "version": "1.1.0",
+      "name": "承诺契约",
+      "domain": "commitment-market",
+      "owner": null,
+      "description": "承诺契约：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "commitment-contract/ability.json",
+      "manifest_sha256": "e1f34cfc989d30a3e2a07af3be368a136684ac4be4713e3a8edcbb93ba33c891",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不编造缺失的岗位条件、薪资或在险额；不代替双方签署与争议裁决；冲突或缺失条件必须显式标记由人确认。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "ontology-entity-query",
+      "version": "1.1.0",
+      "name": "本体与实体查询",
+      "domain": "data-ontology",
+      "owner": null,
+      "description": "本体与实体查询：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "ontology-entity-query/ability.json",
+      "manifest_sha256": "0db3006f657e72d69231a6472d0fed992eda0a377856d2374ac52953243bdb24",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读实体声明与质量门判断；gold 单元必须有人工签名，不把未签名或低质量单元冒充可代表 actor 执行；不写回本体数据。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "ecommerce-storefront-catalog",
+      "version": "1.1.0",
+      "name": "匿名店面商品目录",
+      "domain": "ecommerce",
+      "owner": null,
+      "description": "匿名店面商品目录：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "ecommerce-storefront-catalog/ability.json",
+      "manifest_sha256": "b59a9b174231f8efed3874392d18e3da67150d60b0a4730ba198a0513fd4b91a",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读匿名店面目录；不跨租户访问、不泄露他租户数据；下单/付款与 ERP 账本写入不在本能力内，价格与库存与 ERP 账本同源但不替代交易裁决。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "lesson-preparation",
+      "version": "1.1.0",
+      "name": "备课与课堂",
+      "domain": "education",
+      "owner": null,
+      "description": "备课与课堂：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "lesson-preparation/ability.json",
+      "manifest_sha256": "b17e9711b1e74e008914ff75e8943f5d21040b7bdcccc5fd741ab1caf65d1510",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只使用启材许可目录中可商用/许可合规素材；不编造素材授权，不绕过许可审计；不替代教师最终教学判断。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 4,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "erp-ledger-core",
+      "version": "1.1.0",
+      "name": "复式账本内核与对账",
+      "domain": "erp",
+      "owner": null,
+      "description": "复式账本内核与对账：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "erp-ledger-core/ability.json",
+      "manifest_sha256": "1c035ba9c154fa99ea7baf6dba07b7fd23017dcbe49769e6f8f5146744ceee98",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "复式账本纪律：写入只走提案或事件留痕，不直接改账；不跳过对账与审计，不伪造余额或分录。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "warehouse-count",
+      "version": "1.1.0",
+      "name": "仓配数量观测",
+      "domain": "erp",
+      "owner": null,
+      "description": "仓配数量观测：fd-info 4 件工具面，承接 supply-chain-warehousing-fleet / supply-chain-recon-roles 的外部数量与信号证据。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "warehouse-count/ability.json",
+      "manifest_sha256": "160f33d21777a21aedf8141a396dd81d2b18b5658fa30018b607804d96898818",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读观测面：不写 WMS/承运商/客户系统，不改账本；来源不可达或条目缺失如实报 NOT_WIRED/未取得，不猜测数量、不伪造批次或作业记录。"
+      },
+      "verifier_refs": [
+        "abilities/paradigm-abilities.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 1,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "browser-control",
+      "version": "1.0.0",
+      "name": "浏览器控制",
+      "domain": "facet",
+      "owner": null,
+      "description": "浏览器控制 ability：规范层声明三件 op（judge / lease / context）与 provider 绑定；实现落在 facet/browser-domain 既有 broker 与 /api/browser 路由，浏览器引擎按 provider 替换。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "browser-control/ability.json",
+      "manifest_sha256": "75ea98b576b1ec4f2f6864351c406cb346828c1e94872d5ce36ab21d264dbb87",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "浏览器引擎（Chromium / steel / cdp / playwright）是 provider 不是能力：provider 能力不匹配时如实失败，不换 provider 假成功，unknown 不改写成 pass；登录态按 owner 隔离，证据只对被 owner 可见；未登录 401。"
+      },
+      "verifier_refs": [
+        "abilities/browser-control.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "connector",
+      "version": "1.1.0",
+      "name": "连接器（Connector）",
+      "domain": "facet",
+      "owner": "finddata/facet",
+      "description": "FACET 全局版本化连接器 Ability：以可插拔 provider（默认 OpenConnector / open-connector-mt）统一托管外部系统凭据、连接绑定、PAT 授权与受控 MCP 调用，供 FACET、万星、壹座、Tide 与各类 Pack 复用；任何产品线都不拥有连接器能力本身。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "connector/connector.json",
+      "manifest_sha256": "b8595d9ff0a2208f5953d08813d346597d0c31fee2c5bc2632505076721927d8",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只定义平台级连接器能力契约、provider 选择（当前默认 OpenConnector，上游 v1.8.0 fork、Apache-2.0）与受控调用边界；不复制提供商 1.38M 行 catalog、不把某个产品线（万星/壹座/FACET/Tide）的私有桥接当作能力归属，也不在浏览器或响应中回显 token。未来 Nango 或其他实现只能作为第二 provider 接入，不改变 Ability 契约。"
+      },
+      "verifier_refs": [
+        "GET /api/connector/ability 返回 selectedProvider=open-connector 与 configured 状态",
+        "ability manifest 通过 ability/1 校验并发布到 FACET 注册表",
+        "连接器调用经 lib/connector-mediation.js 走 StreamableHTTP /mcp 与 service-whoami 预检，不得直接泄露 PAT"
+      ],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "fleet-forging",
+      "version": "1.1.0",
+      "name": "舰队铸造",
+      "domain": "facet",
+      "owner": null,
+      "description": "舰队铸造：跨域舰队构造流水线（fleet-architect + actions），承接 erp-team-forge / invest-team-forge / shared/harness-constructor。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "fleet-forging/ability.json",
+      "manifest_sha256": "e3941e332edff22a8acc7d6c6639997091c028a625d270ed60ffec5235985263",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只到草案、校验与提案：不自行发布 pack、不自行建队、不直接上架；带凭据的 server 不在无凭据时伪造引用；缺数据源如实标注，不编造团队或指标。"
+      },
+      "verifier_refs": [
+        "abilities/paradigm-abilities.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 4,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "market-supply",
+      "version": "1.1.0",
+      "name": "市场供给与发布",
+      "domain": "facet",
+      "owner": null,
+      "description": "市场供给与发布：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "market-supply/ability.json",
+      "manifest_sha256": "33e433bb18c3c3bb3a62614b4546d0084b98c2c3e1686fe3605cf802b99d5a44",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不绕过市场校验、权限门与用户确认门；不伪造安装或发布回执；不直接修改他人 pack 或权限策略。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 3,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "pack.distribute",
+      "version": "1.5.0",
+      "name": "Pack 分发与推广（pack.distribute）",
+      "domain": "facet",
+      "owner": null,
+      "description": "把一个 FACET pack 统一投影到常见 Harness 与分享渠道：生成可独立托管的静态分发页、各目标的安装/人工步骤、分享文案、二维码与 pack-distribution-plan/1 发布记录；可通过 fd-pages 管理 API 真实发布并回填公网链接/二维码（--publish fd-pages），并把 published 记录写入 FACET PostgreSQL 发布台账（--record / releases 子命令 + /api/pack-distr",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "pack-distribute/pack.distribute.json",
+      "manifest_sha256": "9c2c164b1e51597f210b279c7135ea41da2d3abfa7c500245d961f1acfba56cf",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读 manifest 生成本地静态发布包；仅在显式 --publish fd-pages 时通过 fd-pages 管理 API 上传静态目录并读取平台返回的状态与 URL；仅在显式 --record / releases record 时写入 FACET PostgreSQL 发布台账，只接受 published+真实 publicUrl 的目标；revoke 默认只登记台账审计；仅 CLI 显式传 --platform 时调用 fd-pages revoke 真实撤回分享后再入账；不调用其他平台私有接口、不模拟点击、不把凭据写入输出或日志、不修改 pack 本体、不把核心数据迁出 FACET。"
+      },
+      "verifier_refs": [
+        "facet/cli/distribute-commands.test.mjs",
+        "facet/pack-distribution-routes.test.mjs",
+        "facet/pack-distribution-ui.test.mjs",
+        "lib/pack-distribute.test.mjs",
+        "lib/pack-distribution-release-store.test.mjs"
+      ],
+      "permissions_present": false,
+      "skills_count": 2,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions",
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "site-publishing",
+      "version": "1.1.0",
+      "name": "fd-pages 站点发布与分享",
+      "domain": "fd-pages",
+      "owner": "finddata/fd-pages",
+      "description": "通过 fd-pages 应用层控制面发布静态站点、管理版本与受控分享、配置站点级部署令牌与 Git 自动化部署、绑定自定义域名，并执行站点级备份导出与恢复校验。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "fd-pages/site-publishing.json",
+      "manifest_sha256": "6a1b75b789ecf6467a986ef82e125c45b9d0e3b93f4279aab9b23a1b594ef475",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只封装 fd-pages 应用层控制面：发布、版本、分享、部署令牌、域名管理与站点级备份恢复；不包含对象存储、CDN、多副本 HA、WAF/DDoS、公网证书签发等云厂商基础设施能力，也不替代用户确认对外公开、下载或索引权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 5,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "policy-transmission-analysis",
+      "version": "1.1.0",
+      "name": "政策识别与传导分析",
+      "domain": "gov-politics",
+      "owner": null,
+      "description": "政策识别与传导分析：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "policy-transmission-analysis/ability.json",
+      "manifest_sha256": "8e305632368867a7cf17b9b9e07c91e4769edcc50cd6c0d64fa756a7a733e7a2",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "所有结论必须带来源与时间；不编造政策条款或传导数据，不把分析结论冒充投资/合规建议；跟踪更新须保留来源链。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 4,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "industry-chain-analysis",
+      "version": "1.1.0",
+      "name": "行业与产业链分析",
+      "domain": "investment-research",
+      "owner": null,
+      "description": "行业与产业链分析：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "industry-chain-analysis/ability.json",
+      "manifest_sha256": "0fd78ea70a2a88444b0365e9d6f7112dd54c7a1394269acb487383bd640c368d",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只使用已授权的行情与财务数据白名单；不编造行情、财务或产业链关系；不构成投资建议，不替代持牌研究工作。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 11,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "matter-workspace",
+      "version": "1.1.0",
+      "name": "法律事项工作台",
+      "domain": "law-workbench",
+      "owner": null,
+      "description": "法律事项工作台：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "matter-workspace/ability.json",
+      "manifest_sha256": "d2215232e37542e996e826064e466e8a4939fceddc68e6e0a3af8d03cc36928a",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "所有结论须标注证据与原法依据；不替代律师判断与出庭；不伪造法条、证据或司法结论；材料缺失时显式标注待补。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 4,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "marketing-signal-watch",
+      "version": "1.1.0",
+      "name": "营销信号观察",
+      "domain": "marketing",
+      "owner": null,
+      "description": "营销信号观察：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "marketing-signal-watch/ability.json",
+      "manifest_sha256": "4a116e5cbfb08b94488a68c025d171b47d9bf16c43ce3015a7502aff7e2396cf",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读信号观察；不创建线索或战役，不写回营销系统；不编造来源、时间或信号强度。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "model-training-adapter-consumption",
+      "version": "1.1.0",
+      "name": "Active Adapter 只读消费解析",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "推理运行时通过只读解析契约获得与 registry active、provenance 和文件摘要一致的 adapter 加载计划；缺失或被篡改时 fail-closed。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-adapter-consumption.json",
+      "manifest_sha256": "86c50acea433a5a4d024b6554e6a8efbba937811bb5a1f0eec1495994a428f0d",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读解析，不写 registry；回滚即时传播到下一次解析；任何不一致必须拒绝加载。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-adapter-registry",
+      "version": "1.1.0",
+      "name": "Adapter 溯源与注册表",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "校验 adapter 的基础模型、格式 provenance、文件 digest、active 指针与审计序列，支持显式回滚到已登记版本。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-adapter-registry.json",
+      "manifest_sha256": "eedbcbe886254b324f5a35d8a8ece092b48b8a2565a22ab366d79b2756b23340",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不伪造 provenance 或权重；缺少必要字段时 fail-closed。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-data-export",
+      "version": "1.1.0",
+      "name": "训练数据导出与就绪门禁",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "从观测事实确定性导出训练数据与 manifest，复算校验、合并、比较差异，并用显式 preset 判定 ready、ready_with_warnings 或 blocked。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-data-export.json",
+      "manifest_sha256": "0ae46976713cb43abcb145bcc5a79eb1c112648ae401d2ed6819cfdcc846cf78",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只做确定性诊断与显式裁决；不自动重切 split、不清洗泄漏、不增补样本。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-eval-gate",
+      "version": "1.1.0",
+      "name": "评估门禁与晋升裁决",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "将绑定评估集的报告与阈值门禁比对；仅当最小重复次数、逐 ability 最小样本与区间下界全部通过时才晋升 adapter。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-eval-gate.json",
+      "manifest_sha256": "b14124069a838183c5b34540aa886ade06042e96a2a4bbd1624e0365318118ce",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "门禁不通过不替换当前 adapter；不自动放宽阈值绕过失败。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-eval-report",
+      "version": "1.1.0",
+      "name": "评估报告与稳健性汇总",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "把外部评估器逐样本结果聚合成总体与逐 ability 的 value/n/null/absent 指标，并对多份报告汇总均值、样本标准差与 95% 区间。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-eval-report.json",
+      "manifest_sha256": "c86faae2c67b1f9f42881007fead08f1e70b444b1e5a833c5e2cdf48f34655f6",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不估算缺失标签、不把 absent 补成 0；评估执行由外部 evaluator 提供。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-eval-set",
+      "version": "1.1.0",
+      "name": "冻结评估集与防泄漏校验",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "从 ready 训练包的 test split 确定性导出冻结 held-out 评估集，并校验其与训练包之间不存在 train/validation 泄漏。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-eval-set.json",
+      "manifest_sha256": "774a658ec7655ad585a9ddd558e1994892b616c6f1d279de7457320326c86a35",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只冻结与校验，不改写训练包或评估集来消除泄漏。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-job",
+      "version": "1.1.0",
+      "name": "训练作业准备与外部执行",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "只准入已验证且 ready 的训练包，生成确定性训练作业清单，并记录外部 trainer 执行或预构建 adapter 的证据链。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-job.json",
+      "manifest_sha256": "f360bf51616e74b6449b97fe17e41e80cc988e43c830c4fcc987c87efe9b9f85",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "真实 GPU QLoRA/SFT 与权重加载依赖外部 trainer 与 GPU 资源；fixture adapter 只验证契约。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-lineage",
+      "version": "1.1.0",
+      "name": "训练数据谱系与挂载快照",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "记录 ability 版本、谱系边与每次 spawn 的挂载快照，让训练样本按不可变版本与谱系家族归因，不因后续拆分、合并或更名被悄悄改写。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-lineage.json",
+      "manifest_sha256": "e8021b0fa8fc83e1cb19d723270e4de3838e606f6b098ee63eae3c019ba0992b",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只追加谱系与归因记录，不重写历史样本；不强制 spawn 绑定单一 ability；缺失观测保持 null。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-loop-api",
+      "version": "1.1.0",
+      "name": "训练闭环索引与只读 API",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "扫描训练导出与训练包生成确定性就绪/校验/谱系索引，并以与索引同源的只读 HTTP API 暴露训练闭环状态。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-loop-api.json",
+      "manifest_sha256": "cf794cdf71193795e9212a94fe4ce731acaa8cbd06716b55965b51f1c715e9bb",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只读索引与状态 API，不提供训练、评估、晋升或回滚写操作控制面。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "model-training-package",
+      "version": "1.1.0",
+      "name": "训练包打包与完整性校验",
+      "domain": "model-training",
+      "owner": "finddata/model-training",
+      "description": "把通过就绪门禁的训练导出打成可直接消费的训练包，包含 splits、SFT、agentic 投影、数据卡与可复算 package_manifest。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "model-training/model-training-package.json",
+      "manifest_sha256": "1f5f36599fba32058fb85378c3f007e937d8c3c0077bea258dfd4c8630e2d8a6",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "package-export --require-ready 才允许打包；fixture 只能验证契约，不得冒充真实 GPU 训练产物。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "chat",
+      "version": "1.1.1",
+      "name": "对话能力（会话工具面、对话组件、最近会话看板）",
+      "domain": "platform",
+      "owner": null,
+      "description": "对话会话 API 工具面 + 可复用 ChatPanel/ChatDock/Thread 组件 + 最近会话 widget 的平台级可组合 Ability kit；Pack 只做语义引用。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "chat/ability.json",
+      "manifest_sha256": "aad86c92a098e029dcff97df9b51bce05c335ae401f3754224729dcd19a50229",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "Ability 只定义契约、工具面、可复用组件与看板；鉴权、租户隔离、所有权校验、持久化、路由与主题/i18n 由平台和宿主注入。不伪造会话内容或导出结果，不把会话写入 pack 私有状态，不绕过 /api/chat-history 的服务端权限裁决。"
+      },
+      "verifier_refs": [
+        "abilities/chat/components/chat-components.test.mjs",
+        "abilities/chat/tests/chat-kit.test.mjs",
+        "abilities/chat/toolkit/chat-tools.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "file-preview",
+      "version": "1.1.0",
+      "name": "文件预览（File Preview）",
+      "domain": "platform",
+      "owner": "finddata/fd-knowledge",
+      "description": "全局版本化文件预览 Ability：把文件名称/MIME 解析为稳定的 file-preview-plan/1（video/image/audio/pdf/markdown/text/csv/html/docx/none），不存储、不读取、不代理文件字节；知库是当前参考 provider，壹座、FACET、Tide 与各类 Pack 通过同一契约消费，任何产品线都不拥有文件预览能力本身。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "file-preview/file-preview.json",
+      "manifest_sha256": "60d9a777907ce5a794b84f8a206a59c7d9627b95637ac2369a44d3e4108d6863",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "文件预览能力只归属全局 Ability 注册表，不绑定知库 workbench，也不绑定知库存储。当前参考 provider 是 fd-knowledge：GET /api/file-preview/ability 与 GET /api/file-preview/plan?name=&mime=；FACET/壹座通过 FACET 宿主同源路由 GET /api/file-preview/plan 调用（宿主只做 provider 代理），其他 Pack 通过 abilityRefs 引用并用同一接口。任何产品线不得在自己的 workbench/前端里另写一份按 MIME/扩展名判断预览类型的逻辑。"
+      },
+      "verifier_refs": [
+        "FACET 宿主暴露 GET /api/file-preview/plan 代理到已配置 provider（FACET_FILE_PREVIEW_ABILITY_URL），provider 不可用时返回 503 file_preview_ability_unavailable 而不私自兜底类型表",
+        "ability manifest 通过 ability/1 校验并发布到 FACET Ability 注册表（stable 通道）",
+        "参考 provider 的 GET /api/file-preview/ability 返回 schema=file-preview-ability/1、ability.id=file-preview、ability.version=1.0.0",
+        "参考 provider 的 GET /api/file-preview/plan?name=...&mime=... 对视频/图片/PDF/未知类型返回稳定的 file-preview-plan/1；缺少 name 与 mime 返回 400",
+        "知库 workbench 的预览区按 plan.kind 渲染（video/image），源码中不再有 startsWith('video/') / startsWith('image/') 的类型判断"
+      ],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "paper-trading-conversation",
+      "version": "1.1.0",
+      "name": "模拟盘对话操作",
+      "domain": "securities-trading",
+      "owner": null,
+      "description": "模拟盘对话操作：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "paper-trading-conversation/ability.json",
+      "manifest_sha256": "4b0209c2a7c250213ebf1e8d985f4863669cf05551f17c1efcc889320e022cc4",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只操作调用者本人模拟盘账户；模拟盘无真实资金，不连接实盘、不代客理财、不承诺收益；越权或账户不存在时拒绝。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "intro-corpus",
+      "version": "1.0.0",
+      "name": "三段式对象化讲解",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "把产品介绍从现场生成变成调用带版本的固定语料对象：输入场景名与观众问题，输出 hook+body+cta 三段式回答与配套舞台意图。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "live-stage/intro-corpus/ability.json",
+      "manifest_sha256": "f313ffe54decafcabfcaa530349c08134f43f8785285a41e82115ec9b37e2af2",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只负责问答与演示意图决策；不执行舞台动作、不合成语音、不内联产品页面或演示脚本。数据根由 LIVE_CONTENT 指定，待补登记由 LIVE_FOLLOWUPS 指定。"
+      },
+      "verifier_refs": [
+        "ability/test-ability-contract.mjs"
+      ],
+      "permissions_present": false,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions",
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "live-stage",
+      "version": "1.0.0",
+      "name": "在场呈现与讲解能力族",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "智语参会与直播解决方案共用的通用能力层：stage-present / intro-corpus / voice-tts / meeting-presence；频道差异由 channels.json 的 adapter 隔离。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "live-stage/manifest.json",
+      "manifest_sha256": "f6cd1e36877c9698b9136463cfabe496cc3a44b11a8207106deaf825121c68bc",
+      "contract": {
+        "has_input": false,
+        "has_output": false,
+        "has_boundary": false,
+        "boundary": ""
+      },
+      "verifier_refs": [
+        "ability/test-ability-contract.mjs"
+      ],
+      "permissions_present": false,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": false,
+        "has_output_contract": false,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_input_contract",
+        "missing_output_contract",
+        "missing_permissions",
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "meeting",
+      "version": "1.1.1",
+      "name": "会议能力（录音、转写、AI 纪要、发送）",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "会议录音、逐字转写、AI 纪要编辑与发送的平台级可组合 Ability kit；契约、工具、组件与看板随能力一起交付，Pack 只做语义引用。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "meeting/ability.json",
+      "manifest_sha256": "f2dc6fe84bfe449a0ee1b1fc2a7d59fab3aea58e039f3162435aae008690034e",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "Ability 只定义契约、工具面、可复用组件与看板；音频采集、鉴权、租户隔离、存储与模型路由由平台和宿主注入。必须显式绑定参会席位并显式确认后才能发送到房间；不伪造转写或纪要，不把私有 pack 状态写入能力，不绕过权限审计。"
+      },
+      "verifier_refs": [
+        "abilities/meeting/components/meeting-components.test.mjs",
+        "abilities/meeting/tests/meeting-kit.test.mjs",
+        "abilities/meeting/toolkit/meeting-tools.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "meeting-presence",
+      "version": "1.0.0",
+      "name": "会议听觉在场（分段 / 封装 / 转写）",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "把会议里远端人的声音切成段、封成可被上游接受的 WAV、转成文字后交给同一问答队列；分段规则与 LiveKit 侧 agent 逐字段同源，通道只是取帧方式不同。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "live-stage/meeting-presence/ability.json",
+      "manifest_sha256": "f57b8a130e4ea5b7ec5fc8cfc78535c1a2fee0bb67ed853266aeb4714ae39ac9",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只负责音频→文字这一段：不做问答（交 intro-corpus）、不做语音合成与播放（交 voice-tts 与频道 adapter）、不管理会议成员与共享。webm/ogg/分片 mp4 在本地即拒发，因为上游每收一次这种形状就会让共享音频账号退轮转约一分钟。"
+      },
+      "verifier_refs": [
+        "ability/test-ability-contract.mjs",
+        "ability/tests/test-meeting-presence.mjs"
+      ],
+      "permissions_present": false,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions",
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "meeting-stt",
+      "version": "2.0.0",
+      "name": "会议语音转写入口（兼容壳）",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "兼容壳：转写与分段的唯一实现已迁到 meeting-presence，这里只做转发（transcribe / status），不再有第二份 HTTP 实现。",
+      "deprecated": true,
+      "superseded_by": "meeting-presence",
+      "source_file": "live-stage/meeting-stt/ability.json",
+      "manifest_sha256": "fd4916334c3c9fe61ad48e1c300248bf963aec70cf21097873301babe5a4bc4d",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只做转发，不含任何转写实现（唯一实现在 meeting-presence/stt-client.mjs）。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "deprecated",
+      "status_reasons": [
+        "deprecated"
+      ]
+    },
+    {
+      "id": "stage-present",
+      "version": "1.0.0",
+      "name": "在场呈现",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "把一个场合里「要给人看的东西」按频道约束摆到屏上：画布尺寸 + 安全区 + 叠层策略 + 等比缩放。直播、会议、展台、录屏都消费同一份运行时。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "live-stage/stage-present/ability.json",
+      "manifest_sha256": "32566c3e98c79abd4525764519b6093e56350c7c13694e3d81592d0c0a01ffb4",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只负责画面呈现约束，不含讲解内容、语音合成、输入采集或宿主执行。"
+      },
+      "verifier_refs": [
+        "ability/test-ability-contract.mjs"
+      ],
+      "permissions_present": false,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions",
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "voice-tts",
+      "version": "1.0.0",
+      "name": "语音合成与缓存校验",
+      "domain": "serious-social",
+      "owner": null,
+      "description": "msedge-tts 免费语音合成：缓存键、字数/时长完整性校验、退避重试与切句兜底，保证不哑火、不播半句。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "live-stage/voice-tts/ability.json",
+      "manifest_sha256": "ee7cdd58297b28625bd9682f9b354c70c5e88cc3d07ba1196bac423333de7923",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只做文本到音频及完整性校验，不带业务口径、不做播放设备管理；播放由频道 adapter 负责（Windows MCI 或 Jitsi WebAudio 虚拟麦）。"
+      },
+      "verifier_refs": [
+        "ability/test-ability-contract.mjs"
+      ],
+      "permissions_present": false,
+      "skills_count": 0,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_permissions",
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "civil-litigation",
+      "version": "1.1.0",
+      "name": "民事诉讼九步",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "按九步流程梳理民事案件事实、争点、证据与诉讼路径。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "civil-litigation/ability.json",
+      "manifest_sha256": "309ab8e894ebd3b4ebe8c9a0ce6b6867e0148b47216f0d085803ac932293bd85",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "contract-review",
+      "version": "1.1.0",
+      "name": "合同审查",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "以行业审查卡为骨架审查中国法合同，核验法条效力并输出风险清单、审查备忘录与修订对比表。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "contract-review/ability.json",
+      "manifest_sha256": "121ff75684bdfa0a6465d6fb7fe4059bc3e8fdd8216072681387c57a03fc1638",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "criminal-defense",
+      "version": "1.1.0",
+      "name": "刑事辩护",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "覆盖刑事辩护工作流、认罪认罚与不起诉评估、庭审发问提纲。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "criminal-defense/ability.json",
+      "manifest_sha256": "b0050601d63d4181606e89e0a8958c08f697d2c8faff3d42faa1fb8831233b37",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 3,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "labor-compensation",
+      "version": "1.1.0",
+      "name": "劳动争议与赔偿计算",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "劳动仲裁流程、劳动赔偿与人身损害赔偿计算。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "labor-compensation/ability.json",
+      "manifest_sha256": "b558346213a50d0cdf6f9ca53cfd4737ad2faa936e44e61ea5976883dd5a7777",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 3,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "legal-research",
+      "version": "1.1.0",
+      "name": "法律检索与效力核查",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "按文书口径检索法条、案例与法律文档，核验条文效力、生命周期与法律概念关系。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "legal-research/ability.json",
+      "manifest_sha256": "22c0d10e0ea0e548724632a31c612a1b9208cd34c683e53449c803f16698e8d5",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 5,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "legal-selfhelp",
+      "version": "1.1.0",
+      "name": "法律自助",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "面向普通人的问题分流、消费维权、人身损害与治安应对、婚姻家事、和解协议与文书草稿。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "legal-selfhelp/ability.json",
+      "manifest_sha256": "c98cd7c6b17cb1a0c1cd979e2769e4dabda338c08cf41acbcb975480e72cbedc",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=kIWhSZNDno-jsOk1e5yoNg）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 9,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "literature-evidence-search",
+      "version": "1.1.0",
+      "name": "文献与文稿证据检索",
+      "domain": "serious-text",
+      "owner": null,
+      "description": "文献与文稿证据检索：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "literature-evidence-search/ability.json",
+      "manifest_sha256": "b3653d9f3ca7ed45043f363a180e2d7dac2ac35d14dfe8d56d888be21dd3e8f0",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "只检索和引用已有文稿证据；不编造文献、引用或页码；不替代原文阅读与学术判断，证据不足时如实说明。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 7,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "litigation-docs",
+      "version": "1.1.0",
+      "name": "诉讼文书与证据整理",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "起草诉讼文书、整理证据卡并将材料格式化为要素式文书。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "litigation-docs/ability.json",
+      "manifest_sha256": "76e5d46f97ebe175ab43f4a375fb7b87bdc11387bedb51691816022e3923e5a0",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 3,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "policy-interpretation",
+      "version": "1.1.0",
+      "name": "政策与政治主体解读",
+      "domain": "serious-text",
+      "owner": "finddata/serious-text",
+      "description": "按原文提取政策作用范围与名义方向，跟踪政治主体公开信息与出处。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "policy-interpretation/ability.json",
+      "manifest_sha256": "ca890ab87caf20aea2f04933f3a07d84669e0e0f700a119d7b13be49b1794f6d",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 2,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 4,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "video-production",
+      "version": "1.1.0",
+      "name": "视频制作成片",
+      "domain": "video-creation",
+      "owner": null,
+      "description": "视频制作成片：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "video-production/ability.json",
+      "manifest_sha256": "0193db40ca10b62257c12c6991c421c98f9d95b3448ee29dfe8db1f391fa1966",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "使用 VAAS 可用车道；车道不可用时如实降级并标记；不伪造渲染结果、产物或可核凭证；不绕过内容合规与资产授权。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "wanxing-declare-run",
+      "version": "1.1.0",
+      "name": "声明上线与交付形态",
+      "domain": "wanxing",
+      "owner": null,
+      "description": "声明上线与交付形态：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "wanxing-declare-run/ability.json",
+      "manifest_sha256": "8f1c97866cc38ce2de13983f1b171bfadfdd2df866317c0081c867750701d305",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不伪造运行状态、健康检查或入口可达性；私有化与多机边界必须如实声明；资源与配额受平台调度与审计约束。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    },
+    {
+      "id": "base-workspace-assembly",
+      "version": "1.1.0",
+      "name": "按角色装配工作区",
+      "domain": "yizuo-platform",
+      "owner": null,
+      "description": "按角色装配工作区：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "base-workspace-assembly/ability.json",
+      "manifest_sha256": "c0576556eb8e84ebe74702b209a0d99b7995f7d1fd07c95b0992e38fde8b872b",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "不绕过 RBAC 权限裁决与用量结算；不伪造工作面或运行记录；不越权安装/修改他人工作区。"
+      },
+      "verifier_refs": [
+        "abilities/domain-ability-kits.test.mjs"
+      ],
+      "permissions_present": true,
+      "skills_count": 0,
+      "skill_refs_count": 1,
+      "mcp_servers_count": 0,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": false,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": true,
+        "has_permissions": true
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_owner"
+      ]
+    }
+  ],
+  "errors": [],
+  "generated_at": "2027-01-02T02:07:07Z",
+  "source": {
+    "path": "/tmp/fd-ability-origin-main/abilities",
+    "repo": "FindDataTechnology/platform",
+    "commit": "ca1ba7785201a021585eafe0aa6a01f5773ffd5e"
+  },
+  "consumer_refs": {
+    "schema": "facet.ability-consumer-refs/1",
+    "total_distinct_refs": 8,
+    "resolved_count": 4,
+    "unresolved_count": 4,
+    "unresolved_ids": [
+      "artifact-building",
+      "content-studio-artifacts",
+      "facet-tide-sprint",
+      "quant-compute-core"
+    ],
+    "refs": [
+      {
+        "id": "artifact-building",
+        "count": 21,
+        "packs": [
+          "blueprints/cross-border-ecom-policy/manifest.json",
+          "blueprints/meta-industry-analyst/manifest.json",
+          "blueprints/meta-optimizer/manifest.json",
+          "commitment/commitment-market-owner/manifest.json",
+          "commitment/commitment-market-seeker/manifest.json",
+          "crossborder/compliance-triage-fleet/manifest.json",
+          "crossborder/crossborder-watch-roles/manifest.json",
+          "crossborder/industry-monitor-fleet/manifest.json",
+          "crossborder/logistics-watch-fleet/manifest.json",
+          "flower/flower-industry-watch-fleet/manifest.json",
+          "hotel/hotel-industry-watch-fleet/manifest.json",
+          "lex/lex-marketing-fleet/manifest.json",
+          "lex/statute-update-fleet/manifest.json",
+          "lex/zhengxin-watch-fleet/manifest.json",
+          "marketing/content-production-roles/manifest.json",
+          "marketing/official-site-content-fleet/manifest.json",
+          "marketing/video-studio-roles/manifest.json",
+          "restaurant/restaurant-industry-watch-fleet/manifest.json",
+          "shared/fleet-board-contribution/manifest.json",
+          "shared/fleet-eval-sentinel/manifest.json"
+        ],
+        "resolved": false
+      },
+      {
+        "id": "content-studio-artifacts",
+        "count": 1,
+        "packs": [
+          "marketing/content-production-roles/manifest.json"
+        ],
+        "resolved": false
+      },
+      {
+        "id": "erp-ledger-core",
+        "count": 17,
+        "packs": [
+          "agriculture-traceability/agriculture-traceability-roles/manifest.json",
+          "erp/erp-billing-fleet/manifest.json",
+          "erp/erp-billing-fleet-roles/manifest.json",
+          "erp/erp-credit-fleet/manifest.json",
+          "erp/erp-credit-fleet-roles/manifest.json",
+          "erp/erp-fact-intake-fleet/manifest.json",
+          "erp/erp-fact-intake-fleet-roles/manifest.json",
+          "erp/erp-invoice-fleet/manifest.json",
+          "erp/erp-invoice-fleet-roles/manifest.json",
+          "erp/erp-order-to-cash-fleet/manifest.json",
+          "erp/erp-order-to-cash-fleet-roles/manifest.json",
+          "erp/erp-payables-fleet/manifest.json",
+          "erp/erp-payables-fleet-roles/manifest.json",
+          "erp/erp-posting-fleet/manifest.json",
+          "erp/erp-posting-fleet-roles/manifest.json",
+          "erp/supply-chain-recon-roles/manifest.json",
+          "erp/supply-chain-warehousing-fleet/manifest.json"
+        ],
+        "resolved": true
+      },
+      {
+        "id": "facet-tide-sprint",
+        "count": 1,
+        "packs": [
+          "tide/tide-coding-roles/manifest.json"
+        ],
+        "resolved": false
+      },
+      {
+        "id": "fleet-forging",
+        "count": 3,
+        "packs": [
+          "erp/erp-team-forge/manifest.json",
+          "invest/invest-team-forge/manifest.json",
+          "shared/harness-constructor/manifest.json"
+        ],
+        "resolved": true
+      },
+      {
+        "id": "quant-compute-core",
+        "count": 2,
+        "packs": [
+          "invest/invest-team-grader/manifest.json",
+          "invest/invest-team-grader-roles/manifest.json"
+        ],
+        "resolved": false
+      },
+      {
+        "id": "video-production",
+        "count": 1,
+        "packs": [
+          "marketing/video-studio-roles/manifest.json"
+        ],
+        "resolved": true
+      },
+      {
+        "id": "warehouse-count",
+        "count": 2,
+        "packs": [
+          "erp/supply-chain-recon-roles/manifest.json",
+          "erp/supply-chain-warehousing-fleet/manifest.json"
+        ],
+        "resolved": true
+      }
+    ],
+    "packs_source": "/tmp/fleet-packs-origin-main",
+    "packs_commit": "2db51c2d99c26bdc1d5b8902c34b2c671f485c5e"
+  }
+}
