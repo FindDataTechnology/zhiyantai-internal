@@ -492,3 +492,177 @@ def test_candidate_cli_with_history_examples(tmp_path):
     assert set(summary["source_counts"]) == {"rule", "template", "graph_search"}
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["catalog"]["history"]["pass_templates"] == 1
+
+
+def _fake_contract_embedder(texts):
+    vectors = []
+    for text in texts:
+        if "审查采购合同" in text or "合同审查" in text:
+            vectors.append([1.0, 0.0, 0.0])
+        elif "检索" in text or "类案" in text:
+            vectors.append([0.0, 1.0, 0.0])
+        else:
+            vectors.append([0.0, 0.0, 1.0])
+    return vectors
+
+
+def test_embedding_source_ranks_by_cosine_and_marks_used(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report(
+        {"goal": "帮我审查采购合同的付款与违约条款"},
+        [tmp_path],
+        domain="law-workbench",
+        top_k=5,
+        sources=["embedding"],
+        embedder=_fake_contract_embedder,
+        embedding_model="Qwen/Qwen3-Embedding-8B",
+    )
+    assert report["catalog"]["embedding_used"] is True
+    assert report["catalog"]["embedding_model"] == "Qwen/Qwen3-Embedding-8B"
+    assert report["catalog"]["embedding"]["used"] is True
+    assert report["catalog"]["embedding"]["dimensions"] == 3
+    assert report["ranked"][0]["generation_source"] == "embedding"
+    assert report["ranked"][0]["ability_id"] == "contract-review"
+    assert report["ranked"][0]["score"] == 1.0
+    assert report["source_counts"] == {"embedding": 1}
+    assert report["source_empty_reasons"]["embedding"] is None
+    assert report["candidates"][0]["generation_source"] == "embedding"
+    assert report["candidates"][0]["abilities"] == ["contract-review@1.0.0"]
+
+
+def test_embedding_source_without_embedder_is_empty_not_fabricated(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report(
+        {"goal": "帮我审查采购合同的付款与违约条款"},
+        [tmp_path],
+        domain="law-workbench",
+        sources=["embedding"],
+    )
+    assert report["catalog"]["embedding_used"] is False
+    assert report["candidates"] == []
+    assert report["empty_reason"] == "no_candidates_from_enabled_sources"
+    assert report["source_empty_reasons"]["embedding"] == "embedding_unavailable"
+    assert report["catalog"]["embedding"]["reason"] == "embedding_unavailable"
+
+
+def test_embedding_source_failure_is_reported_not_faked(tmp_path):
+    _catalog(tmp_path)
+
+    def broken(_texts):
+        raise RuntimeError("gateway key missing")
+
+    report = generate_candidate_report(
+        {"goal": "帮我审查采购合同的付款与违约条款"},
+        [tmp_path],
+        domain="law-workbench",
+        sources=["embedding"],
+        embedder=broken,
+    )
+    assert report["catalog"]["embedding_used"] is False
+    assert report["candidates"] == []
+    assert report["source_empty_reasons"]["embedding"].startswith("embedding_failed:RuntimeError:gateway key missing")
+
+
+def test_embedding_http_client_and_cli_against_local_endpoint(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    records = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # noqa: D401 - silence test server
+            return
+
+        def do_POST(self):  # noqa: N802 - stdlib handler name
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            records.append({"body": body, "auth": self.headers.get("Authorization"), "path": self.path})
+            data = []
+            for index, text in enumerate(body.get("input") or []):
+                if "审查采购合同" in text or "合同审查" in text:
+                    vector = [1.0, 0.0, 0.0]
+                elif "检索" in text or "类案" in text:
+                    vector = [0.0, 1.0, 0.0]
+                else:
+                    vector = [0.0, 0.0, 1.0]
+                data.append({"index": index, "embedding": vector})
+            payload = json.dumps({"data": data}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1/embeddings"
+    try:
+        from src.bench.model_flywheel.plan_embedding import make_http_embedder
+
+        embedder = make_http_embedder(endpoint, model="Qwen/Qwen3-Embedding-8B", api_key="test-key", dimensions=3)
+        vectors = embedder(["帮我审查采购合同", "合同审查", "类案检索"])
+        assert vectors == [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        assert records[0]["auth"] == "Bearer test-key"
+        assert records[0]["body"]["model"] == "Qwen/Qwen3-Embedding-8B"
+        assert records[0]["body"]["dimensions"] == 3
+
+        _catalog(tmp_path / "catalog")
+        out = tmp_path / "emb-report.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "plan_candidates.py"),
+                "--abilities-dir", str(tmp_path / "catalog"),
+                "--goal", "帮我审查采购合同付款条款",
+                "--domain", "law-workbench",
+                "--sources", "embedding,rule",
+                "--embedding-endpoint", endpoint,
+                "--embedding-model", "Qwen/Qwen3-Embedding-8B",
+                "--embedding-api-key", "test-key",
+                "--embedding-dimensions", "3",
+                "--out", str(out),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        summary = json.loads(proc.stdout)
+        assert summary["ok"] is True
+        assert summary["embedding_used"] is True
+        assert summary["top_source"] == "embedding"
+        report = json.loads(out.read_text(encoding="utf-8"))
+        assert report["catalog"]["embedding_used"] is True
+        assert report["ranked"][0]["generation_source"] == "embedding"
+        assert report["source_counts"]["embedding"] >= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_evaluation_history_sources_can_include_embedding(tmp_path):
+    _catalog(tmp_path / "catalog")
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "plan_examples.jsonl").write_text(json.dumps({
+        "event_id": "e-emb",
+        "domain": "law-workbench",
+        "goal": "审查采购合同付款条款",
+        "label": "pass",
+        "plan": {"abilities": ["contract-review@1.0.0"]},
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    report = evaluate_candidate_generator(
+        dataset,
+        [tmp_path / "catalog"],
+        top_k=5,
+        ks=(1,),
+        history_sources=["embedding"],
+        embedder=_fake_contract_embedder,
+        embedding_model="fake-embedding",
+    )
+    history = report["history_sources"]
+    assert history["sources"] == ["embedding"]
+    assert history["embedding"]["rows_used"] == 1
+    assert history["embedding"]["model"] == "fake-embedding"
+    assert history["selected_plan_recall_at_k"]["1"] == 1.0
+    assert history["hit_by_source_at_k"]["embedding"]["1"] == 1

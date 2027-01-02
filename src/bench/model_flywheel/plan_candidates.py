@@ -10,12 +10,15 @@ This is the CPU-only Phase-1 candidate generator:
    the template goal -> ``generation_source="template"`` (multi-Ability plans
    are preserved);
 4. expand rule seeds through an Ability co-occurrence graph extracted from
-   those successful templates -> ``generation_source="graph_search"``.
+   those successful templates -> ``generation_source="graph_search"``;
+5. optional semantic recall through an injected/Qwen3-Embedding-compatible
+   embedder -> ``generation_source="embedding"``.
 
-No embedding model is pretended to have run: ``embedding_used`` stays false
-and Qwen3-Embedding recall can be layered on later behind the same candidate
-contract.  Historical sources need a pass-labelled plan_examples JSONL and
-are never fabricated when no history is supplied.
+No embedding model is pretended to have run: ``embedding_used`` is true only
+when an embedder was supplied and returned a usable vector for every input;
+otherwise the embedding source stays empty with an explicit reason.  Historical
+sources need a pass-labelled plan_examples JSONL and are never fabricated when
+no history is supplied.
 """
 
 from __future__ import annotations
@@ -309,6 +312,36 @@ def _ability_token_weights(ability: dict[str, Any]) -> Counter[str]:
     return counts
 
 
+def _ability_embedding_text(ability: dict[str, Any]) -> str:
+    """Flatten one Ability record into the text sent to an embedding model."""
+    manifest = ability.get("manifest") or {}
+    parts: list[str] = []
+
+    def add(value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+        elif isinstance(value, list):
+            for item in value[:12]:
+                add(item if isinstance(item, str) else str(item))
+
+    add(ability.get("id"))
+    add(ability.get("name"))
+    add(ability.get("description"))
+    for key in ("tags", "triggers", "provides", "keywords"):
+        add(manifest.get(key))
+    contract = manifest.get("contract")
+    if isinstance(contract, dict):
+        for field in ("input", "output", "boundary", "verifier", "verifiers"):
+            add(contract.get(field))
+    elif isinstance(contract, str):
+        add(contract)
+    presentation = manifest.get("presentation")
+    if isinstance(presentation, dict):
+        for field in ("tagline", "title", "highlights", "scenarios"):
+            add(presentation.get(field))
+    return "\n".join(dict.fromkeys(parts))
+
+
 def _exact_phrase_boost(ability: dict[str, Any], task_text: str) -> float:
     lowered = task_text.lower()
     boost = 0.0
@@ -373,9 +406,11 @@ def _task_text(task: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-SUPPORTED_SOURCES = ("rule", "template", "graph_search")
+SUPPORTED_SOURCES = ("rule", "template", "graph_search", "embedding")
 DEFAULT_HISTORY_SOURCES = ("rule", "template", "graph_search")
 DEFAULT_MIN_TEMPLATE_SCORE = 0.12
+DEFAULT_MIN_EMBEDDING_SCORE = 0.25
+DEFAULT_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
 DEFAULT_GRAPH_SEEDS = 5
 
 
@@ -559,6 +594,91 @@ def _rule_candidates(
         }
         results.append({"candidate": candidate, "ranked": entry})
     return [item["candidate"] for item in results], [item["ranked"] for item in results], None
+
+
+def _embedding_candidates(
+    text: str,
+    filtered: Sequence[dict[str, Any]],
+    embedder: Any,
+    *,
+    top_k: int,
+    min_score: float,
+    embedding_model: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, dict[str, Any]]:
+    """Rank single-Ability plans by cosine similarity to an injected embedder.
+
+    ``embedder`` is any callable ``list[str] -> list[list[float]]`` (an
+    OpenAI-compatible/Qwen3-Embedding HTTP client is built in
+    ``plan_embedding.py``).  Never invents vectors: missing/broken embedders
+    yield an empty source with an explicit reason and ``embedding.used=false``.
+    """
+    meta: dict[str, Any] = {"enabled": True, "used": False, "model": embedding_model, "reason": None}
+    if embedder is None:
+        meta["reason"] = "embedding_unavailable"
+        return [], [], "embedding_unavailable", meta
+    docs = [_ability_embedding_text(ability) for ability in filtered]
+    inputs = [text, *docs]
+    try:
+        raw = embedder(inputs)
+    except Exception as exc:  # noqa: BLE001 - embedder may be any external client
+        reason = f"embedding_failed:{type(exc).__name__}:{str(exc)[:160]}"
+        meta["reason"] = reason
+        return [], [], reason, meta
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or len(raw) != len(inputs):
+        reason = "embedding_failed:invalid_response_count"
+        meta["reason"] = reason
+        return [], [], reason, meta
+    try:
+        vectors = [[float(component) for component in vector] for vector in raw]
+    except (TypeError, ValueError):
+        reason = "embedding_failed:non_numeric_vector"
+        meta["reason"] = reason
+        return [], [], reason, meta
+    dims = len(vectors[0]) if vectors else 0
+    if dims <= 0 or any(len(vector) != dims for vector in vectors):
+        reason = "embedding_failed:dimension_mismatch"
+        meta["reason"] = reason
+        return [], [], reason, meta
+    query = vectors[0]
+    q_norm = math.sqrt(sum(component * component for component in query))
+    if q_norm <= 0:
+        reason = "embedding_failed:zero_query_vector"
+        meta["reason"] = reason
+        return [], [], reason, meta
+
+    ranked_raw: list[tuple[float, dict[str, Any]]] = []
+    for ability, vector in zip(filtered, vectors[1:]):
+        v_norm = math.sqrt(sum(component * component for component in vector))
+        if v_norm <= 0:
+            continue
+        score = sum(a * b for a, b in zip(query, vector)) / (q_norm * v_norm)
+        if score >= min_score:
+            ranked_raw.append((score, ability))
+    if not ranked_raw:
+        reason = "embedding_below_min_score"
+        meta["reason"] = reason
+        return [], [], reason, meta
+    ranked_raw.sort(key=lambda pair: (-pair[0], pair[1]["id"], pair[1]["version"]))
+    results: list[dict[str, Any]] = []
+    for source_rank, (score, ability) in enumerate(ranked_raw[:top_k], start=1):
+        pin = f"{ability['id']}@{ability['version']}"
+        candidate = make_candidate([pin], generation_source="embedding")
+        entry = {
+            "source_rank": source_rank,
+            "generation_source": "embedding",
+            "ability_id": ability["id"],
+            "ability_ids": [ability["id"]],
+            "version": ability["version"],
+            "score": round(score, 6),
+            "embedding_model": embedding_model,
+            "plan_id": candidate["plan_id"],
+            "plan_hash": candidate["plan_hash"],
+            "source_path": ability["source_path"],
+        }
+        results.append({"candidate": candidate, "ranked": entry})
+    meta["used"] = True
+    meta["dimensions"] = dims
+    return [item["candidate"] for item in results], [item["ranked"] for item in results], None, meta
 
 
 def _template_candidates(
@@ -760,6 +880,9 @@ def generate_candidates(
     sources: Sequence[str] | None = None,
     min_template_score: float = DEFAULT_MIN_TEMPLATE_SCORE,
     graph_seeds: int = DEFAULT_GRAPH_SEEDS,
+    embedder: Any = None,
+    embedding_model: str | None = None,
+    min_embedding_score: float = DEFAULT_MIN_EMBEDDING_SCORE,
 ) -> dict[str, Any]:
     """Generate candidates for a task from one or more deterministic sources.
 
@@ -780,6 +903,8 @@ def generate_candidates(
         raise PlanCandidateError("GRAPH_SEEDS_INVALID", "graph_seeds must be a positive integer")
     if not isinstance(min_template_score, (int, float)) or isinstance(min_template_score, bool) or min_template_score < 0:
         raise PlanCandidateError("MIN_TEMPLATE_SCORE_INVALID", "min_template_score must be a non-negative number")
+    if not isinstance(min_embedding_score, (int, float)) or isinstance(min_embedding_score, bool):
+        raise PlanCandidateError("MIN_EMBEDDING_SCORE_INVALID", "min_embedding_score must be a number")
     top_k = min(top_k, MAX_TOP_K)
     resolved_sources = _normalize_sources(sources)
     templates = list(templates or [])
@@ -814,6 +939,13 @@ def generate_candidates(
             "sources": list(resolved_sources),
             "history_templates": len(templates),
             "embedding_used": False,
+            "embedding_model": embedding_model if "embedding" in resolved_sources else None,
+            "embedding": {
+                "enabled": "embedding" in resolved_sources,
+                "used": False,
+                "model": embedding_model,
+                "reason": None if "embedding" in resolved_sources else "source_disabled",
+            },
         },
     }
 
@@ -880,6 +1012,28 @@ def generate_candidates(
             for candidate, ranked in zip(graph_candidates, graph_ranked)
         ]
         source_empty_reasons["graph_search"] = graph_reason
+    if "embedding" in resolved_sources:
+        embedding_meta = {
+            "enabled": True,
+            "used": False,
+            "model": embedding_model,
+            "reason": None,
+        }
+        embedding_candidates, embedding_ranked, embedding_reason, embedding_meta = _embedding_candidates(
+            text,
+            filtered,
+            embedder,
+            top_k=top_k,
+            min_score=float(min_embedding_score),
+            embedding_model=embedding_model,
+        )
+        source_results["embedding"] = [
+            {"candidate": candidate, "ranked": ranked}
+            for candidate, ranked in zip(embedding_candidates, embedding_ranked)
+        ]
+        source_empty_reasons["embedding"] = embedding_reason
+        base["catalog"]["embedding_used"] = bool(embedding_meta.get("used"))
+        base["catalog"]["embedding"] = embedding_meta
 
     merged = _merge_source_results(source_results, resolved_sources, top_k)
     candidates: list[dict[str, Any]] = []
@@ -916,6 +1070,9 @@ def generate_candidate_report(
     sources: Sequence[str] | None = None,
     min_template_score: float = DEFAULT_MIN_TEMPLATE_SCORE,
     graph_seeds: int = DEFAULT_GRAPH_SEEDS,
+    embedder: Any = None,
+    embedding_model: str | None = None,
+    min_embedding_score: float = DEFAULT_MIN_EMBEDDING_SCORE,
 ) -> dict[str, Any]:
     abilities = load_catalog_sources(catalog_paths, catalog_json)
     scope = load_model_pack_scope(model_pack) if model_pack else None
@@ -940,6 +1097,9 @@ def generate_candidate_report(
         sources=resolved_sources,
         min_template_score=min_template_score,
         graph_seeds=graph_seeds,
+        embedder=embedder,
+        embedding_model=embedding_model,
+        min_embedding_score=min_embedding_score,
     )
     report["catalog"]["history"] = {
         "history_examples": str(history_examples) if history_examples else None,
@@ -987,6 +1147,9 @@ def evaluate_candidate_generator(
     history_sources: Sequence[str] | None = None,
     min_template_score: float = DEFAULT_MIN_TEMPLATE_SCORE,
     graph_seeds: int = DEFAULT_GRAPH_SEEDS,
+    embedder: Any = None,
+    embedding_model: str | None = None,
+    min_embedding_score: float = DEFAULT_MIN_EMBEDDING_SCORE,
 ) -> dict[str, Any]:
     """Measure whether generated candidates recover the logged pass plan.
 
@@ -1099,6 +1262,7 @@ def evaluate_candidate_generator(
         hybrid_empty_reasons: Counter[str] = Counter()
         hybrid_generated_counts: list[int] = []
         hybrid_misses: list[dict[str, Any]] = []
+        hybrid_embedding_rows_used = 0
         for row_index, example in enumerate(examples):
             example_domain = example.get("domain")
             if scope_domain and example_domain and example_domain != scope_domain:
@@ -1136,9 +1300,14 @@ def evaluate_candidate_generator(
                 sources=resolved_history_sources,
                 min_template_score=min_template_score,
                 graph_seeds=graph_seeds,
+                embedder=embedder,
+                embedding_model=embedding_model,
+                min_embedding_score=min_embedding_score,
             )
             generated = report["candidates"]
             hybrid_generated_counts.append(len(generated))
+            if report.get("catalog", {}).get("embedding_used"):
+                hybrid_embedding_rows_used += 1
             if not generated:
                 hybrid_empty_reasons[str(report.get("empty_reason") or "unknown")] += 1
             hit_any = False
@@ -1186,6 +1355,10 @@ def evaluate_candidate_generator(
             "enabled": True,
             "leave_one_out": True,
             "sources": list(resolved_history_sources),
+            "embedding": {
+                "rows_used": hybrid_embedding_rows_used,
+                "model": embedding_model if "embedding" in resolved_history_sources else None,
+            },
             "pass_templates": len(all_templates),
             "pass_plans_evaluated": hybrid_total,
             "pass_plan_shape": {"single_ability": hybrid_single, "multi_ability": hybrid_multi},
