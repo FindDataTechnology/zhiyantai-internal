@@ -1,0 +1,70 @@
+{
+  "schema": "facet.sft_training_config/1",
+  "name": "qwen3-8b-qlora-default",
+  "role": "default domain model for task-plan decision / ability routing",
+  "base_model": "Qwen/Qwen3-8B",
+  "base_model_revision": "main",
+  "tokenizer": "Qwen/Qwen3-8B",
+  "tokenizer_revision": "main",
+  "adapter_format": "peft-lora",
+  "method": "qlora",
+  "quantization": {
+    "load_in_4bit": true,
+    "bnb_4bit_quant_type": "nf4",
+    "bnb_4bit_compute_dtype": "bfloat16",
+    "bnb_4bit_use_double_quant": true
+  },
+  "lora": {
+    "r": 16,
+    "alpha": 32,
+    "dropout": 0.05,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ]
+  },
+  "seed": 42,
+  "max_seq_len": 4096,
+  "hyperparameters": {
+    "epochs": 3,
+    "lr": 0.0001,
+    "lr_scheduler_type": "cosine",
+    "warmup_ratio": 0.03,
+    "per_device_train_batch_size": 1,
+    "gradient_accumulation_steps": 16,
+    "gradient_checkpointing": true,
+    "optim": "paged_adamw_8bit"
+  },
+  "legs": {
+    "judge_c": {
+      "epochs": 3,
+      "max_seq_len": 4096,
+      "data_p99_tokens": 2784,
+      "data_max_tokens": 2946
+    },
+    "drafter_a": {
+      "epochs": 4,
+      "max_seq_len": 4096,
+      "data_p99_tokens": 2660,
+      "data_max_tokens": 4004
+    }
+  },
+  "hardware": {
+    "min_gpu_memory_gb": 24,
+    "recommended_gpu_memory_gb": 48,
+    "notes": "24GB is a smoke-test floor for QLoRA with seq 4096/batch 1; 48GB is the comfortable target. Record observed peak memory in the run model card."
+  },
+  "gates": {
+    "dataset_plan_gate": {
+      "min_labeled_per_domain": 200,
+      "min_fail_per_domain": 20,
+      "min_harness_per_domain": 2
+    },
+    "promotion": "shadow -> assist -> low-risk auto; never train on a gate-failing dataset"
+  }
+}

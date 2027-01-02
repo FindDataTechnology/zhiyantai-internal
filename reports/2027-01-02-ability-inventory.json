@@ -1,7 +1,7 @@
 {
   "schema": "facet.ability-inventory/1",
   "catalog_version": "v0.1-draft",
-  "catalog_digest": "0a35dda6312255b1bb583c2197f7a024323110d270e01bd70946f31267478d22",
+  "catalog_digest": "9da0461ee1505bb4183db298639edfd98dbd01268e19b1168ed1eacd2f922ea9",
   "summary": {
     "total": 64,
     "manifests": 64,
@@ -11,8 +11,8 @@
     "known_abilities": 104,
     "statuses": {
       "deprecated": 2,
-      "draft": 61,
-      "published_candidate": 1
+      "draft": 27,
+      "published_candidate": 35
     },
     "domains": {
       "bench": 1,
@@ -40,9 +40,110 @@
     "missing_reasons": {
       "missing_input_contract": 1,
       "missing_output_contract": 1,
-      "missing_owner": 27,
-      "missing_permissions": 40,
-      "missing_verifier": 30
+      "missing_verifier": 20,
+      "owner_review_required": 7
+    },
+    "owner_policy": {
+      "domain_registry_provided": true,
+      "manifest_owner": 36,
+      "domain_owner_fallback": 28,
+      "missing_owner": 0,
+      "unowned_domains": [],
+      "domain_owners": {
+        "bench": "finddata/bench",
+        "commercial-analysis": "finddata/commercial-analysis",
+        "commitment-market": "finddata/commitment-market",
+        "data-ontology": "finddata/data-ontology",
+        "ecommerce": "finddata/ecommerce",
+        "education": "finddata/education",
+        "erp": "finddata/erp",
+        "facet": "finddata/facet",
+        "fd-pages": "finddata/fd-pages",
+        "gov-politics": "finddata/gov-politics",
+        "investment-research": "finddata/investment-research",
+        "law-workbench": "finddata/law-workbench",
+        "marketing": "finddata/marketing",
+        "model-training": "finddata/model-training",
+        "platform": "finddata/platform",
+        "securities-trading": "finddata/securities-trading",
+        "serious-social": "finddata/serious-social",
+        "serious-text": "finddata/serious-text",
+        "video-creation": "finddata/video-creation",
+        "wanxing": "finddata/wanxing",
+        "yizuo-platform": "finddata/yizuo-platform"
+      }
+    },
+    "permissions_policy": {
+      "explicit_nonempty": 23,
+      "explicit_empty": 41,
+      "missing": 0
+    },
+    "verification": {
+      "tiers": {
+        "deterministic": 27,
+        "manual": 16,
+        "unknown": 21
+      },
+      "sources": {
+        "explicit_policy": 10,
+        "legacy_verifier_refs": 33,
+        "unknown": 21
+      }
+    },
+    "owner_review": {
+      "required_count": 7,
+      "approved_count": 0,
+      "required": [
+        {
+          "id": "browser-control",
+          "domain": "facet",
+          "effective_owner": "finddata/facet",
+          "reason": "浏览器会话控制、页面操作与证据留存",
+          "owner_review_status": "required"
+        },
+        {
+          "id": "connector",
+          "domain": "facet",
+          "effective_owner": "finddata/facet",
+          "reason": "外部系统凭据托管与受控 MCP 调用",
+          "owner_review_status": "required"
+        },
+        {
+          "id": "market-supply",
+          "domain": "facet",
+          "effective_owner": "finddata/facet",
+          "reason": "在市场安装、校验并发布 pack 版本",
+          "owner_review_status": "required"
+        },
+        {
+          "id": "pack.distribute",
+          "domain": "facet",
+          "effective_owner": "finddata/facet",
+          "reason": "生成公开分发页并可真实发布到 fd-pages",
+          "owner_review_status": "required"
+        },
+        {
+          "id": "site-publishing",
+          "domain": "fd-pages",
+          "effective_owner": "finddata/fd-pages",
+          "reason": "发布静态站点、管理版本/域名与部署令牌",
+          "owner_review_status": "required"
+        },
+        {
+          "id": "model-training-job",
+          "domain": "model-training",
+          "effective_owner": "finddata/model-training",
+          "reason": "调用外部 trainer 命令并记录训练产物",
+          "owner_review_status": "required"
+        },
+        {
+          "id": "meeting",
+          "domain": "serious-social",
+          "effective_owner": "finddata/serious-social",
+          "reason": "会议录音采集与显式发送纪要",
+          "owner_review_status": "required"
+        }
+      ]
     }
   },
   "abilities": [
@@ -52,6 +153,9 @@
       "name": "评测批次查询",
       "domain": "bench",
       "owner": null,
+      "domain_owner": "finddata/bench",
+      "effective_owner": "finddata/bench",
+      "owner_source": "domain_registry",
       "description": "评测批次查询：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -66,7 +170,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -76,16 +199,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "commercial-analysis-company",
@@ -93,6 +216,9 @@
       "name": "商业分析 · 公司基本面与估值",
       "domain": "commercial-analysis",
       "owner": "finddata/commercial-analysis",
+      "domain_owner": "finddata/commercial-analysis",
+      "effective_owner": "finddata/commercial-analysis",
+      "owner_source": "manifest",
       "description": "上市公司三表/杜邦/现金流质量/财务红旗与估值能力（估值需显式权限）",
       "deprecated": false,
       "superseded_by": null,
@@ -109,7 +235,28 @@
         "数据带来源与期数",
         "财务红旗可核验"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "human",
+          "ai_reviewer"
+        ],
+        "deterministic_gold": false,
+        "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier"
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "human",
+        "ai_reviewer"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 2,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -120,6 +267,8 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
@@ -134,6 +283,9 @@
       "name": "商业分析 · 试点整包",
       "domain": "commercial-analysis",
       "owner": "finddata/commercial-analysis",
+      "domain_owner": "finddata/commercial-analysis",
+      "effective_owner": "finddata/commercial-analysis",
+      "owner_source": "manifest",
       "description": "商业分析试点初始整包能力（已拆分为 research/company/store 三个能力，保留历史版本用于谱系训练）",
       "deprecated": true,
       "superseded_by": null,
@@ -150,7 +302,28 @@
         "缺口显式标注",
         "金额/比率由计算器产出"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "human",
+          "ai_reviewer"
+        ],
+        "deterministic_gold": false,
+        "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier"
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "human",
+        "ai_reviewer"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 7,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -161,6 +334,8 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
@@ -177,6 +352,9 @@
       "name": "商业分析 · 行业与宏观研究",
       "domain": "commercial-analysis",
       "owner": "finddata/commercial-analysis",
+      "domain_owner": "finddata/commercial-analysis",
+      "effective_owner": "finddata/commercial-analysis",
+      "owner_source": "manifest",
       "description": "从信息源看板到宏观周期、行业与产业链分析的通用研究能力",
       "deprecated": false,
       "superseded_by": null,
@@ -193,7 +371,28 @@
         "每个指标带来源与期数要求",
         "缺口显式标注"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "human",
+          "ai_reviewer"
+        ],
+        "deterministic_gold": false,
+        "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier"
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "human",
+        "ai_reviewer"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 3,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -204,15 +403,15 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "commercial-analysis-store",
@@ -220,6 +419,9 @@
       "name": "商业分析 · 单店经营与商业计划",
       "domain": "commercial-analysis",
       "owner": "finddata/commercial-analysis",
+      "domain_owner": "finddata/commercial-analysis",
+      "effective_owner": "finddata/commercial-analysis",
+      "owner_source": "manifest",
       "description": "单店/开店经营体检与商业计划书草稿能力",
       "deprecated": false,
       "superseded_by": null,
@@ -236,7 +438,28 @@
         "财务预测含假设/情景/敏感性",
         "金额/比率由计算器产出"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "human",
+          "ai_reviewer"
+        ],
+        "deterministic_gold": false,
+        "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier"
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "human",
+        "ai_reviewer"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 3,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -247,15 +470,15 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "commitment-contract",
@@ -263,6 +486,9 @@
       "name": "承诺契约",
       "domain": "commitment-market",
       "owner": null,
+      "domain_owner": "finddata/commitment-market",
+      "effective_owner": "finddata/commitment-market",
+      "owner_source": "domain_registry",
       "description": "承诺契约：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -277,7 +503,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -287,16 +532,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "ontology-entity-query",
@@ -304,6 +549,9 @@
       "name": "本体与实体查询",
       "domain": "data-ontology",
       "owner": null,
+      "domain_owner": "finddata/data-ontology",
+      "effective_owner": "finddata/data-ontology",
+      "owner_source": "domain_registry",
       "description": "本体与实体查询：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -318,7 +566,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -328,16 +595,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "ecommerce-storefront-catalog",
@@ -345,6 +612,9 @@
       "name": "匿名店面商品目录",
       "domain": "ecommerce",
       "owner": null,
+      "domain_owner": "finddata/ecommerce",
+      "effective_owner": "finddata/ecommerce",
+      "owner_source": "domain_registry",
       "description": "匿名店面商品目录：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -359,7 +629,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -369,16 +658,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "learning-coach",
@@ -386,6 +675,9 @@
       "name": "学习伙伴与辅导",
       "domain": "education",
       "owner": "finddata/education",
+      "domain_owner": "finddata/education",
+      "effective_owner": "finddata/education",
+      "owner_source": "manifest",
       "description": "按到期复习与真实掌握度带学生：先过先修门控，按策略给脚手架而不是答案，每回合检查越界披露，作答记时并用 FSRS-6 排复习，掌握度只由证据推导。",
       "deprecated": false,
       "superseded_by": null,
@@ -398,7 +690,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=education, packId=FOiQib_-akGSs2Z7A6ptSQ）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 2,
       "skill_refs_count": 0,
       "mcp_servers_count": 3,
@@ -409,15 +716,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -426,6 +734,9 @@
       "name": "备课与课堂",
       "domain": "education",
       "owner": null,
+      "domain_owner": "finddata/education",
+      "effective_owner": "finddata/education",
+      "owner_source": "domain_registry",
       "description": "备课与课堂：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -440,7 +751,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 4,
       "mcp_servers_count": 0,
@@ -450,16 +780,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "erp-ledger-core",
@@ -467,6 +797,9 @@
       "name": "复式账本内核与对账",
       "domain": "erp",
       "owner": null,
+      "domain_owner": "finddata/erp",
+      "effective_owner": "finddata/erp",
+      "owner_source": "domain_registry",
       "description": "复式账本内核与对账：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -481,7 +814,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -491,16 +843,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "warehouse-count",
@@ -508,6 +860,9 @@
       "name": "仓配数量观测",
       "domain": "erp",
       "owner": null,
+      "domain_owner": "finddata/erp",
+      "effective_owner": "finddata/erp",
+      "owner_source": "domain_registry",
       "description": "仓配数量观测：fd-info 4 件工具面，承接 supply-chain-warehousing-fleet / supply-chain-recon-roles 的外部数量与信号证据。",
       "deprecated": false,
       "superseded_by": null,
@@ -522,7 +877,26 @@
       "verifier_refs": [
         "abilities/paradigm-abilities.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 1,
@@ -532,16 +906,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "browser-control",
@@ -549,6 +923,9 @@
       "name": "浏览器控制",
       "domain": "facet",
       "owner": null,
+      "domain_owner": "finddata/facet",
+      "effective_owner": "finddata/facet",
+      "owner_source": "domain_registry",
       "description": "浏览器控制 ability：规范层声明三件 op（judge / lease / context）与 provider 绑定；实现落在 facet/browser-domain 既有 broker 与 /api/browser 路由，浏览器引擎按 provider 替换。",
       "deprecated": false,
       "superseded_by": null,
@@ -563,7 +940,26 @@
       "verifier_refs": [
         "abilities/browser-control.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "浏览器会话控制、页面操作与证据留存",
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -573,7 +969,9 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
@@ -581,7 +979,7 @@
       },
       "status": "draft",
       "status_reasons": [
-        "missing_owner"
+        "owner_review_required"
       ]
     },
     {
@@ -590,6 +988,9 @@
       "name": "连接器（Connector）",
       "domain": "facet",
       "owner": "finddata/facet",
+      "domain_owner": "finddata/facet",
+      "effective_owner": "finddata/facet",
+      "owner_source": "manifest",
       "description": "FACET 全局版本化连接器 Ability：以可插拔 provider（默认 OpenConnector / open-connector-mt）统一托管外部系统凭据、连接绑定、PAT 授权与受控 MCP 调用，供 FACET、万星、壹座、Tide 与各类 Pack 复用；任何产品线都不拥有连接器能力本身。",
       "deprecated": false,
       "superseded_by": null,
@@ -606,7 +1007,28 @@
         "ability manifest 通过 ability/1 校验并发布到 FACET 注册表",
         "连接器调用经 lib/connector-mediation.js 走 StreamableHTTP /mcp 与 service-whoami 预检，不得直接泄露 PAT"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "human",
+          "ai_reviewer"
+        ],
+        "deterministic_gold": false,
+        "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier"
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "human",
+        "ai_reviewer"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "外部系统凭据托管与受控 MCP 调用",
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -617,14 +1039,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_permissions"
+        "owner_review_required"
       ]
     },
     {
@@ -633,6 +1057,9 @@
       "name": "舰队铸造",
       "domain": "facet",
       "owner": null,
+      "domain_owner": "finddata/facet",
+      "effective_owner": "finddata/facet",
+      "owner_source": "domain_registry",
       "description": "舰队铸造：跨域舰队构造流水线（fleet-architect + actions），承接 erp-team-forge / invest-team-forge / shared/harness-constructor。",
       "deprecated": false,
       "superseded_by": null,
@@ -647,7 +1074,26 @@
       "verifier_refs": [
         "abilities/paradigm-abilities.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 4,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -657,16 +1103,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "market-supply",
@@ -674,6 +1120,9 @@
       "name": "市场供给与发布",
       "domain": "facet",
       "owner": null,
+      "domain_owner": "finddata/facet",
+      "effective_owner": "finddata/facet",
+      "owner_source": "domain_registry",
       "description": "市场供给与发布：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -688,7 +1137,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "在市场安装、校验并发布 pack 版本",
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 3,
       "mcp_servers_count": 0,
@@ -698,7 +1166,9 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
@@ -706,7 +1176,7 @@
       },
       "status": "draft",
       "status_reasons": [
-        "missing_owner"
+        "owner_review_required"
       ]
     },
     {
@@ -715,6 +1185,9 @@
       "name": "Pack 分发与推广（pack.distribute）",
       "domain": "facet",
       "owner": null,
+      "domain_owner": "finddata/facet",
+      "effective_owner": "finddata/facet",
+      "owner_source": "domain_registry",
       "description": "把一个 FACET pack 统一投影到常见 Harness 与分享渠道：生成可独立托管的静态分发页、各目标的安装/人工步骤、分享文案、二维码与 pack-distribution-plan/1 发布记录；可通过 fd-pages 管理 API 真实发布并回填公网链接/二维码（--publish fd-pages），并把 published 记录写入 FACET PostgreSQL 发布台账（--record / releases 子命令 + /api/pack-distr",
       "deprecated": false,
       "superseded_by": null,
@@ -733,7 +1206,26 @@
         "lib/pack-distribute.test.mjs",
         "lib/pack-distribution-release-store.test.mjs"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "生成公开分发页并可真实发布到 fd-pages",
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 2,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -743,16 +1235,17 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_permissions",
-        "missing_owner"
+        "owner_review_required"
       ]
     },
     {
@@ -761,6 +1254,9 @@
       "name": "fd-pages 站点发布与分享",
       "domain": "fd-pages",
       "owner": "finddata/fd-pages",
+      "domain_owner": "finddata/fd-pages",
+      "effective_owner": "finddata/fd-pages",
+      "owner_source": "manifest",
       "description": "通过 fd-pages 应用层控制面发布静态站点、管理版本与受控分享、配置站点级部署令牌与 Git 自动化部署、绑定自定义域名，并执行站点级备份导出与恢复校验。",
       "deprecated": false,
       "superseded_by": null,
@@ -773,7 +1269,22 @@
         "boundary": "只封装 fd-pages 应用层控制面：发布、版本、分享、部署令牌、域名管理与站点级备份恢复；不包含对象存储、CDN、多副本 HA、WAF/DDoS、公网证书签发等云厂商基础设施能力，也不替代用户确认对外公开、下载或索引权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "发布静态站点、管理版本/域名与部署令牌",
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 5,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -784,15 +1295,17 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
         "missing_verifier",
-        "missing_permissions"
+        "owner_review_required"
       ]
     },
     {
@@ -801,6 +1314,9 @@
       "name": "政策识别与传导分析",
       "domain": "gov-politics",
       "owner": null,
+      "domain_owner": "finddata/gov-politics",
+      "effective_owner": "finddata/gov-politics",
+      "owner_source": "domain_registry",
       "description": "政策识别与传导分析：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -815,7 +1331,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 4,
       "mcp_servers_count": 0,
@@ -825,16 +1360,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "artifact-building",
@@ -842,6 +1377,9 @@
       "name": "产物构建与发布",
       "domain": "investment-research",
       "owner": "finddata/investment-research",
+      "domain_owner": "finddata/investment-research",
+      "effective_owner": "finddata/investment-research",
+      "owner_source": "manifest",
       "description": "基于数据与信号构建表单、文档、看板等 artifact，并完成草稿、发布、归档与恢复。",
       "deprecated": false,
       "superseded_by": null,
@@ -854,7 +1392,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=50Tp176hW0HYTTWXZbarKA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。 1.1.0 补齐工具面：wire-build-mcp 的 16 件工具（取自 6 个消费 pack 的 allowTools 并集；LjTJZWqSr2AOX7WEFTVlpg（5 件）；aMdkHzCbsc3fPsYiqMDUOA（3 件）；50Tp176hW0HYTTWXZbarKA（16 件）；1HbpcL4LaB-csKpUQgN2Ew（8 件）；ceuUUWYFYH_HiYnJ6UYqSg（3 件）；DydB2cal-M9l91IMJYHshA（3 件）），端点取自 registry 解析值 resolvedEndpoint；写"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 3,
       "skill_refs_count": 0,
       "mcp_servers_count": 1,
@@ -865,15 +1418,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -882,6 +1436,9 @@
       "name": "公司投研与投资建议",
       "domain": "investment-research",
       "owner": "finddata/investment-research",
+      "domain_owner": "finddata/investment-research",
+      "effective_owner": "finddata/investment-research",
+      "owner_source": "manifest",
       "description": "从个股数据、同业对比、估值建模到报告与投委裁决、多空质询、决策记录与复盘，输出带证据与目标价的建议卡。",
       "deprecated": false,
       "superseded_by": null,
@@ -894,7 +1451,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=egaYyOaZVTf0FWlLvaGAQA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 15,
       "skill_refs_count": 0,
       "mcp_servers_count": 4,
@@ -905,15 +1477,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -922,6 +1495,9 @@
       "name": "行业与产业链分析",
       "domain": "investment-research",
       "owner": null,
+      "domain_owner": "finddata/investment-research",
+      "effective_owner": "finddata/investment-research",
+      "owner_source": "domain_registry",
       "description": "行业与产业链分析：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -936,7 +1512,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 11,
       "mcp_servers_count": 0,
@@ -946,16 +1541,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "macro-region-analysis",
@@ -963,6 +1558,9 @@
       "name": "宏观与区域分析",
       "domain": "investment-research",
       "owner": "finddata/investment-research",
+      "domain_owner": "finddata/investment-research",
+      "effective_owner": "finddata/investment-research",
+      "owner_source": "manifest",
       "description": "宏观周期与景气、中国宏观简报、统计推断与区域经济比较，输出带来源与数据期数的判断。",
       "deprecated": false,
       "superseded_by": null,
@@ -975,7 +1573,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=egaYyOaZVTf0FWlLvaGAQA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 4,
       "skill_refs_count": 0,
       "mcp_servers_count": 4,
@@ -986,15 +1599,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1003,6 +1617,9 @@
       "name": "单店经营体检",
       "domain": "investment-research",
       "owner": "finddata/investment-research",
+      "domain_owner": "finddata/investment-research",
+      "effective_owner": "finddata/investment-research",
+      "owner_source": "manifest",
       "description": "采集门店营收、成本、毛利与现金流参数，计算盈亏平衡、毛利结构、现金周期，并结合餐饮/零售行业环境信号输出经营行动清单。",
       "deprecated": false,
       "superseded_by": null,
@@ -1015,7 +1632,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=egaYyOaZVTf0FWlLvaGAQA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 6,
       "skill_refs_count": 0,
       "mcp_servers_count": 3,
@@ -1026,15 +1658,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1043,6 +1676,9 @@
       "name": "多文件批量审查",
       "domain": "law-workbench",
       "owner": "finddata/law-workbench",
+      "domain_owner": "finddata/law-workbench",
+      "effective_owner": "finddata/law-workbench",
+      "owner_source": "manifest",
       "description": "对多份文件批量执行中国法合同审查（单次上限 120 格），汇总逐份风险与引证核验结果，并支持批量导出 CSV。",
       "deprecated": false,
       "superseded_by": null,
@@ -1055,7 +1691,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 2,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -1066,15 +1717,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1083,6 +1735,9 @@
       "name": "审查交付物导出",
       "domain": "law-workbench",
       "owner": "finddata/law-workbench",
+      "domain_owner": "finddata/law-workbench",
+      "effective_owner": "finddata/law-workbench",
+      "owner_source": "manifest",
       "description": "把审查结果导出为 Markdown/Word 审查报告、引证清单 CSV、带 w:ins 修订与批注的 Word 修订稿，以及含 size/sha256 manifest 的交付包 zip。",
       "deprecated": false,
       "superseded_by": null,
@@ -1095,7 +1750,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 2,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -1106,15 +1776,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1123,6 +1794,9 @@
       "name": "法律事项工作台",
       "domain": "law-workbench",
       "owner": null,
+      "domain_owner": "finddata/law-workbench",
+      "effective_owner": "finddata/law-workbench",
+      "owner_source": "domain_registry",
       "description": "法律事项工作台：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -1137,7 +1811,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 4,
       "mcp_servers_count": 0,
@@ -1147,16 +1840,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "review-table-provenance",
@@ -1164,6 +1857,9 @@
       "name": "审查表与引证核验",
       "domain": "law-workbench",
       "owner": "finddata/law-workbench",
+      "domain_owner": "finddata/law-workbench",
+      "effective_owner": "finddata/law-workbench",
+      "owner_source": "manifest",
       "description": "输出逐条审查结论的审查表，逐项标注引证核验状态（ok/warn/fail/unverified）与风险提示，法条依据经效力与生命周期核查。",
       "deprecated": false,
       "superseded_by": null,
@@ -1176,7 +1872,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 6,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -1187,15 +1898,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1204,6 +1916,9 @@
       "name": "垂直行业包与合规模块",
       "domain": "law-workbench",
       "owner": "finddata/law-workbench",
+      "domain_owner": "finddata/law-workbench",
+      "effective_owner": "finddata/law-workbench",
+      "owner_source": "manifest",
       "description": "按劳动争议、刑事辩护、政策解读等垂直场景加载对应行业审查卡、合规模块与技能模板，逐项给出法条依据与适用边界。",
       "deprecated": false,
       "superseded_by": null,
@@ -1216,7 +1931,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 8,
       "skill_refs_count": 0,
       "mcp_servers_count": 4,
@@ -1227,15 +1957,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1244,6 +1975,9 @@
       "name": "营销信号观察",
       "domain": "marketing",
       "owner": null,
+      "domain_owner": "finddata/marketing",
+      "effective_owner": "finddata/marketing",
+      "owner_source": "domain_registry",
       "description": "营销信号观察：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -1258,7 +1992,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -1268,28 +2021,31 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-adapter-consumption",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "Active Adapter 只读消费解析",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "推理运行时通过只读解析契约获得与 registry active、provenance 和文件摘要一致的 adapter 加载计划；缺失或被篡改时 fail-closed。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-adapter-consumption.json",
-      "manifest_sha256": "86c50acea433a5a4d024b6554e6a8efbba937811bb5a1f0eec1495994a428f0d",
+      "manifest_sha256": "85a7cd566d7a240ea35b5eab4028a539fea795ea33319f44ab65fc1c1441a154",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1297,7 +2053,28 @@
         "boundary": "只读解析，不写 registry；回滚即时传播到下一次解析；任何不一致必须拒绝加载。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1308,28 +2085,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-adapter-registry",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "Adapter 溯源与注册表",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "校验 adapter 的基础模型、格式 provenance、文件 digest、active 指针与审计序列，支持显式回滚到已登记版本。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-adapter-registry.json",
-      "manifest_sha256": "eedbcbe886254b324f5a35d8a8ece092b48b8a2565a22ab366d79b2756b23340",
+      "manifest_sha256": "37acf6d137e19b005f2129f5c3ca179cd41a12c4007acd8dce86af1195520827",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1337,7 +2116,28 @@
         "boundary": "不伪造 provenance 或权重；缺少必要字段时 fail-closed。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1348,28 +2148,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-data-export",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "训练数据导出与就绪门禁",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "从观测事实确定性导出训练数据与 manifest，复算校验、合并、比较差异，并用显式 preset 判定 ready、ready_with_warnings 或 blocked。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-data-export.json",
-      "manifest_sha256": "0ae46976713cb43abcb145bcc5a79eb1c112648ae401d2ed6819cfdcc846cf78",
+      "manifest_sha256": "c69fd47b9b87978a618cd6d29fb4ca9966aac251841b39bcb9d6a23d2bc44d84",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1377,7 +2179,28 @@
         "boundary": "只做确定性诊断与显式裁决；不自动重切 split、不清洗泄漏、不增补样本。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1388,28 +2211,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-eval-gate",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "评估门禁与晋升裁决",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "将绑定评估集的报告与阈值门禁比对；仅当最小重复次数、逐 ability 最小样本与区间下界全部通过时才晋升 adapter。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-eval-gate.json",
-      "manifest_sha256": "b14124069a838183c5b34540aa886ade06042e96a2a4bbd1624e0365318118ce",
+      "manifest_sha256": "6f2e2e0f57af8af405e5e5d416c80e5596f690e5f13a8384f9c41a896b4e2ad2",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1417,7 +2242,28 @@
         "boundary": "门禁不通过不替换当前 adapter；不自动放宽阈值绕过失败。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1428,28 +2274,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-eval-report",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "评估报告与稳健性汇总",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "把外部评估器逐样本结果聚合成总体与逐 ability 的 value/n/null/absent 指标，并对多份报告汇总均值、样本标准差与 95% 区间。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-eval-report.json",
-      "manifest_sha256": "c86faae2c67b1f9f42881007fead08f1e70b444b1e5a833c5e2cdf48f34655f6",
+      "manifest_sha256": "78631280396f04797ba6c49200f762b30dfa7dbfebb7667587585aab2df20d5b",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1457,7 +2305,28 @@
         "boundary": "不估算缺失标签、不把 absent 补成 0；评估执行由外部 evaluator 提供。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1468,28 +2337,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-eval-set",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "冻结评估集与防泄漏校验",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "从 ready 训练包的 test split 确定性导出冻结 held-out 评估集，并校验其与训练包之间不存在 train/validation 泄漏。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-eval-set.json",
-      "manifest_sha256": "774a658ec7655ad585a9ddd558e1994892b616c6f1d279de7457320326c86a35",
+      "manifest_sha256": "6120d303dc4f723bb54aadfd79faf696702a319774eb379328fb9811d93f984e",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1497,7 +2368,28 @@
         "boundary": "只冻结与校验，不改写训练包或评估集来消除泄漏。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1508,28 +2400,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-job",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "训练作业准备与外部执行",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "只准入已验证且 ready 的训练包，生成确定性训练作业清单，并记录外部 trainer 执行或预构建 adapter 的证据链。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-job.json",
-      "manifest_sha256": "f360bf51616e74b6449b97fe17e41e80cc988e43c830c4fcc987c87efe9b9f85",
+      "manifest_sha256": "6f52a4baccdc77918d3139f5c9bbdf78572476f4d5f9b63c92bcbdf9a5cdb164",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1537,7 +2431,28 @@
         "boundary": "真实 GPU QLoRA/SFT 与权重加载依赖外部 trainer 与 GPU 资源；fixture adapter 只验证契约。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "调用外部 trainer 命令并记录训练产物",
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1548,28 +2463,32 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "owner_review_required"
       ]
     },
     {
       "id": "model-training-lineage",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "训练数据谱系与挂载快照",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "记录 ability 版本、谱系边与每次 spawn 的挂载快照，让训练样本按不可变版本与谱系家族归因，不因后续拆分、合并或更名被悄悄改写。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-lineage.json",
-      "manifest_sha256": "e8021b0fa8fc83e1cb19d723270e4de3838e606f6b098ee63eae3c019ba0992b",
+      "manifest_sha256": "3168bcca7d40fd241d2a51e8b1ddae4af990701b735f8230c50e405040562178",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1577,7 +2496,28 @@
         "boundary": "只追加谱系与归因记录，不重写历史样本；不强制 spawn 绑定单一 ability；缺失观测保持 null。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1588,28 +2528,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-loop-api",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "训练闭环索引与只读 API",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "扫描训练导出与训练包生成确定性就绪/校验/谱系索引，并以与索引同源的只读 HTTP API 暴露训练闭环状态。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-loop-api.json",
-      "manifest_sha256": "cf794cdf71193795e9212a94fe4ce731acaa8cbd06716b55965b51f1c715e9bb",
+      "manifest_sha256": "7ef77324b6415c5da2923d836d20c184ab097e6c8cc25a232a35ec637f37394e",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1617,7 +2559,28 @@
         "boundary": "只读索引与状态 API，不提供训练、评估、晋升或回滚写操作控制面。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1628,28 +2591,30 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-package",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "训练包打包与完整性校验",
       "domain": "model-training",
       "owner": "finddata/model-training",
+      "domain_owner": "finddata/model-training",
+      "effective_owner": "finddata/model-training",
+      "owner_source": "manifest",
       "description": "把通过就绪门禁的训练导出打成可直接消费的训练包，包含 splits、SFT、agentic 投影、数据卡与可复算 package_manifest。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "model-training/model-training-package.json",
-      "manifest_sha256": "1f5f36599fba32058fb85378c3f007e937d8c3c0077bea258dfd4c8630e2d8a6",
+      "manifest_sha256": "12ee56a55ee061501d884643d1f07eeece9498481bcac410e549b97bbaae6303",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1657,7 +2622,28 @@
         "boundary": "package-export --require-ready 才允许打包；fixture 只能验证契约，不得冒充真实 GPU 训练产物。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": true,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "ai_reviewer",
+          "human"
+        ],
+        "deterministic_gold": false,
+        "note": "No deterministic verifier is wired for this control-plane ability yet; training labels require human confirmation and ai_reviewer output is silver only."
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "ai_reviewer",
+        "human"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1668,16 +2654,15 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
-        "has_verifier": false,
-        "has_permissions": false
+        "has_verifier": true,
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "chat",
@@ -1685,6 +2670,9 @@
       "name": "对话能力（会话工具面、对话组件、最近会话看板）",
       "domain": "platform",
       "owner": null,
+      "domain_owner": "finddata/platform",
+      "effective_owner": "finddata/platform",
+      "owner_source": "domain_registry",
       "description": "对话会话 API 工具面 + 可复用 ChatPanel/ChatDock/Thread 组件 + 最近会话 widget 的平台级可组合 Ability kit；Pack 只做语义引用。",
       "deprecated": false,
       "superseded_by": null,
@@ -1701,7 +2689,26 @@
         "abilities/chat/tests/chat-kit.test.mjs",
         "abilities/chat/toolkit/chat-tools.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 3,
+      "permissions_explicit_empty": false,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1711,16 +2718,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "file-preview",
@@ -1728,6 +2735,9 @@
       "name": "文件预览（File Preview）",
       "domain": "platform",
       "owner": "finddata/fd-knowledge",
+      "domain_owner": "finddata/platform",
+      "effective_owner": "finddata/fd-knowledge",
+      "owner_source": "manifest",
       "description": "全局版本化文件预览 Ability：把文件名称/MIME 解析为稳定的 file-preview-plan/1（video/image/audio/pdf/markdown/text/csv/html/docx/none），不存储、不读取、不代理文件字节；知库是当前参考 provider，壹座、FACET、Tide 与各类 Pack 通过同一契约消费，任何产品线都不拥有文件预览能力本身。",
       "deprecated": false,
       "superseded_by": null,
@@ -1746,7 +2756,28 @@
         "参考 provider 的 GET /api/file-preview/plan?name=...&mime=... 对视频/图片/PDF/未知类型返回稳定的 file-preview-plan/1；缺少 name 与 mime 返回 400",
         "知库 workbench 的预览区按 plan.kind 渲染（video/image），源码中不再有 startsWith('video/') / startsWith('image/') 的类型判断"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "manual",
+        "allowed_label_sources": [
+          "human",
+          "ai_reviewer"
+        ],
+        "deterministic_gold": false,
+        "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier"
+      },
+      "verification_tier": "manual",
+      "allowed_label_sources": [
+        "human",
+        "ai_reviewer"
+      ],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1757,15 +2788,15 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "paper-trading-conversation",
@@ -1773,6 +2804,9 @@
       "name": "模拟盘对话操作",
       "domain": "securities-trading",
       "owner": null,
+      "domain_owner": "finddata/securities-trading",
+      "effective_owner": "finddata/securities-trading",
+      "owner_source": "domain_registry",
       "description": "模拟盘对话操作：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -1787,7 +2821,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -1797,16 +2850,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "paper-trading-core",
@@ -1814,6 +2867,9 @@
       "name": "模拟交易内核",
       "domain": "securities-trading",
       "owner": "finddata/securities-trading",
+      "domain_owner": "finddata/securities-trading",
+      "effective_owner": "finddata/securities-trading",
+      "owner_source": "manifest",
       "description": "柏讯模拟交易（paper-only）：多租户账户/持仓/订单、标的搜索与 K 线、策略模板与上下线、回测与策略运行记录；只操作调用者本人账户，模拟盘无真实资金。",
       "deprecated": false,
       "superseded_by": null,
@@ -1826,7 +2882,22 @@
         "boundary": "工具面迁移自 5 个消费 pack 的 manifest.mcpServers.allowTools 并集（D4ZCg7DsZTMpzIsfuU9wJA（13 件）；aMdkHzCbsc3fPsYiqMDUOA（12 件）；_FN7pti9TH5JMg3YnQut0w（15 件）；DydB2cal-M9l91IMJYHshA（18 件）；egaYyOaZVTf0FWlLvaGAQA（15 件））；端点取自 registry 解析值 resolvedEndpoint；paper-only：模拟盘无真实资金、不代客下单、不承诺收益。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 1,
@@ -1837,15 +2908,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -1854,6 +2926,9 @@
       "name": "量化计算与决策内核",
       "domain": "securities-trading",
       "owner": "finddata/securities-trading",
+      "domain_owner": "finddata/securities-trading",
+      "effective_owner": "finddata/securities-trading",
+      "owner_source": "manifest",
       "description": "fd-quant 确定性计算面与决策账本：估值与财务质量、技术指标、因子暴露与信息系数、组合风险与绩效、期权定价与策略盈亏、regime/冲击检测、决策提案与结算留痕；数字带来源与期数，仅研究参考、不代客下单、不构成投资建议。",
       "deprecated": false,
       "superseded_by": null,
@@ -1866,7 +2941,22 @@
         "boundary": "工具面迁移自 6 个消费 pack 的 manifest.mcpServers.allowTools 并集（YMSt-hRNiNWXrlLYC8PSiA（11 件）；D4ZCg7DsZTMpzIsfuU9wJA（9 件）；aMdkHzCbsc3fPsYiqMDUOA（11 件）；_FN7pti9TH5JMg3YnQut0w（48 件）；ceuUUWYFYH_HiYnJ6UYqSg（8 件）；egaYyOaZVTf0FWlLvaGAQA（45 件））；端点取自 registry 解析值 resolvedEndpoint；仅研究参考，不代客下单、不承诺收益；各 pack 原有更窄的 allowTools 仍由其自身声明封顶。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 1,
@@ -1877,28 +2967,32 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
       "id": "intro-corpus",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "name": "三段式对象化讲解",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "把产品介绍从现场生成变成调用带版本的固定语料对象：输入场景名与观众问题，输出 hook+body+cta 三段式回答与配套舞台意图。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "live-stage/intro-corpus/ability.json",
-      "manifest_sha256": "f313ffe54decafcabfcaa530349c08134f43f8785285a41e82115ec9b37e2af2",
+      "manifest_sha256": "ba7e5192f8d38be7dcb38dc1dcc88cc38ad3a9b2f165d05eff6d2570e519132e",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1908,7 +3002,26 @@
       "verifier_refs": [
         "ability/test-ability-contract.mjs"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1918,29 +3031,31 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions",
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "live-stage",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "name": "在场呈现与讲解能力族",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "智语参会与直播解决方案共用的通用能力层：stage-present / intro-corpus / voice-tts / meeting-presence；频道差异由 channels.json 的 adapter 隔离。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "live-stage/manifest.json",
-      "manifest_sha256": "f6cd1e36877c9698b9136463cfabe496cc3a44b11a8207106deaf825121c68bc",
+      "manifest_sha256": "2bf6d8174036c35a5135cfcaac3e1ee1434a501d3fb968c9896a8535e9710290",
       "contract": {
         "has_input": false,
         "has_output": false,
@@ -1950,7 +3065,26 @@
       "verifier_refs": [
         "ability/test-ability-contract.mjs"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -1960,18 +3094,18 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": false,
         "has_output_contract": false,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
         "missing_input_contract",
-        "missing_output_contract",
-        "missing_permissions",
-        "missing_owner"
+        "missing_output_contract"
       ]
     },
     {
@@ -1980,6 +3114,9 @@
       "name": "会议能力（录音、转写、AI 纪要、发送）",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "会议录音、逐字转写、AI 纪要编辑与发送的平台级可组合 Ability kit；契约、工具、组件与看板随能力一起交付，Pack 只做语义引用。",
       "deprecated": false,
       "superseded_by": null,
@@ -1996,7 +3133,26 @@
         "abilities/meeting/tests/meeting-kit.test.mjs",
         "abilities/meeting/toolkit/meeting-tools.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": true,
+      "owner_review_status": "required",
+      "owner_review_reason": "会议录音采集与显式发送纪要",
       "permissions_present": true,
+      "permissions_count": 4,
+      "permissions_explicit_empty": false,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -2006,7 +3162,9 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
@@ -2014,20 +3172,23 @@
       },
       "status": "draft",
       "status_reasons": [
-        "missing_owner"
+        "owner_review_required"
       ]
     },
     {
       "id": "meeting-presence",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "name": "会议听觉在场（分段 / 封装 / 转写）",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "把会议里远端人的声音切成段、封成可被上游接受的 WAV、转成文字后交给同一问答队列；分段规则与 LiveKit 侧 agent 逐字段同源，通道只是取帧方式不同。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "live-stage/meeting-presence/ability.json",
-      "manifest_sha256": "f57b8a130e4ea5b7ec5fc8cfc78535c1a2fee0bb67ed853266aeb4714ae39ac9",
+      "manifest_sha256": "b31851f51e72dcd8c4021408a993b1bc748a7a02b87b1330b9287e468777f943",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2038,7 +3199,26 @@
         "ability/test-ability-contract.mjs",
         "ability/tests/test-meeting-presence.mjs"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -2048,29 +3228,31 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions",
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "meeting-stt",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "name": "会议语音转写入口（兼容壳）",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "兼容壳：转写与分段的唯一实现已迁到 meeting-presence，这里只做转发（transcribe / status），不再有第二份 HTTP 实现。",
       "deprecated": true,
       "superseded_by": "meeting-presence",
       "source_file": "live-stage/meeting-stt/ability.json",
-      "manifest_sha256": "fd4916334c3c9fe61ad48e1c300248bf963aec70cf21097873301babe5a4bc4d",
+      "manifest_sha256": "8305a801d68a43839cb668c75416bafc4061fdc29c5fa84ce0707715a5973e62",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2078,7 +3260,22 @@
         "boundary": "只做转发，不含任何转写实现（唯一实现在 meeting-presence/stt-client.mjs）。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -2088,11 +3285,13 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "deprecated",
       "status_reasons": [
@@ -2101,15 +3300,18 @@
     },
     {
       "id": "stage-present",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "name": "在场呈现",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "把一个场合里「要给人看的东西」按频道约束摆到屏上：画布尺寸 + 安全区 + 叠层策略 + 等比缩放。直播、会议、展台、录屏都消费同一份运行时。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "live-stage/stage-present/ability.json",
-      "manifest_sha256": "32566c3e98c79abd4525764519b6093e56350c7c13694e3d81592d0c0a01ffb4",
+      "manifest_sha256": "5767e7bfc580cc6c8d3d6906cc5e9dd881acff3ee45ddddb39f802b324c0b769",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2119,7 +3321,26 @@
       "verifier_refs": [
         "ability/test-ability-contract.mjs"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -2129,29 +3350,31 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions",
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "voice-tts",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "name": "语音合成与缓存校验",
       "domain": "serious-social",
       "owner": null,
+      "domain_owner": "finddata/serious-social",
+      "effective_owner": "finddata/serious-social",
+      "owner_source": "domain_registry",
       "description": "msedge-tts 免费语音合成：缓存键、字数/时长完整性校验、退避重试与切句兜底，保证不哑火、不播半句。",
       "deprecated": false,
       "superseded_by": null,
       "source_file": "live-stage/voice-tts/ability.json",
-      "manifest_sha256": "ee7cdd58297b28625bd9682f9b354c70c5e88cc3d07ba1196bac423333de7923",
+      "manifest_sha256": "5b4543dfc99b7cb4d3ab259b2f6bbce43736b4836ca20e347b08ba999af651b6",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2161,7 +3384,26 @@
       "verifier_refs": [
         "ability/test-ability-contract.mjs"
       ],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 0,
       "skill_refs_count": 0,
       "mcp_servers_count": 0,
@@ -2171,17 +3413,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
-        "has_permissions": false
+        "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_permissions",
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "civil-litigation",
@@ -2189,6 +3430,9 @@
       "name": "民事诉讼九步",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "按九步流程梳理民事案件事实、争点、证据与诉讼路径。",
       "deprecated": false,
       "superseded_by": null,
@@ -2201,7 +3445,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2212,15 +3471,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2229,6 +3489,9 @@
       "name": "合同审查",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "以行业审查卡为骨架审查中国法合同，核验法条效力并输出风险清单、审查备忘录与修订对比表。",
       "deprecated": false,
       "superseded_by": null,
@@ -2241,7 +3504,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 1,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2252,15 +3530,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2269,6 +3548,9 @@
       "name": "刑事辩护",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "覆盖刑事辩护工作流、认罪认罚与不起诉评估、庭审发问提纲。",
       "deprecated": false,
       "superseded_by": null,
@@ -2281,7 +3563,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 3,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2292,15 +3589,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2309,6 +3607,9 @@
       "name": "劳动争议与赔偿计算",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "劳动仲裁流程、劳动赔偿与人身损害赔偿计算。",
       "deprecated": false,
       "superseded_by": null,
@@ -2321,7 +3622,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 3,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2332,15 +3648,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2349,6 +3666,9 @@
       "name": "法律检索与效力核查",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "按文书口径检索法条、案例与法律文档，核验条文效力、生命周期与法律概念关系。",
       "deprecated": false,
       "superseded_by": null,
@@ -2361,7 +3681,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 5,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2372,15 +3707,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2389,6 +3725,9 @@
       "name": "法律自助",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "面向普通人的问题分流、消费维权、人身损害与治安应对、婚姻家事、和解协议与文书草稿。",
       "deprecated": false,
       "superseded_by": null,
@@ -2401,7 +3740,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=kIWhSZNDno-jsOk1e5yoNg）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 9,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2412,15 +3766,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2429,6 +3784,9 @@
       "name": "文献与文稿证据检索",
       "domain": "serious-text",
       "owner": null,
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "domain_registry",
       "description": "文献与文稿证据检索：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -2443,7 +3801,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 7,
       "mcp_servers_count": 0,
@@ -2453,16 +3830,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "litigation-docs",
@@ -2470,6 +3847,9 @@
       "name": "诉讼文书与证据整理",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "起草诉讼文书、整理证据卡并将材料格式化为要素式文书。",
       "deprecated": false,
       "superseded_by": null,
@@ -2482,7 +3862,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 3,
       "skill_refs_count": 0,
       "mcp_servers_count": 2,
@@ -2493,15 +3888,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2510,6 +3906,9 @@
       "name": "政策与政治主体解读",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
+      "domain_owner": "finddata/serious-text",
+      "effective_owner": "finddata/serious-text",
+      "owner_source": "manifest",
       "description": "按原文提取政策作用范围与名义方向，跟踪政治主体公开信息与出处。",
       "deprecated": false,
       "superseded_by": null,
@@ -2522,7 +3921,22 @@
         "boundary": "迁移自 web/public/domains.json（domain=serious-text, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
       },
       "verifier_refs": [],
-      "permissions_present": false,
+      "verification_policy": {
+        "explicit": false,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": false,
+        "note": null
+      },
+      "verification_tier": "unknown",
+      "allowed_label_sources": [],
+      "deterministic_gold": false,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
+      "permissions_present": true,
+      "permissions_count": 0,
+      "permissions_explicit_empty": true,
       "skills_count": 2,
       "skill_refs_count": 0,
       "mcp_servers_count": 4,
@@ -2533,15 +3947,16 @@
         "has_version": true,
         "has_description": true,
         "has_owner": true,
+        "has_explicit_owner": true,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": false,
-        "has_permissions": false
+        "has_permissions": true
       },
       "status": "draft",
       "status_reasons": [
-        "missing_verifier",
-        "missing_permissions"
+        "missing_verifier"
       ]
     },
     {
@@ -2550,6 +3965,9 @@
       "name": "视频制作成片",
       "domain": "video-creation",
       "owner": null,
+      "domain_owner": "finddata/video-creation",
+      "effective_owner": "finddata/video-creation",
+      "owner_source": "domain_registry",
       "description": "视频制作成片：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -2564,7 +3982,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -2574,16 +4011,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "wanxing-declare-run",
@@ -2591,6 +4028,9 @@
       "name": "声明上线与交付形态",
       "domain": "wanxing",
       "owner": null,
+      "domain_owner": "finddata/wanxing",
+      "effective_owner": "finddata/wanxing",
+      "owner_source": "domain_registry",
       "description": "声明上线与交付形态：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -2605,7 +4045,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -2615,16 +4074,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "base-workspace-assembly",
@@ -2632,6 +4091,9 @@
       "name": "按角色装配工作区",
       "domain": "yizuo-platform",
       "owner": null,
+      "domain_owner": "finddata/yizuo-platform",
+      "effective_owner": "finddata/yizuo-platform",
+      "owner_source": "domain_registry",
       "description": "按角色装配工作区：领域契约 Ability（当前仅声明 contract 交付面；数据访问与鉴权/租户边界由宿主注入）。",
       "deprecated": false,
       "superseded_by": null,
@@ -2646,7 +4108,26 @@
       "verifier_refs": [
         "abilities/domain-ability-kits.test.mjs"
       ],
+      "verification_policy": {
+        "explicit": false,
+        "tier": "deterministic",
+        "allowed_label_sources": [
+          "deterministic_verifier"
+        ],
+        "deterministic_gold": true,
+        "note": "legacy executable verifier_refs without explicit verification_policy"
+      },
+      "verification_tier": "deterministic",
+      "allowed_label_sources": [
+        "deterministic_verifier"
+      ],
+      "deterministic_gold": true,
+      "requires_owner_review": false,
+      "owner_review_status": null,
+      "owner_review_reason": null,
       "permissions_present": true,
+      "permissions_count": 1,
+      "permissions_explicit_empty": false,
       "skills_count": 0,
       "skill_refs_count": 1,
       "mcp_servers_count": 0,
@@ -2656,16 +4137,16 @@
         "has_domain": true,
         "has_version": true,
         "has_description": true,
-        "has_owner": false,
+        "has_owner": true,
+        "has_explicit_owner": false,
+        "has_domain_owner": true,
         "has_input_contract": true,
         "has_output_contract": true,
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "missing_owner"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     }
   ],
   "catalog_entries": [
@@ -3758,15 +5239,17 @@
       "note": "duplicate manifest in extra source ignored; primary manifest kept"
     }
   ],
-  "generated_at": "2027-01-02T03:01:00Z",
+  "generated_at": "2027-01-02T04:30:00Z",
   "source": {
-    "path": "/tmp/fd-ability-origin-main/abilities",
+    "path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities",
     "extra_dirs": [
-      "/tmp/fd-ability-origin-main/docs/ability-portfolio/ability-manifests"
+      "/Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-manifests"
     ],
-    "catalog_json": "/tmp/fd-ability-origin-main/web/public/domains.json",
+    "catalog_json": "/Users/chengsishi/finddata/paas-task-plan-wt/web/public/domains.json",
+    "domain_owners_file": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/domain-owners.json",
+    "contract_policy_file": "/Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-contract-policy.json",
     "repo": "FindDataTechnology/platform",
-    "commit": "cf92879ef1"
+    "commit": "9b46db9f6a"
   },
   "consumer_refs": {
     "schema": "facet.ability-consumer-refs/1",
@@ -3880,6 +5363,6 @@
       }
     ],
     "packs_source": "/tmp/fleet-packs-origin-main",
-    "packs_commit": null
+    "packs_commit": "2db51c2d99c26bdc1d5b8902c34b2c671f485c5e"
   }
 }

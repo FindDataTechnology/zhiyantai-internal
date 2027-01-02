@@ -141,17 +141,17 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 
 ### 必须完成（不依赖 GPU）
 
-- [ ] 冻结 `facet.ability/1` 稳定字段与 catalog snapshot 格式（见 ability-system blueprint）；
-- [x] 落地 `task_plan_event/1` 校验器与测试（`src/bench/model_flywheel/task_plan.py`、`tests/test_task_plan_event.py`，2027-01-02）；append-only 写入待接采集路径；
+- [x] 冻结 `facet.ability/1` 稳定字段与 catalog snapshot 格式（见 ability-system blueprint）；并落地 domain owner registry、显式 permissions、verification_policy 三档与高风险人工审（platform `9b46db9f6a`，2027-01-02）；
+- [x] 落地 `task_plan_event/1` 校验器与测试（`src/bench/model_flywheel/task_plan.py`、`tests/test_task_plan_event.py`，2027-01-02）；
 - [x] 在 `facet work declare`（source=`facet.work`）与 Tide goal loop（source=`tide.sprint`）写入 `task_plan_event/1` 决策快照；spawn 沿用已声明快照，`facet work task-plan-events` 导出 JSONL（platform `74c85cd23b`，2027-01-02）；
-- [ ] FACET chat 路径记录候选集：chat 尚无 capability-set 装配/候选集，当前没有 plan event 可写（待 chat 能力装配设计）；
+- [x] FACET chat 路径记录候选集：带 pack 的 chat 走 `lib/chat-task-plan.js` 把 pack capability atoms 装配为 capability-set 并写 `task_plan_event/1`（source=`facet.chat`）；无 pack/无能力原子/无 work store 返回显式 skipped（`no_pack`/`no_capability_atoms`/`no_work_store`），裸 chat 仍是 `coverage_gap`；platform `9b46db9f6a`（2027-01-02）；
 - [x] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`（`src/bench/model_flywheel/plan_exporter.py`、`scripts/plan_exporter.py`，2027-01-02）；
 - [x] 落 CPU 基线 scorer 与 shadow 推理（`src/bench/model_flywheel/plan_shadow.py`，纯 Python 哈希特征逻辑回归，仅 shadow/离线；未接线上推理）；
-- [ ] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟；
-- [ ] 准备 `train_sft.py verify`（仅 tokenizer）与合成 fixture 测试；
-- [ ] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单；
-- [ ] 写自动采集/导出/告警的 launchd/systemd 运行手册；
-- [x] 生成当前能力目录盘点与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}`：64 个 `ability/1` manifest + 73 个 catalog 条目 = 104 个已知 ID，consumer refs 8/8 可解析）。
+- [x] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟（`src/bench/model_flywheel/plan_eval.py`、`scripts/plan_eval.py`、`tests/test_plan_eval.py`，2027-01-02；方法 caveat 见报告）；
+- [x] 准备 `train_sft.py verify --fixture`（无需下载 tokenizer 的合成 fixture）与 pytest（`scripts/finetune/train_sft.py`、`tests/test_train_sft_fixture.py`，2027-01-02）；
+- [x] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单（`scripts/finetune/configs/qwen3-8b-qlora.json`、`scripts/finetune/configs/qwen3.8-27b-qlora.json`、`docs/model-training-model-card-and-rollback.md`，2027-01-02）；
+- [x] 写自动采集/导出/告警的 launchd/systemd 运行手册（`docs/model-training-host-runbook.md`、`scripts/finetune/deploy/*`、`scripts/finetune/run_flywheel_cycle.sh`，2027-01-02；systemd 模板未在 Linux 实机验证）；
+- [x] 生成当前能力目录盘点、三边对账与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}` + `reports/2027-01-02-ability-catalog-reconciliation.{json,md}`：64 manifests / 73 catalog / 104 known；owner 0 缺口、permissions 0 缺口、verifier 20 unknown + 7 高风险待审；40 catalog-only 分类 25 live 缺 manifest / 5 pack 缺 manifest / 8 stale / 2 消费引用）。
 
 ### 硬件到位后立刻做（按顺序）
 

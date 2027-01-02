@@ -1,9 +1,9 @@
 # Ability Inventory & Catalog v0.1-draft
 
 - schema: `facet.ability-inventory/1`
-- catalog_digest: `0a35dda6312255b1bb583c2197f7a024323110d270e01bd70946f31267478d22`
-- generated_at: `2027-01-02T03:01:00Z`
-- source: `FindDataTechnology/platform` @ `cf92879ef1`
+- catalog_digest: `9da0461ee1505bb4183db298639edfd98dbd01268e19b1168ed1eacd2f922ea9`
+- generated_at: `2027-01-02T04:30:00Z`
+- source: `FindDataTechnology/platform` @ `9b46db9f6a`
 
 ## Summary
 
@@ -12,34 +12,41 @@
 - catalog-only (no manifest): **40**
 - known abilities (manifest ∪ catalog): **104**
 - deprecated: **2**
-- draft: **61**
-- published_candidate: **1**
+- draft: **27**
+- published_candidate: **35**
+
+### Contract policy
+
+- owner: manifest **36**, domain-registry fallback **28**, missing **0**
+- permissions: explicit non-empty **23**, explicit empty `[]` **41**, missing **0**
+- verification tiers: deterministic **27**, manual **16**, unknown **21**
+- owner review: required **7** (approved **0**)
 
 ### Domains
 
-| domain | abilities |
-|---|---:|
-| bench | 1 |
-| commercial-analysis | 4 |
-| commitment-market | 1 |
-| data-ontology | 1 |
-| ecommerce | 1 |
-| education | 2 |
-| erp | 2 |
-| facet | 5 |
-| fd-pages | 1 |
-| gov-politics | 1 |
-| investment-research | 5 |
-| law-workbench | 5 |
-| marketing | 1 |
-| model-training | 10 |
-| platform | 2 |
-| securities-trading | 3 |
-| serious-social | 7 |
-| serious-text | 9 |
-| video-creation | 1 |
-| wanxing | 1 |
-| yizuo-platform | 1 |
+| domain | abilities | domain owner |
+|---|---:|---|
+| bench | 1 | finddata/bench |
+| commercial-analysis | 4 | finddata/commercial-analysis |
+| commitment-market | 1 | finddata/commitment-market |
+| data-ontology | 1 | finddata/data-ontology |
+| ecommerce | 1 | finddata/ecommerce |
+| education | 2 | finddata/education |
+| erp | 2 | finddata/erp |
+| facet | 5 | finddata/facet |
+| fd-pages | 1 | finddata/fd-pages |
+| gov-politics | 1 | finddata/gov-politics |
+| investment-research | 5 | finddata/investment-research |
+| law-workbench | 5 | finddata/law-workbench |
+| marketing | 1 | finddata/marketing |
+| model-training | 10 | finddata/model-training |
+| platform | 2 | finddata/platform |
+| securities-trading | 3 | finddata/securities-trading |
+| serious-social | 7 | finddata/serious-social |
+| serious-text | 9 | finddata/serious-text |
+| video-creation | 1 | finddata/video-creation |
+| wanxing | 1 | finddata/wanxing |
+| yizuo-platform | 1 | finddata/yizuo-platform |
 
 ### Missing reasons
 
@@ -47,78 +54,77 @@
 |---|---:|
 | missing_input_contract | 1 |
 | missing_output_contract | 1 |
-| missing_owner | 27 |
-| missing_permissions | 40 |
-| missing_verifier | 30 |
+| missing_verifier | 20 |
+| owner_review_required | 7 |
 
 ## Abilities
 
-| id | domain | version | status | missing / notes |
-|---|---|---|---|---|
-| bench-eval-query | bench | 1.1.0 | draft | missing_owner |
-| commercial-analysis-company | commercial-analysis | 1.1.0 | published_candidate | — |
-| commercial-analysis-pilot | commercial-analysis | 0.2.0 | deprecated | deprecated |
-| commercial-analysis-research | commercial-analysis | 1.1.0 | draft | missing_permissions |
-| commercial-analysis-store | commercial-analysis | 1.1.0 | draft | missing_permissions |
-| commitment-contract | commitment-market | 1.1.0 | draft | missing_owner |
-| ontology-entity-query | data-ontology | 1.1.0 | draft | missing_owner |
-| ecommerce-storefront-catalog | ecommerce | 1.1.0 | draft | missing_owner |
-| learning-coach | education | 1.0.1 | draft | missing_verifier, missing_permissions |
-| lesson-preparation | education | 1.1.0 | draft | missing_owner |
-| erp-ledger-core | erp | 1.1.0 | draft | missing_owner |
-| warehouse-count | erp | 1.1.0 | draft | missing_owner |
-| browser-control | facet | 1.0.0 | draft | missing_owner |
-| connector | facet | 1.1.0 | draft | missing_permissions |
-| fleet-forging | facet | 1.1.0 | draft | missing_owner |
-| market-supply | facet | 1.1.1 | draft | missing_owner |
-| pack.distribute | facet | 1.5.0 | draft | missing_permissions, missing_owner |
-| site-publishing | fd-pages | 1.1.0 | draft | missing_verifier, missing_permissions |
-| policy-transmission-analysis | gov-politics | 1.1.0 | draft | missing_owner |
-| artifact-building | investment-research | 1.1.0 | draft | missing_verifier, missing_permissions |
-| corporate-investment-advice | investment-research | 1.0.1 | draft | missing_verifier, missing_permissions |
-| industry-chain-analysis | investment-research | 1.1.0 | draft | missing_owner |
-| macro-region-analysis | investment-research | 1.0.1 | draft | missing_verifier, missing_permissions |
-| store-business-checkup | investment-research | 1.0.1 | draft | missing_verifier, missing_permissions |
-| batch-review | law-workbench | 1.0.1 | draft | missing_verifier, missing_permissions |
-| deliverable-export | law-workbench | 1.0.1 | draft | missing_verifier, missing_permissions |
-| matter-workspace | law-workbench | 1.1.0 | draft | missing_owner |
-| review-table-provenance | law-workbench | 1.0.1 | draft | missing_verifier, missing_permissions |
-| vertical-packs | law-workbench | 1.0.1 | draft | missing_verifier, missing_permissions |
-| marketing-signal-watch | marketing | 1.1.0 | draft | missing_owner |
-| model-training-adapter-consumption | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-adapter-registry | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-data-export | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-eval-gate | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-eval-report | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-eval-set | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-job | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-lineage | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-loop-api | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| model-training-package | model-training | 1.1.0 | draft | missing_verifier, missing_permissions |
-| chat | platform | 1.1.1 | draft | missing_owner |
-| file-preview | platform | 1.1.0 | draft | missing_permissions |
-| paper-trading-conversation | securities-trading | 1.1.0 | draft | missing_owner |
-| paper-trading-core | securities-trading | 1.0.0 | draft | missing_verifier, missing_permissions |
-| quant-compute-core | securities-trading | 1.0.0 | draft | missing_verifier, missing_permissions |
-| intro-corpus | serious-social | 1.0.0 | draft | missing_permissions, missing_owner |
-| live-stage | serious-social | 1.0.0 | draft | missing_input_contract, missing_output_contract, missing_permissions, missing_owner |
-| meeting | serious-social | 1.1.1 | draft | missing_owner |
-| meeting-presence | serious-social | 1.0.0 | draft | missing_permissions, missing_owner |
-| meeting-stt | serious-social | 2.0.0 | deprecated | deprecated |
-| stage-present | serious-social | 1.0.0 | draft | missing_permissions, missing_owner |
-| voice-tts | serious-social | 1.0.0 | draft | missing_permissions, missing_owner |
-| civil-litigation | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| contract-review | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| criminal-defense | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| labor-compensation | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| legal-research | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| legal-selfhelp | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| literature-evidence-search | serious-text | 1.1.0 | draft | missing_owner |
-| litigation-docs | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| policy-interpretation | serious-text | 1.1.1 | draft | missing_verifier, missing_permissions |
-| video-production | video-creation | 1.1.0 | draft | missing_owner |
-| wanxing-declare-run | wanxing | 1.1.0 | draft | missing_owner |
-| base-workspace-assembly | yizuo-platform | 1.1.0 | draft | missing_owner |
+| id | domain | version | effective owner | verification | status | missing / notes |
+|---|---|---|---|---|---|---|
+| bench-eval-query | bench | 1.1.0 | finddata/bench | deterministic | published_candidate | — |
+| commercial-analysis-company | commercial-analysis | 1.1.0 | finddata/commercial-analysis | manual | published_candidate | — |
+| commercial-analysis-pilot | commercial-analysis | 0.2.0 | finddata/commercial-analysis | manual | deprecated | deprecated |
+| commercial-analysis-research | commercial-analysis | 1.1.0 | finddata/commercial-analysis | manual | published_candidate | — |
+| commercial-analysis-store | commercial-analysis | 1.1.0 | finddata/commercial-analysis | manual | published_candidate | — |
+| commitment-contract | commitment-market | 1.1.0 | finddata/commitment-market | deterministic | published_candidate | — |
+| ontology-entity-query | data-ontology | 1.1.0 | finddata/data-ontology | deterministic | published_candidate | — |
+| ecommerce-storefront-catalog | ecommerce | 1.1.0 | finddata/ecommerce | deterministic | published_candidate | — |
+| learning-coach | education | 1.0.1 | finddata/education | unknown | draft | missing_verifier |
+| lesson-preparation | education | 1.1.0 | finddata/education | deterministic | published_candidate | — |
+| erp-ledger-core | erp | 1.1.0 | finddata/erp | deterministic | published_candidate | — |
+| warehouse-count | erp | 1.1.0 | finddata/erp | deterministic | published_candidate | — |
+| browser-control | facet | 1.0.0 | finddata/facet | deterministic | draft | owner_review_required |
+| connector | facet | 1.1.0 | finddata/facet | manual | draft | owner_review_required |
+| fleet-forging | facet | 1.1.0 | finddata/facet | deterministic | published_candidate | — |
+| market-supply | facet | 1.1.1 | finddata/facet | deterministic | draft | owner_review_required |
+| pack.distribute | facet | 1.5.0 | finddata/facet | deterministic | draft | owner_review_required |
+| site-publishing | fd-pages | 1.1.0 | finddata/fd-pages | unknown | draft | missing_verifier, owner_review_required |
+| policy-transmission-analysis | gov-politics | 1.1.0 | finddata/gov-politics | deterministic | published_candidate | — |
+| artifact-building | investment-research | 1.1.0 | finddata/investment-research | unknown | draft | missing_verifier |
+| corporate-investment-advice | investment-research | 1.0.1 | finddata/investment-research | unknown | draft | missing_verifier |
+| industry-chain-analysis | investment-research | 1.1.0 | finddata/investment-research | deterministic | published_candidate | — |
+| macro-region-analysis | investment-research | 1.0.1 | finddata/investment-research | unknown | draft | missing_verifier |
+| store-business-checkup | investment-research | 1.0.1 | finddata/investment-research | unknown | draft | missing_verifier |
+| batch-review | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
+| deliverable-export | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
+| matter-workspace | law-workbench | 1.1.0 | finddata/law-workbench | deterministic | published_candidate | — |
+| review-table-provenance | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
+| vertical-packs | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
+| marketing-signal-watch | marketing | 1.1.0 | finddata/marketing | deterministic | published_candidate | — |
+| model-training-adapter-consumption | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-adapter-registry | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-data-export | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-eval-gate | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-eval-report | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-eval-set | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-job | model-training | 1.1.1 | finddata/model-training | manual | draft | owner_review_required |
+| model-training-lineage | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-loop-api | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| model-training-package | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
+| chat | platform | 1.1.1 | finddata/platform | deterministic | published_candidate | — |
+| file-preview | platform | 1.1.0 | finddata/fd-knowledge | manual | published_candidate | — |
+| paper-trading-conversation | securities-trading | 1.1.0 | finddata/securities-trading | deterministic | published_candidate | — |
+| paper-trading-core | securities-trading | 1.0.0 | finddata/securities-trading | unknown | draft | missing_verifier |
+| quant-compute-core | securities-trading | 1.0.0 | finddata/securities-trading | unknown | draft | missing_verifier |
+| intro-corpus | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
+| live-stage | serious-social | 1.0.1 | finddata/serious-social | deterministic | draft | missing_input_contract, missing_output_contract |
+| meeting | serious-social | 1.1.1 | finddata/serious-social | deterministic | draft | owner_review_required |
+| meeting-presence | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
+| meeting-stt | serious-social | 2.0.1 | finddata/serious-social | unknown | deprecated | deprecated |
+| stage-present | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
+| voice-tts | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
+| civil-litigation | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| contract-review | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| criminal-defense | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| labor-compensation | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| legal-research | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| legal-selfhelp | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| literature-evidence-search | serious-text | 1.1.0 | finddata/serious-text | deterministic | published_candidate | — |
+| litigation-docs | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| policy-interpretation | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| video-production | video-creation | 1.1.0 | finddata/video-creation | deterministic | published_candidate | — |
+| wanxing-declare-run | wanxing | 1.1.0 | finddata/wanxing | deterministic | published_candidate | — |
+| base-workspace-assembly | yizuo-platform | 1.1.0 | finddata/yizuo-platform | deterministic | published_candidate | — |
 
 ## Catalog-only ability entries (no ability/1 manifest)
 

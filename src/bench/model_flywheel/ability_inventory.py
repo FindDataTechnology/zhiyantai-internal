@@ -20,6 +20,9 @@ from typing import Any, Sequence
 ABILITY_SCHEMA = "ability/1"
 INVENTORY_SCHEMA = "facet.ability-inventory/1"
 CATALOG_SCHEMA = "facet.ability-catalog/1"
+DOMAIN_OWNER_SCHEMA = "ability-domain-owners/1"
+CONTRACT_POLICY_SCHEMA = "facet.ability-contract-policy/1"
+VERIFICATION_TIERS = ("deterministic", "manual", "unknown")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 
 
@@ -74,14 +77,127 @@ def _verifier_refs(doc: dict[str, Any]) -> list[str]:
     return sorted(set(out))
 
 
-def _permissions_present(doc: dict[str, Any]) -> bool:
+def _permissions_value(doc: dict[str, Any]) -> tuple[bool, list[Any]]:
+    """Return (declared, permissions) for the explicit permissions contract.
+
+    ``permissions: []`` is a deliberate declaration ("this ability needs no
+    permissions"), not a missing field. Missing means neither the manifest nor
+    its ``contract`` carries a list-valued ``permissions`` key.
+    """
     contract = doc.get("contract") if isinstance(doc.get("contract"), dict) else {}
-    return _nonempty(doc.get("permissions")) or _nonempty(contract.get("permissions"))
+    for source in (doc, contract):
+        if "permissions" in source and isinstance(source.get("permissions"), list):
+            return True, list(source["permissions"])
+    return False, []
+
+
+def _permissions_present(doc: dict[str, Any]) -> bool:
+    return _permissions_value(doc)[0]
+
+
+def _looks_executable_ref(ref: str) -> bool:
+    """Conservative: an executable verifier ref is an ASCII path/identifier, not a criteria sentence."""
+    text = str(ref or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return False
+    if not all(33 <= ord(ch) < 127 for ch in text):
+        return False
+    return True
+
+
+def _verification_policy(doc: dict[str, Any]) -> dict[str, Any]:
+    """Normalize the explicit verification policy contract."""
+    raw = doc.get("verification_policy")
+    refs = _verifier_refs(doc)
+    if isinstance(raw, str):
+        raw = {"tier": raw}
+    if isinstance(raw, dict):
+        tier = str(raw.get("tier") or raw.get("mode") or "unknown").strip().lower()
+        if tier not in VERIFICATION_TIERS:
+            tier = "unknown"
+        allowed = raw.get("allowed_label_sources")
+        if not isinstance(allowed, list) or not allowed:
+            allowed = (
+                ["deterministic_verifier"] if tier == "deterministic"
+                else ["human", "ai_reviewer"] if tier == "manual"
+                else []
+            )
+        return {
+            "explicit": True,
+            "tier": tier,
+            "allowed_label_sources": sorted(set(str(x) for x in allowed if _nonempty(x))),
+            "deterministic_gold": bool(raw.get("deterministic_gold")) if "deterministic_gold" in raw else tier == "deterministic",
+            "note": str(raw.get("note") or "").strip() or None,
+        }
+    if refs:
+        executable = all(_looks_executable_ref(ref) for ref in refs)
+        if executable:
+            return {
+                "explicit": False,
+                "tier": "deterministic",
+                "allowed_label_sources": ["deterministic_verifier"],
+                "deterministic_gold": True,
+                "note": "legacy executable verifier_refs without explicit verification_policy",
+            }
+        return {
+            "explicit": False,
+            "tier": "manual",
+            "allowed_label_sources": ["human", "ai_reviewer"],
+            "deterministic_gold": False,
+            "note": "legacy verifier_refs are criteria strings, not a deterministic executable verifier",
+        }
+    return {
+        "explicit": False,
+        "tier": "unknown",
+        "allowed_label_sources": [],
+        "deterministic_gold": False,
+        "note": None,
+    }
 
 
 def _contract_io(doc: dict[str, Any]) -> tuple[bool, bool]:
     contract = doc.get("contract") if isinstance(doc.get("contract"), dict) else {}
     return _nonempty(contract.get("input")), _nonempty(contract.get("output"))
+
+
+def load_domain_owner_registry(path: str | Path) -> dict[str, str]:
+    """Load ``ability-domain-owners/1`` -> {domain: owner}."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != DOMAIN_OWNER_SCHEMA:
+        raise ValueError(f"domain owner registry must use schema {DOMAIN_OWNER_SCHEMA}")
+    domains = data.get("domains")
+    if not isinstance(domains, dict) or not domains:
+        raise ValueError("domain owner registry requires non-empty 'domains' object")
+    out: dict[str, str] = {}
+    for domain, entry in domains.items():
+        owner = entry.get("owner") if isinstance(entry, dict) else entry
+        if not _nonempty(domain) or not isinstance(owner, str) or not owner.strip():
+            raise ValueError(f"domain owner entry invalid: {domain!r}")
+        out[str(domain).strip()] = owner.strip()
+    return out
+
+
+def load_contract_policy(path: str | Path) -> dict[str, Any]:
+    """Load ``facet.ability-contract-policy/1`` (high-risk review list)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != CONTRACT_POLICY_SCHEMA:
+        raise ValueError(f"contract policy must use schema {CONTRACT_POLICY_SCHEMA}")
+    high = data.get("high_risk_abilities") or {}
+    if isinstance(high, list):
+        high = {str(item): {"reason": "listed high-risk", "review_status": "required"} for item in high if _nonempty(item)}
+    if not isinstance(high, dict):
+        raise ValueError("contract policy high_risk_abilities must be object or list")
+    normalized: dict[str, dict[str, Any]] = {}
+    for ability_id, entry in high.items():
+        if isinstance(entry, str):
+            entry = {"reason": entry, "review_status": "required"}
+        elif not isinstance(entry, dict):
+            entry = {}
+        normalized[str(ability_id)] = {
+            "reason": str(entry.get("reason") or "high-risk ability requires owner review"),
+            "review_status": str(entry.get("review_status") or "required"),
+        }
+    return {"high_risk_abilities": normalized}
 
 
 def _status_for(record: dict[str, Any]) -> tuple[str, list[str]]:
@@ -97,28 +213,51 @@ def _status_for(record: dict[str, Any]) -> tuple[str, list[str]]:
     if not record["completeness"]["has_output_contract"]:
         reasons.append("missing_output_contract")
     if not record["completeness"]["has_verifier"]:
-        reasons.append("missing_verifier")
+        if record.get("verification_policy", {}).get("explicit"):
+            reasons.append("verification_unknown")
+        else:
+            reasons.append("missing_verifier")
     if not record["completeness"]["has_permissions"]:
         reasons.append("missing_permissions")
     if not record["completeness"]["has_owner"]:
-        reasons.append("missing_owner")
+        reasons.append("missing_domain_owner")
+    if record.get("requires_owner_review") and record.get("owner_review_status") != "approved":
+        reasons.append("owner_review_required")
     if reasons:
         return "draft", reasons
     return "published_candidate", []
 
 
-def normalize_ability(doc: dict[str, Any], source_file: str) -> dict[str, Any]:
+def normalize_ability(
+    doc: dict[str, Any],
+    source_file: str,
+    *,
+    domain_owner: str | None = None,
+    high_risk: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     contract = doc.get("contract") if isinstance(doc.get("contract"), dict) else {}
     has_input, has_output = _contract_io(doc)
     verifier_refs = _verifier_refs(doc)
+    permissions_declared, permissions = _permissions_value(doc)
+    verification = _verification_policy(doc)
     description = _short_description(doc)
     version = doc.get("version") if isinstance(doc.get("version"), str) else ""
+    ability_id = str(doc.get("id")).strip() if _nonempty(doc.get("id")) else None
+    manifest_owner = str(doc.get("owner")).strip() if _nonempty(doc.get("owner")) else None
+    domain = str(doc.get("domain")).strip() if _nonempty(doc.get("domain")) else ""
+    effective_owner = manifest_owner or (str(domain_owner).strip() if _nonempty(domain_owner) else None)
+    owner_source = "manifest" if manifest_owner else ("domain_registry" if effective_owner else None)
+    risk = (high_risk or {}).get(ability_id) if ability_id else None
+    requires_review = bool(risk and risk.get("review_status") != "approved")
     record: dict[str, Any] = {
-        "id": str(doc.get("id")).strip() if _nonempty(doc.get("id")) else None,
+        "id": ability_id,
         "version": version,
         "name": str(doc.get("name")).strip() if _nonempty(doc.get("name")) else "",
-        "domain": str(doc.get("domain")).strip() if _nonempty(doc.get("domain")) else "",
-        "owner": str(doc.get("owner")).strip() if _nonempty(doc.get("owner")) else None,
+        "domain": domain,
+        "owner": manifest_owner,
+        "domain_owner": str(domain_owner).strip() if _nonempty(domain_owner) else None,
+        "effective_owner": effective_owner,
+        "owner_source": owner_source,
         "description": description,
         "deprecated": bool(doc.get("deprecated")),
         "superseded_by": doc.get("supersededBy") or doc.get("superseded_by"),
@@ -131,7 +270,16 @@ def normalize_ability(doc: dict[str, Any], source_file: str) -> dict[str, Any]:
             "boundary": str(contract.get("boundary") or "").strip()[:400],
         },
         "verifier_refs": verifier_refs,
-        "permissions_present": _permissions_present(doc),
+        "verification_policy": verification,
+        "verification_tier": verification["tier"],
+        "allowed_label_sources": verification["allowed_label_sources"],
+        "deterministic_gold": verification["deterministic_gold"],
+        "requires_owner_review": requires_review,
+        "owner_review_status": (risk or {}).get("review_status") if risk else None,
+        "owner_review_reason": (risk or {}).get("reason") if risk else None,
+        "permissions_present": permissions_declared,
+        "permissions_count": len(permissions),
+        "permissions_explicit_empty": permissions_declared and len(permissions) == 0,
         "skills_count": len(doc.get("skills") or []),
         "skill_refs_count": len(doc.get("skillRefs") or []),
         "mcp_servers_count": len(doc.get("mcpServers") or []),
@@ -141,11 +289,13 @@ def normalize_ability(doc: dict[str, Any], source_file: str) -> dict[str, Any]:
             "has_domain": bool(_nonempty(doc.get("domain"))),
             "has_version": bool(SEMVER_RE.match(version)),
             "has_description": bool(description),
-            "has_owner": bool(_nonempty(doc.get("owner"))),
+            "has_owner": bool(effective_owner),
+            "has_explicit_owner": bool(manifest_owner),
+            "has_domain_owner": bool(domain_owner),
             "has_input_contract": has_input,
             "has_output_contract": has_output,
-            "has_verifier": bool(verifier_refs),
-            "has_permissions": _permissions_present(doc),
+            "has_verifier": bool(verifier_refs) or verification["tier"] in ("deterministic", "manual"),
+            "has_permissions": permissions_declared,
         },
     }
     status, reasons = _status_for(record)
@@ -202,6 +352,8 @@ def scan_abilities(
     catalog_version: str = "v0.1-draft",
     extra_dirs: Sequence[str | Path] | None = None,
     catalog_json: str | Path | None = None,
+    domain_owners: dict[str, str] | None = None,
+    contract_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Scan all ``ability/1`` manifests plus catalog-only ability entries.
 
@@ -234,7 +386,10 @@ def scan_abilities(
                 continue
             if not isinstance(doc, dict) or doc.get("schema") != ABILITY_SCHEMA:
                 continue
-            record = normalize_ability(doc, rel)
+            raw_domain = str(doc.get("domain") or "").strip()
+            domain_owner = (domain_owners or {}).get(raw_domain)
+            high_risk = (contract_policy or {}).get("high_risk_abilities") or {}
+            record = normalize_ability(doc, rel, domain_owner=domain_owner, high_risk=high_risk)
             ability_id = record.get("id")
             if not ability_id:
                 errors.append({"file": rel, "error": "missing_id"})
@@ -274,6 +429,37 @@ def scan_abilities(
         for reason in record["status_reasons"]:
             if reason != "deprecated":
                 missing_counts[reason] += 1
+
+    owner_manifest = sum(1 for r in abilities if r["owner_source"] == "manifest")
+    owner_domain = sum(1 for r in abilities if r["owner_source"] == "domain_registry")
+    owner_missing = sum(1 for r in abilities if not r["effective_owner"])
+    all_domains = sorted({r["domain"] or "(missing)" for r in abilities})
+    unowned_domains = sorted(
+        d for d in all_domains
+        if d != "(missing)" and not (domain_owners or {}).get(d)
+        and any(r["domain"] == d and not r["effective_owner"] for r in abilities)
+    )
+    verification_counts = Counter(r["verification_tier"] for r in abilities)
+    review_rows = [
+        {
+            "id": r["id"], "domain": r["domain"], "effective_owner": r["effective_owner"],
+            "reason": r["owner_review_reason"], "owner_review_status": r["owner_review_status"],
+        }
+        for r in abilities if r["requires_owner_review"]
+    ]
+    permissions_counts = {
+        "explicit_nonempty": sum(1 for r in abilities if r["permissions_present"] and r["permissions_count"] > 0),
+        "explicit_empty": sum(1 for r in abilities if r["permissions_explicit_empty"]),
+        "missing": sum(1 for r in abilities if not r["permissions_present"]),
+    }
+    verification_sources = {
+        "explicit_policy": sum(1 for r in abilities if (r.get("verification_policy") or {}).get("explicit")),
+        "legacy_verifier_refs": sum(
+            1 for r in abilities
+            if not (r.get("verification_policy") or {}).get("explicit") and r.get("verifier_refs")
+        ),
+        "unknown": sum(1 for r in abilities if not (r.get("verification_policy") or {}).get("explicit") and not r.get("verifier_refs")),
+    }
 
     identity_rows = [
         {
@@ -317,6 +503,24 @@ def scan_abilities(
             "statuses": dict(sorted(status_counts.items())),
             "domains": dict(sorted(domain_counts.items())),
             "missing_reasons": dict(sorted(missing_counts.items())),
+            "owner_policy": {
+                "domain_registry_provided": bool(domain_owners),
+                "manifest_owner": owner_manifest,
+                "domain_owner_fallback": owner_domain,
+                "missing_owner": owner_missing,
+                "unowned_domains": unowned_domains,
+                "domain_owners": dict(sorted((domain_owners or {}).items())),
+            },
+            "permissions_policy": permissions_counts,
+            "verification": {
+                "tiers": {tier: verification_counts.get(tier, 0) for tier in VERIFICATION_TIERS},
+                "sources": verification_sources,
+            },
+            "owner_review": {
+                "required_count": len(review_rows),
+                "approved_count": sum(1 for r in review_rows if r.get("owner_review_status") == "approved"),
+                "required": review_rows,
+            },
         },
         "abilities": abilities,
         "catalog_entries": catalog_entries,
@@ -383,12 +587,18 @@ def build_report(
     packs_commit: str | None = None,
     extra_dirs: Sequence[str | Path] | None = None,
     catalog_json: str | Path | None = None,
+    domain_owners_file: str | Path | None = None,
+    contract_policy_file: str | Path | None = None,
 ) -> dict[str, Any]:
+    domain_owners = load_domain_owner_registry(domain_owners_file) if domain_owners_file is not None else None
+    contract_policy = load_contract_policy(contract_policy_file) if contract_policy_file is not None else None
     report = scan_abilities(
         src_dir,
         catalog_version=catalog_version,
         extra_dirs=extra_dirs,
         catalog_json=catalog_json,
+        domain_owners=domain_owners,
+        contract_policy=contract_policy,
     )
     report["generated_at"] = generated_at or datetime.now(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
@@ -397,6 +607,8 @@ def build_report(
         "path": str(src_dir),
         "extra_dirs": [str(p) for p in (extra_dirs or [])],
         "catalog_json": str(catalog_json) if catalog_json is not None else None,
+        "domain_owners_file": str(domain_owners_file) if domain_owners_file is not None else None,
+        "contract_policy_file": str(contract_policy_file) if contract_policy_file is not None else None,
         "repo": source_repo,
         "commit": source_commit,
     }
@@ -431,12 +643,45 @@ def render_markdown(report: dict[str, Any]) -> str:
     for status, count in (summary.get("statuses") or {}).items():
         lines.append(f"- {status}: **{count}**")
     lines.append("")
+    owner_policy = summary.get("owner_policy") or {}
+    permissions_policy = summary.get("permissions_policy") or {}
+    verification = summary.get("verification") or {}
+    review = summary.get("owner_review") or {}
+    if owner_policy or permissions_policy or verification:
+        lines.append("### Contract policy")
+        lines.append("")
+        if owner_policy:
+            lines.append(
+                f"- owner: manifest **{owner_policy.get('manifest_owner', 0)}**, "
+                f"domain-registry fallback **{owner_policy.get('domain_owner_fallback', 0)}**, "
+                f"missing **{owner_policy.get('missing_owner', 0)}**"
+                + (f"; unowned domains: {', '.join(owner_policy.get('unowned_domains') or [])}" if owner_policy.get("unowned_domains") else "")
+            )
+        if permissions_policy:
+            lines.append(
+                f"- permissions: explicit non-empty **{permissions_policy.get('explicit_nonempty', 0)}**, "
+                f"explicit empty `[]` **{permissions_policy.get('explicit_empty', 0)}**, "
+                f"missing **{permissions_policy.get('missing', 0)}**"
+            )
+        if verification:
+            tiers = verification.get("tiers") or {}
+            lines.append(
+                "- verification tiers: "
+                + ", ".join(f"{tier} **{tiers.get(tier, 0)}**" for tier in VERIFICATION_TIERS)
+            )
+        if review:
+            lines.append(
+                f"- owner review: required **{review.get('required_count', 0)}** "
+                f"(approved **{review.get('approved_count', 0)}**)"
+            )
+        lines.append("")
     lines.append("### Domains")
     lines.append("")
-    lines.append("| domain | abilities |")
-    lines.append("|---|---:|")
+    lines.append("| domain | abilities | domain owner |")
+    lines.append("|---|---:|---|")
+    domain_owners = owner_policy.get("domain_owners") or {}
     for domain, count in (summary.get("domains") or {}).items():
-        lines.append(f"| {domain} | {count} |")
+        lines.append(f"| {domain} | {count} | {domain_owners.get(domain) or '—'} |")
     lines.append("")
     lines.append("### Missing reasons")
     lines.append("")
@@ -450,12 +695,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append("## Abilities")
     lines.append("")
-    lines.append("| id | domain | version | status | missing / notes |")
-    lines.append("|---|---|---|---|---|")
+    lines.append("| id | domain | version | effective owner | verification | status | missing / notes |")
+    lines.append("|---|---|---|---|---|---|---|")
     for record in report.get("abilities") or []:
         reasons = ", ".join(record.get("status_reasons") or []) or "—"
         lines.append(
             f"| {record.get('id')} | {record.get('domain')} | {record.get('version')} | "
+            f"{record.get('effective_owner') or '—'} | {record.get('verification_tier')} | "
             f"{record.get('status')} | {reasons} |"
         )
     lines.append("")
@@ -527,6 +773,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--src", required=True, help="directory containing abilities/**/*.json")
     parser.add_argument("--extra-dir", action="append", default=[], help="extra directory of ability/1 manifests (e.g. docs/ability-portfolio/ability-manifests)")
     parser.add_argument("--catalog-json", help="domains.json containing abilityCatalog entries")
+    parser.add_argument("--domain-owners", help="ability-domain-owners/1 registry JSON")
+    parser.add_argument("--contract-policy", help="facet.ability-contract-policy/1 JSON (high-risk review list)")
     parser.add_argument("--out-json", required=True)
     parser.add_argument("--out-md")
     parser.add_argument("--catalog-version", default="v0.1-draft")
@@ -547,6 +795,8 @@ def main(argv: list[str] | None = None) -> int:
         packs_commit=args.packs_commit,
         extra_dirs=args.extra_dir,
         catalog_json=args.catalog_json,
+        domain_owners_file=args.domain_owners,
+        contract_policy_file=args.contract_policy,
     )
     write_outputs(report, out_json=args.out_json, out_md=args.out_md)
     print(

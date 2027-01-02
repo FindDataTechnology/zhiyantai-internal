@@ -1,0 +1,19 @@
+[Unit]
+Description=FACET model flywheel export/dataset/shadow/inventory cycle
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=facet
+WorkingDirectory=/opt/finddata/law-bench-internal-flywheel-wt
+Environment=FACET_REPO=/opt/finddata/law-bench-internal-flywheel-wt
+Environment=FACET_PLATFORM=/opt/finddata/paas
+Environment=FACET_PACKS=/opt/finddata/fleet-packs
+Environment=FACET_PY=/opt/finddata/law-bench-internal/.venv/bin/python
+Environment=FACET_REPORTS=/var/lib/facet-model-flywheel/reports
+# Load FACET_WORK_STORE_URL from a root-readable env file; never put it in git.
+EnvironmentFile=-/etc/facet/model-flywheel.env
+ExecStart=/bin/bash -lc 'exec "$FACET_REPO/scripts/finetune/run_flywheel_cycle.sh"'
+TimeoutStartSec=1800
+Nice=10

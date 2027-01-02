@@ -37,6 +37,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -277,11 +278,78 @@ def _verify_leg(tok, leg: str, cfg: dict, args) -> dict:
     return out
 
 
-def cmd_verify(args: argparse.Namespace) -> int:
-    from transformers import AutoTokenizer
+class FixtureTokenizer:
+    """Dependency-free byte/char tokenizer for the offline verify fixture.
 
-    tok = AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=True)
-    print(f"tokenizer: {args.tokenizer} (vocab={len(tok)})")
+    It is intentionally NOT a Qwen tokenizer: the fixture proves the data path,
+    loss-mask assembly and verify assertions without downloading weights. Real
+    runs still use ``AutoTokenizer.from_pretrained``.
+    """
+
+    IM_END_ID = 2_000_000
+
+    def __init__(self) -> None:
+        self.pad_token_id = 0
+        self.eos_token_id = self.IM_END_ID
+
+    def __len__(self) -> int:
+        return self.IM_END_ID + 1
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False):
+        if tokenize:
+            raise ValueError("FixtureTokenizer only supports tokenize=False")
+        parts = [f"<{m.get('role')}>\n{m.get('content') or ''}\n" for m in messages]
+        if add_generation_prompt:
+            parts.append("<assistant>\n")
+        return "".join(parts)
+
+    def __call__(self, text, add_special_tokens=False):
+        if text == IM_END:
+            return {"input_ids": [self.IM_END_ID]}
+        return {"input_ids": [ord(ch) + 1 for ch in str(text)]}
+
+    def decode(self, ids):
+        out = []
+        for token_id in ids:
+            if token_id == self.IM_END_ID:
+                out.append(IM_END)
+            else:
+                out.append(chr(int(token_id) - 1))
+        return "".join(out)
+
+
+def _write_fixture_sft_dir(root: pathlib.Path) -> pathlib.Path:
+    """Write tiny ChatML records for every leg/split so verify can run offline."""
+    sft = root / "sft"
+    sft.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"messages": [{"role": "user", "content": "判断这条样本是否通过验收，并给出简短结论。"},
+                      {"role": "assistant", "content": "{\"verdict\": \"pass\"}"}]},
+        {"messages": [{"role": "user", "content": "判断这条样本是否通过验收：缺少来源引用。"},
+                      {"role": "assistant", "content": "{\"verdict\": \"fail\", \"reason\": \"missing_citation\"}"}]},
+        {"messages": [{"role": "user", "content": "写一段起草内容。"},
+                      {"role": "assistant", "content": "这是 fixture 草稿。"}]},
+    ]
+    for leg in LEGS:
+        for split in ("train", "val"):
+            with (sft / f"{leg}_{split}.jsonl").open("w", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return sft
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    fixture_dir = None
+    if args.fixture:
+        fixture_dir = tempfile.TemporaryDirectory(prefix="train-sft-verify-")
+        args.sft_dir = _write_fixture_sft_dir(pathlib.Path(fixture_dir.name))
+        tok = FixtureTokenizer()
+        print(f"tokenizer: fixture (vocab={len(tok)})")
+    else:
+        from transformers import AutoTokenizer
+
+        tok = AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=True)
+        print(f"tokenizer: {args.tokenizer} (vocab={len(tok)})")
     print(f"think block: {'KEPT' if args.keep_think else 'stripped'}   "
           f"overflow policy: {args.on_overflow}\n")
 
@@ -315,7 +383,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if bad:
         print(f"VERIFY FAILED ({bad} problem(s))")
         return 1
-    print("VERIFY PASSED — loss mask exact, no dropped records")
+    if args.fixture:
+        print("VERIFY PASSED (fixture) — loss mask exact, no dropped records")
+        fixture_dir.cleanup()
+    else:
+        print("VERIFY PASSED — loss mask exact, no dropped records")
     return 0
 
 
@@ -503,6 +575,8 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--leg", choices=[*LEGS, "all"], default="all")
     v.add_argument("--tokenizer", default="Qwen/Qwen3-8B",
                    help="tokenizer repo/path (Qwen3 family shares the template)")
+    v.add_argument("--fixture", action="store_true",
+                   help="run the dependency-free synthetic fixture (no tokenizer download)")
     v.set_defaults(func=cmd_verify)
 
     t = sub.add_parser("train", parents=[common], help="run QLoRA SFT for one leg")

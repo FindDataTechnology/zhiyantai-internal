@@ -158,3 +158,76 @@ def test_build_report_and_markdown_and_write_outputs(tmp_path: Path):
     write_outputs(report, out_json=out_json, out_md=out_md)
     assert json.loads(out_json.read_text(encoding="utf-8"))["catalog_digest"] == report["catalog_digest"]
     assert out_md.read_text(encoding="utf-8") == md
+
+
+def test_explicit_empty_permissions_are_complete_not_missing():
+    record = normalize_ability(_complete_doc(permissions=[], owner=None, domain="serious-text"), "empty/ability.json")
+    assert record["permissions_present"] is True
+    assert record["permissions_explicit_empty"] is True
+    assert record["completeness"]["has_permissions"] is True
+    assert "missing_permissions" not in record["status_reasons"]
+
+
+def test_domain_owner_registry_fills_owner_and_tracks_effective_owner():
+    registry = {"serious-text": "finddata/serious-text"}
+    doc = _complete_doc()
+    doc.pop("owner")
+    record = normalize_ability(doc, "fallback/ability.json", domain_owner=registry.get("serious-text"))
+    assert record["owner"] is None
+    assert record["effective_owner"] == "finddata/serious-text"
+    assert record["owner_source"] == "domain_registry"
+    assert record["completeness"]["has_owner"] is True
+    assert "missing_domain_owner" not in record["status_reasons"]
+
+    missing = normalize_ability(doc, "none/ability.json", domain_owner=None)
+    assert missing["effective_owner"] is None
+    assert "missing_domain_owner" in missing["status_reasons"]
+
+
+def test_verification_policy_manual_and_high_risk_review():
+    doc = _complete_doc(id="model-training-job", domain="model-training", owner=None, permissions=[])
+    doc["contract"]["verifiers"] = []
+    doc["verification_policy"] = {
+        "tier": "manual",
+        "allowed_label_sources": ["human", "ai_reviewer"],
+        "deterministic_gold": False,
+    }
+    record = normalize_ability(
+        doc,
+        "mt/ability.json",
+        domain_owner="finddata/model-training",
+        high_risk={"model-training-job": {"reason": "external trainer", "review_status": "required"}},
+    )
+    assert record["verification_tier"] == "manual"
+    assert record["allowed_label_sources"] == ["ai_reviewer", "human"]
+    assert record["deterministic_gold"] is False
+    assert record["completeness"]["has_verifier"] is True
+    assert record["requires_owner_review"] is True
+    assert "owner_review_required" in record["status_reasons"]
+    assert "missing_verifier" not in record["status_reasons"]
+
+
+def test_unknown_verification_policy_produces_verification_unknown():
+    doc = _complete_doc()
+    doc["contract"]["verifiers"] = []
+    doc["verification_policy"] = {"tier": "unknown"}
+    record = normalize_ability(doc, "unknown/ability.json")
+    assert record["verification_tier"] == "unknown"
+    assert record["allowed_label_sources"] == []
+    assert "verification_unknown" in record["status_reasons"]
+
+
+def test_scan_summarizes_owner_permission_and_verification_policy(tmp_path: Path):
+    _write(tmp_path / "abilities/a/ability.json", _complete_doc())
+    no_owner = _complete_doc(id="no-owner", owner=None, permissions=[])
+    no_owner.pop("owner", None)
+    no_owner["contract"]["verifiers"] = []
+    no_owner["verification_policy"] = {"tier": "manual"}
+    _write(tmp_path / "abilities/b/ability.json", no_owner)
+    report = scan_abilities(tmp_path, domain_owners={"serious-text": "finddata/serious-text"})
+    summary = report["summary"]
+    assert summary["missing_reasons"].get("missing_domain_owner", 0) == 0
+    assert summary["permissions_policy"] == {"explicit_nonempty": 1, "explicit_empty": 1, "missing": 0}
+    assert summary["verification"]["tiers"] == {"deterministic": 1, "manual": 1, "unknown": 0}
+    assert summary["owner_policy"]["domain_owner_fallback"] == 1
+    assert summary["owner_policy"]["manifest_owner"] == 1
