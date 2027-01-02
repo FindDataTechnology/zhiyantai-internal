@@ -1,0 +1,62 @@
+{
+  "schema": "facet.ability-registry-sync/1",
+  "generated_at": "2027-01-02T05:47:53Z",
+  "target": "https://facet.finddatatech.cloud/api/abilities",
+  "registry_store": "postgres facet schema packs (ability_* tables)",
+  "platform_source_commit": "6c15f817ecc000192290f6437131d6f201a13735",
+  "platform_source_commit_short": "6c15f817ec",
+  "actor": "ability-sync-main-20270102",
+  "channel": "stable",
+  "backup": {
+    "path": "/tmp/prod-ability-backup-20270102.sql",
+    "bytes": 8114976,
+    "sha256": "f47e570b472f7efeb74ace1669df96c034f2edb2a236ec839b5d6298cecc5e74",
+    "command": "kubectl --context cheap -n postgres exec postgres-0 -- pg_dump -U app -d facet -t 'packs.ability_*' -t 'packs.abilities'"
+  },
+  "before": {
+    "live_abilities": 61,
+    "live_deprecated": 1
+  },
+  "plan": {
+    "publish_total": 102,
+    "reason_missing": 44,
+    "reason_newer": 58,
+    "skip_current": [
+      { "id": "browser-control", "version": "1.0.0" }
+    ],
+    "skip_ahead": [
+      { "id": "legal-research", "repo_canonical_version": "1.1.2", "live_version": "1.2.1", "note": "portfolio 重复快照 docs/ability-portfolio/ability-manifests/legal-research.ability.json 已是 1.2.1，与线上一致；按 inventory 优先级 canonical 为 abilities/legal-research/ability.json 1.1.2，故不向线上发布旧版本" }
+    ],
+    "validation_bad": 0
+  },
+  "result": {
+    "published": 102,
+    "unchanged": 0,
+    "failed": 0,
+    "results_file": "/tmp/ability-publish-results.jsonl"
+  },
+  "after": {
+    "live_abilities": 105,
+    "live_deprecated": 3,
+    "deprecated_ids": ["commercial-analysis-pilot", "erp-ledger", "meeting-stt"],
+    "live_only_ids": ["erp-ledger"],
+    "repo_canonical_missing_in_live": 0,
+    "version_mismatches": [
+      { "id": "legal-research", "live": "1.2.1", "repo_canonical": "1.1.2", "note": "live 更新，保留线上版本" }
+    ],
+    "spot_checks": {
+      "content-production-team": { "http": 200, "version": "1.0.0" },
+      "model-training-job": { "http": 200, "version": "1.1.1" },
+      "meeting-stt": { "http": 200, "version": "2.0.2", "deprecated": true },
+      "commercial-analysis-pilot": { "http": 200, "version": "0.2.0", "deprecated": true }
+    },
+    "health": { "url": "https://facet.finddatatech.cloud/api/health", "http": 200 }
+  },
+  "runtime_image_note": {
+    "facet_deployment_image": "ccr.ccs.tencentyun.com/finddata/zhiyantai-facet:facet-p5data",
+    "contains_chat_task_plan": true,
+    "contains_ability_owner_registry": true,
+    "path_checked": ["/app/lib/chat-task-plan.js", "/app/lib/ability-owner-registry.js"],
+    "not_baked_governance_files": ["abilities/domain-owners.json", "docs/ability-portfolio/ability-contract-policy.json"]
+  }
+}

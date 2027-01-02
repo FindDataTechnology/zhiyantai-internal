@@ -1,9 +1,9 @@
 # Ability Inventory & Catalog v0.1-draft
 
 - schema: `facet.ability-inventory/1`
-- catalog_digest: `b1dea66b450af88f414b4b1a71839dc2c193806e9880cd33e7756c22f87afa6f`
-- generated_at: `2027-01-02T04:49:54Z`
-- source: `FindDataTechnology/platform` @ `bcaf4eff29`
+- catalog_digest: `949ee8673372abe89723de6b7da043eee3a9fd8f6a57b2cbb5913ace7b7e8184`
+- generated_at: `2027-01-02T05:48:28Z`
+- source: `FindDataTechnology/platform` @ `6c15f817ecc000192290f6437131d6f201a13735`
 
 ## Summary
 
@@ -86,7 +86,7 @@ None.
 | facet-runtime-observability | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | facet-tide-sprint | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | fleet-forging | facet | 1.1.0 | finddata/facet | deterministic | published_candidate | — |
-| market-supply | facet | 1.1.1 | finddata/facet | deterministic | published_candidate | — |
+| market-supply | facet | 1.1.2 | finddata/facet | deterministic | published_candidate | — |
 | pack.distribute | facet | 1.5.0 | finddata/facet | deterministic | published_candidate | — |
 | site-publishing | fd-pages | 1.1.1 | finddata/fd-pages | manual | published_candidate | — |
 | policy-transmission-analysis | gov-politics | 1.1.0 | finddata/gov-politics | deterministic | published_candidate | — |

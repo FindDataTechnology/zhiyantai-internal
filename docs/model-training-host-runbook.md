@@ -93,6 +93,7 @@ journalctl -u facet-model-flywheel.service -n 80 --no-pager
 
 停用：`sudo systemctl disable --now facet-model-flywheel.timer`。
 注意：`ExecStart` 里的用户、路径必须按 GPU 宿主机实际账号修改；未在 Linux 实机验证前，只能算模板，不得声称已上线。
+静态校验（2027-01-02，Ubuntu / systemd 249）：`systemd-analyze verify` 对 `.service` + `.timer` 退出 0，`systemd-analyze calendar '*-*-* 03:20:00'` 可解析（下一次 2027-01-03 03:20 +08）；这验证的是 unit 语法与日历表达式，不代表 GPU 宿主机上已安装或跑过。
 
 ## 4. GPU 训练接入（到位后）
 
@@ -106,6 +107,8 @@ $FACET_PY scripts/finetune/train_sft.py verify --leg all --tokenizer Qwen/Qwen3-
 # 8B QLoRA smoke：按 config 模板运行，记录峰值显存与 gpu-hours
 $FACET_PY scripts/finetune/train_sft.py --help
 ```
+
+2027-01-02 无 GPU 环境预检：用 `HF_ENDPOINT=https://hf-mirror.com` 在临时 venv（transformers 5.27.1 + jinja2，无 PyTorch）成功加载 `Qwen/Qwen3-8B` tokenizer（vocab=151669）；随后 `verify --leg all` 在读取 `data/finetune/sft/judge_c_train.jsonl` 时报告 `no records ... — run export_sft_dataset.py all first`。另用真实 Qwen3 tokenizer 跑 `--fixture` 同款 3 条记录（judge_c / drafter_a × train/val）：全部 kept=3，`mask_mismatch=0`、`mask_shape_bad=0`。也就是说 tokenizer 与 loss-mask 通道已验证，真实 leg 校验必须等真实数据导出并通过门禁后再跑；当前 `--fixture` 通过只证明数据管线与 loss mask 逻辑。
 
 训练前必须完成：8B QLoRA 24–48GB 卡 smoke、27B 4bit 只读推理 smoke、过门禁数据集冻结、模型卡与回滚清单填写。任何一项为 `not_run` 时不进入训练。
 

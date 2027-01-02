@@ -1,7 +1,7 @@
 {
   "schema": "facet.ability-inventory/1",
   "catalog_version": "v0.1-draft",
-  "catalog_digest": "b1dea66b450af88f414b4b1a71839dc2c193806e9880cd33e7756c22f87afa6f",
+  "catalog_digest": "949ee8673372abe89723de6b7da043eee3a9fd8f6a57b2cbb5913ace7b7e8184",
   "summary": {
     "total": 104,
     "manifests": 104,
@@ -1426,7 +1426,7 @@
     {
       "id": "facet-gateway-operations",
       "version": "1.0.1",
-      "name": "谦面网关目录运维",
+      "name": "FACET 网关目录运维",
       "domain": "facet",
       "owner": "finddata/facet",
       "domain_owner": "finddata/facet",
@@ -1436,7 +1436,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "facet-gateway-operations.ability.json",
-      "manifest_sha256": "52526bb45a7edceab9f53517467ebfe12f3dda48591f6c5da1658b1a16ac3c3a",
+      "manifest_sha256": "706ddbe3a7dfd620edd902f618a611d2ea4af31d9c626cd775d78c22a62ec887",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1688,7 +1688,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "facet-pack-forge.ability.json",
-      "manifest_sha256": "9c7c50ccaf104f6d424aaaef6c5509c3a2f69d790b149a62a27edb68d705b202",
+      "manifest_sha256": "9e5c6bb1b2d3b84dc4c591a0d176bf0ae65ae4057b0a4bed0f172bd35540e8db",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2118,7 +2118,7 @@
     },
     {
       "id": "market-supply",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "name": "市场供给与发布",
       "domain": "facet",
       "owner": null,
@@ -2129,7 +2129,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "market-supply/ability.json",
-      "manifest_sha256": "70e84b6d9d6d309818649f9c9ed000ed3d604ae8d2795a2cb90808f366063789",
+      "manifest_sha256": "ba6d70b7458123d8a356eea3de301278b7c9d7bb266e888e399e1a7407284514",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2700,7 +2700,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "event-and-expectation-tracking.ability.json",
-      "manifest_sha256": "49581c2d483d7c932e6281acc9da26b36198a67700727e8c10c3f5a76d6cf1dc",
+      "manifest_sha256": "0f281950d5a839629f74fbe944e781c45ed842f0442cd472c186119aed6e0896",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3078,7 +3078,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "portfolio-risk-management.ability.json",
-      "manifest_sha256": "fef3b11ae1697a4ffad4bf32eea54864f7d7e92f8fea6c45f2973fb86f549593",
+      "manifest_sha256": "ca95131a761b5e210b95795472ada8117fa9a223f1c24b037129671f0ee837e4",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3141,7 +3141,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "quant-strategy-and-rotation.ability.json",
-      "manifest_sha256": "453179c00032f3a5e054cfe07c0f152105f3fe88ca2b7bb7ee45b82cedf69555",
+      "manifest_sha256": "71eb635910af91a6a54cf2faaf6578826a2a4cfaab5914fc69f165a2807c6bb2",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -4913,7 +4913,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "paper-trading-market-inspection.ability.json",
-      "manifest_sha256": "635a13ef9bce93650f55c8558f989a1f35407c03d187fc59e4b15f0e998af19c",
+      "manifest_sha256": "f8a5725fb526033ea7847210f4dafd967e7eaf5a80fb706453eb596fca219d6e",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -4976,7 +4976,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "paper-trading-strategy.ability.json",
-      "manifest_sha256": "f8becbce2ca124537b44c14629ad5b7b098888c3d01f5b73b6f1795767882f17",
+      "manifest_sha256": "06fb6eef02ead4dc05ffb53913f574d0e2a430801058a16e98984963678925fe",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -6235,7 +6235,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "local-content-publishing.ability.json",
-      "manifest_sha256": "af9bf28ec70bc433a0d60102184a6aa5f1875580a809c7982bb581be393b6f32",
+      "manifest_sha256": "9d120b558999990779d0471fa8b9fff6f59bc86b612792fd6c664c3cc19398a7",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -6487,7 +6487,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "wanxing-control-plane.ability.json",
-      "manifest_sha256": "52f17bb6b2b545e0c57701f8a90a3252f1e7c1ebad6ef53bd18682ba22993328",
+      "manifest_sha256": "2cb2e719f5feace9ebb0e1f9809858d13db3c9bd527127189d6d0f5367e0aa2b",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -7456,7 +7456,7 @@
       "note": "duplicate manifest in extra source ignored; primary manifest kept"
     }
   ],
-  "generated_at": "2027-01-02T04:49:54Z",
+  "generated_at": "2027-01-02T05:48:28Z",
   "source": {
     "path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities",
     "extra_dirs": [
@@ -7466,7 +7466,7 @@
     "domain_owners_file": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/domain-owners.json",
     "contract_policy_file": "/Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-contract-policy.json",
     "repo": "FindDataTechnology/platform",
-    "commit": "bcaf4eff29"
+    "commit": "6c15f817ecc000192290f6437131d6f201a13735"
   },
   "consumer_refs": {
     "schema": "facet.ability-consumer-refs/1",
