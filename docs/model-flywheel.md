@@ -378,4 +378,4 @@ python scripts/model_flywheel.py collect-labeled \
 
 ### 7.6 任务—方案决策系统设计（2027-01-02）
 
-模型训练主线的下一步设计已收敛到“固定 Ability 目录下的任务—方案选择”：记录 `task_plan_event/1`（任务、候选方案、选择、结果、耗时、成本、归因），先做规则/Embedding 候选召回与 CPU 校准模型，再按门禁训练 Qwen3-8B 领域 LoRA；Qwen3.8-27B 只做重型判官/复杂生成/兜底教师。领域 adapter 默认独立路由、不提前融合，低置信或无可行方案时让大模型兜底，兜底成功且验收通过的案例回流训练。完整设计与分期见 [`docs/model-training-task-plan-decision.md`](model-training-task-plan-decision.md)。
+模型训练主线的下一步设计已收敛到“固定 Ability 目录下的任务—方案选择”：记录 `task_plan_event/1`（任务、候选方案、选择、结果、耗时、成本、归因），先做规则/Embedding 候选召回与 CPU 校准模型，再按门禁训练 Qwen3-8B 领域 LoRA；Qwen3.8-27B 只做重型判官/复杂生成/兜底教师。领域 adapter 默认独立路由、不提前融合，低置信或无可行方案时让大模型兜底，兜底成功且验收通过的案例回流训练。完整设计与分期见 [`docs/model-training-task-plan-decision.md`](model-training-task-plan-decision.md)。能力体系稳定内核与演进规则见 [`docs/ability-system-blueprint.md`](ability-system-blueprint.md)；硬件到位前的数据采集、训练 runbook 与失败预案见 [`docs/model-training-collection-and-training-runbook.md`](model-training-collection-and-training-runbook.md)。

@@ -1,0 +1,160 @@
+# 能力体系蓝图 v0.1（可演进草案）
+
+> 2027-01-02。目的：在 Ability 体系还没有完全定型之前，先把“不能让数据采集和训练返工”的稳定内核定下来；分类法、领域划分、能力颗粒度可以继续演进，但必须通过版本化目录快照与事件账本兼容。
+
+## 1. 核心判断
+
+模型训练的数据单位不是“一个 prompt + 一个回答”，而是：
+
+> **任务 → 候选 Ability 方案 → 选择 → 执行 → 验收 → 成本/耗时 → 结果归因**
+
+因此，Ability 体系不需要现在就一次性设计完整，但必须尽早冻结以下稳定内核：
+
+1. 每个 Ability 有稳定 ID 和版本；
+2. 每个 Ability 有可机器读取的输入/输出契约、权限、副作用和验收依据；
+3. 每次执行有可审计的调用记录、目录快照和结果；
+4. 能力分类/标签可以演进，但通过版本化快照进入训练数据，不在事件里写死某一版分类法；
+5. 没有验证器和执行证据的 Ability 不能进入训练可用的正式目录。
+
+一句话：**先统一合同与账本，不急着统一分类法。**
+
+## 2. 概念边界
+
+建议先把几个容易混淆的概念分开，后续可以改名，但语义不要混：
+
+| 概念 | 定义 | 示例 |
+|---|---|---|
+| Ability | 可被调度、执行、验收的最小能力单元，有独立契约和版本 | 合同条款审查工具、法规检索技能、财务对账工作流 |
+| Capability tag | 对 Ability 能做什么的稳定标签，不绑定具体实现 | `extract.contract_clause`、`reconcile.ledger` |
+| Agent role | 一个带角色说明、模型/harness、可挂载 Ability 集合的执行者配置 | 法律判官、金融分析员 |
+| Pack | 面向某个领域/岗位，把 Ability、Agent role、模板、知识/数据、看板打包成的可安装产品单元 | 法律工作台、模型训练工作台 |
+| Plan | 针对一个任务从目录中选出的 Ability 子集或有序步骤/DAG | `legal-research → contract-review` |
+| Catalog snapshot | 某一时刻所有可调度 Ability 及其契约、权限、成本统计的不可变快照 | `sha256:...` |
+
+## 3. 稳定内核：Ability 合同 v0.1
+
+不要求现在就落到最终实现 schema，但以下字段必须稳定存在；训练、候选召回、权限和审计都依赖它们：
+
+```json
+{
+  "schema": "facet.ability/1",
+  "id": "contract-review",
+  "version": "1.0.0",
+  "kind": "tool|skill|workflow|agent_role",
+  "name": "合同条款审查",
+  "summary": "对指定合同文本按给定 rubric 输出条款判定与证据引用",
+  "domains": ["law-workbench"],
+  "capability_tags": ["review.contract_clause", "extract.legal_evidence"],
+  "inputs": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["contract_text"]},
+  "outputs": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["verdict", "evidence_refs"]},
+  "preconditions": ["caller has law-workbench.review scope", "contract_text 非空且已脱敏"],
+  "postconditions": ["每条 verdict 至少一条 evidence_refs"],
+  "side_effects": "none|read|reversible|irreversible",
+  "permissions": {"scopes": ["law:review"], "rbac_action": "ability.invoke"},
+  "execution": {"runtime": "mcp|cli|agent", "entrypoint": "...", "harness_compat": ["doubao", "codex", "claude-code"]},
+  "verification": {"verifier_refs": ["legal-contract-evidence-check"], "required": true},
+  "economics": {"latency_class": "p50|p10|p100", "cost_model": "tokens|fixed|external_api"},
+  "provenance": {"owner": "team", "source": "repo", "license": "..."}
+}
+```
+
+**必须具备的最小稳定字段**：
+
+- 身份：`id`、`version`（SemVer）、`kind`；
+- 语义：`name`、`summary`、`domains`、`capability_tags`；
+- 契约：`inputs` / `outputs` JSON Schema、`preconditions` / `postconditions`；
+- 安全：`side_effects`、`permissions`；
+- 执行：`runtime`、`entrypoint`、`harness_compat`；
+- 验收：`verification.verifier_refs`（至少一个可执行验收或明确的验证方式）；
+- 证据：`provenance`。
+
+允许暂时缺失 `economics` 的精确成本，但必须能从运行时统计补齐，不能靠猜测写死。
+
+## 4. 目录与版本规则
+
+1. **ID 不复用**：一个 Ability 的语义发生破坏性变化时递增主版本，禁止用同一个 ID 偷偷换实现；
+2. **兼容性**：新增可选输入/输出为 minor，破坏契约/权限/副作用变化为 major；
+3. **目录快照**：每次 spawn/决策事件写入 `catalog_snapshot.digest` 与 `ability_count`，保证训练样本可复现；
+4. **弃用**：deprecated Ability 保留至少一个迁移周期，旧快照仍可重放；新候选生成不使用已弃用项；
+5. **别名/迁移**：允许 `alias_of` 但必须记录迁移前后 ID，训练特征不依赖旧 ID 字符串本身；
+6. **只增不改历史**：事件账本 append-only，目录更新生成新快照，不改写历史事件。
+
+## 5. Ability 生命周期与质量门
+
+```text
+draft → contract_validated → smoke_tested → published → deprecated
+```
+
+进入 `published` 前至少通过：
+
+- [ ] manifest schema 校验通过；
+- [ ] 输入/输出契约有 JSON Schema，可被程序验证；
+- [ ] 权限/RBAC 声明存在，未知权限 fail-closed；
+- [ ] 副作用分级明确（只读/可逆/不可逆）；
+- [ ] 至少一次真实或受控 smoke 执行，有执行记录和验收结果；
+- [ ] 有可执行的 verifier 或明确的人工验收引用；
+- [ ] 有运行时成本/延迟观测入口；
+- [ ] 有 owner 和版本记录。
+
+不满足这些的可以继续做实验，但不进入正式目录，不作为训练正样本，也不应被自动选择器推荐。
+
+## 6. 能力分类法可以演进，但要被快照隔离
+
+当前领域/标签/能力颗粒度未定，因此采用：
+
+- `domains` 和 `capability_tags` 是可版本化的元数据，不作为唯一主键；
+- 训练/召回特征优先从 manifest 文本、输入输出 schema、能力标签和运行统计组合生成，不把某个固定领域枚举写进模型权重假设；
+- 目录分类法升级后，重新生成 embedding 索引导出；旧事件仍通过快照 digest 追溯；
+- 分类法升级前后要在同一真实样本集上评估候选召回的 `oracle recall@K`，不能只改标签不回归；
+- 新出现但目录没有的能力，记录为 `coverage_gap`，进入能力建设 backlog，而不是硬塞进最近的标签。
+
+## 7. 能力体系与训练系统的接口
+
+能力体系向训练/决策系统提供四类接口：
+
+1. **目录读取**：`ability_id@version`、manifest、标签、权限、副作用、verifier；
+2. **候选生成**：按 domain/tags/schema/权限过滤，供规则、Embedding 和 LLM 候选使用；
+3. **运行统计**：每个 Ability 的历史调用次数、成功率、p50/p95 延迟、成本分布、失败原因分布；
+4. **事件回写**：spawn/决策/执行/验收事件写回 append-only 账本，供数据集构建和归因。
+
+训练系统不能直接依赖 FACET 内部数据结构；统一通过 manifest 和事件账本交互。
+
+## 8. 现在可以怎么落地（按优先级）
+
+### P0：把现有能力收编为 v0.1 合同
+
+- 盘点当前 pack manifest 中已有的 ability、skill、MCP server、agent 配置；
+- 映射为 `facet.ability/1` 的稳定字段；缺 verifier / 权限 / 输入输出 schema 的标为 `draft`；
+- 生成第一份 catalog snapshot 与 digest，先只读，不影响线上执行。
+
+### P1：从实际执行反推能力标签
+
+- 用最近的真实 spawn/decision 事件对照实际挂载的 Ability 和结果；
+- 统计每个 Ability 的出现频次、任务类型、成功率、耗时和失败原因；
+- 对没有对应 manifest 的执行记录，标为 `unknown_ability`，不伪造匹配；
+- 形成 `coverage_gap` / `draft` / `published` 三类清单。
+
+### P2：按能力缺口建设，而不是先画大而全分类树
+
+- 优先补真实任务中反复出现但目录没有的缺口；
+- 每个新 Ability 必须同时定义契约、verifier、权限和成本观测；
+- 每个 Ability 上线后进入目录快照，供下一轮候选生成与训练使用。
+
+## 9. 明确暂不冻结的事项
+
+以下内容可持续演进，不属于当前稳定内核：
+
+- 领域 taxonomy 的最终数量和命名；
+- 能力标签体系的最终粒度；
+- pack 与 ability 的边界细则；
+- 市场展示字段和定价；
+- 具体由 Qwen3-8B 还是更大的模型来使用某个 Ability。
+
+这些变化不应阻塞 `task_plan_event/1` 和目录快照采集；只要版本化，后续都可以重放、迁移和重训。
+
+## 10. 与训练/采集文档的关系
+
+- 账本字段和执行流程见 `docs/model-training-task-plan-decision.md`；
+- 数据怎么收、怎么验、怎么训、硬件前要准备什么见 `docs/model-training-collection-and-training-runbook.md`；
+- 现有运行时导出与门禁见 `docs/model-flywheel.md`；
+- CPU 决策模型基线见 `docs/model-training-decision-model.md`。

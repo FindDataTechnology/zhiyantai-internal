@@ -1,0 +1,178 @@
+# 模型训练数据采集与训练 Runbook（硬件到位前准备版）
+
+> 2027-01-02。配套 `docs/model-training-task-plan-decision.md` 与 `docs/ability-system-blueprint.md`。目标：在 Ability 体系尚未完全定型、GPU 尚未到位的阶段，把所有不依赖硬件的前置工作、数据采集口径、训练流程和失败预案准备好；硬件到位后直接执行，不返工。
+
+## 1. 先明确当前状态
+
+- 17 个领域 `0 ready`；真实可用的带 Ability 运行时样本很少（最近一次导出中 ability_count>0 的只有 28 条）；
+- 已有 `execution.gate_review`、`spawn.outcome_prediction`、`work.run_outcome`、`team.composition` 等决策点的 CPU 基线与真实证据；
+- 已有 `spawn_exporter` 输出的 `observed_runtime` 上下文：任务 prompt/acceptance、pack、执行证据、逐轮 transcript 与 tool_events（有界裁剪）；
+- **当前瓶颈不是 GPU，而是候选集/方案级事件与稳定标签不足。**
+
+因此硬件到位前的目标是：把数据契约、采集、候选集、CPU 基线、评测门和训练脚本验证全部做完；硬件到位后只做“数据过门禁后的搜索与训练”。
+
+## 2. 数据采集口径
+
+### 2.1 必须采集的事件
+
+核心事件为 `task_plan_event/1`（完整 schema 见任务—方案决策设计文档）。落地时拆成两段写入，保证不泄漏：
+
+1. **决策前段**：写入 `task`、`catalog_snapshot`、`candidates`、`decision`（选中方案、选择来源、模型分数、置信度、fallback flag）；
+2. **结果段**：执行结束/验收结束追加 `execution`、`verification`、`measurements`、`attribution`。
+
+即使当前没有模型选 Ability，也必须先采候选集：
+
+- 规则/目录匹配的候选；
+- orchestrator 实际挂载的 Ability；
+- 若候选生成器尚未上线，至少记录 `candidate_source=uninstrumented` 与从目录按 domain/tags 查出的候选快照（可为空，但不能不记原因）；
+- 每个候选都带 `ability_id@version`、`plan_hash`、`generation_source`、`eligible`。
+
+### 2.2 标签来源
+
+| 标签来源 | 用途 | 是否可训练 |
+|---|---|---|
+| 确定性 verifier / work_verdict | 主训练标签：pass/fail、验收失败项 | 是（gold 级） |
+| 人工/专家复核 | 语义分歧、verification_unknown、主动学习样本 | 是（gold） |
+| `ai_reviewer` | 候选标签，需记录模型/提示版本与证据 | 仅 silver，需抽检与披露 |
+| `machine_self_eval` | 失败分析、对比 | 否，禁止进入训练真值 |
+| `observed_runtime` 转录/工具事件 | 特征与失败分析，有界裁剪 | 作为特征/分析，不直接当标签 |
+| synthetic | 流水线/训练器测试 | 否，不得作为真实覆盖或上线证据 |
+
+### 2.3 运行采集节奏
+
+- **在线写入**：FACET spawn/chat/work/tide 路径写事件到共享 PG / facts 账本；append-only；
+- **小时级采集**：沿用现有 `bench-obs` 小时级 LaunchAgent 采集链路，新增事件类型/导出前校验；
+- **日/周导出**：按 tenant/domain 导出 `task_plan_events` 与 `dataset_manifest`，记录缺失字段与覆盖缺口；
+- **脱敏与边界**：prompt/transcript 按 `observed_runtime` 规则有界裁剪；密钥、个人身份、合同原文等按现有脱敏策略处理；不把完整私有文档写入训练默认发布包。
+
+## 3. 数据质量检查与门禁
+
+每次导出生成 `dataset_manifest` 并跑检查：
+
+- [ ] schema 校验通过，`event_id` 唯一，时间/tenant/domain 可追溯；
+- [ ] 决策前字段不含 result/verdict/label/outcome 类泄漏；
+- [ ] 候选集非空或明确记录空原因；`plan_hash` 可重算；
+- [ ] 切分按 `split_group=task:<task_id>` 分组；同一任务/模板族不跨 split；
+- [ ] 统计每个 domain / decision point / ability 的样本数、正负类分布、失败原因分布；
+- [ ] 统计 `oracle recall@K`：已标注结果里 pass 的方案是否在候选集里；
+- [ ] 标记数据缺口：`coverage_gap`、`candidate_recall_error`、`selection_error`、`execution_error`、`environment_error`、`verification_unknown`；
+- [ ] 排除非生产任务（如 smoke/dogfood 前缀任务）与 synthetic；
+- [ ] 冻结 test split 之前不改动；每次评测记录数据 manifest hash。
+
+### 晋升门禁（建议，不是现状）
+
+- plan 级有标签样本 ≥200 条；失败类 ≥20 条；至少跨 2 个 harness / 上下文组；
+- 冻结 held-out test 非空，且 train/validation/test 都有两类样本；
+- 数据门禁通过不等于可上线：还须过校准、选择性风险、基线对比与 shadow 评测；
+- 未达门禁时只允许 CPU 基线/synthetic 链路测试，禁止宣称生产模型。
+
+## 4. 训练流程（硬件到位后按此执行）
+
+### Step 0：数据冻结
+
+```text
+export task_plan_events → build-plan-dataset → dataset_manifest (hash) → frozen splits
+```
+
+没有 manifest hash 不进入训练。
+
+### Step 1：基线与候选召回
+
+- 先用规则/目录候选 + CPU 校准模型（可复用 `src/bench/obs/decision_model.py` 的特征、Platt 校准、选择性预测）；
+- 同步评估候选生成 `oracle recall@K`；召回率上不去时优化目录/标签/模板/图搜索，不先换大模型；
+- 产出离线报告：候选召回、准确率、Brier/ECE、覆盖率—接受准确率、失败召回、延迟/成本。
+
+### Step 2：Qwen3-8B 领域 LoRA（默认训练档）
+
+- 仅在目标领域数据过门禁、且 CPU/规则基线明显不够时进行；
+- 沿用 Qwen3 ChatML 模板与 `scripts/finetune/train_sft.py` 的 assistant-span-only loss、只存 adapter；
+- 序列长度按实测（`inspect_sft_lengths.py`），不猜；`train_sft.py verify` 必须先通过；
+- 每个领域独立 adapter，默认独立路由；不把多个领域合并训练；
+- 先做 24–48GB 卡上的显存 smoke（seq 4096、batch 1 + gradient accumulation），记录真实峰值；再决定最终 batch/epochs。
+
+### Step 3：Qwen3.8-27B 重型档（按需）
+
+- 只给高价值、需要长文判决/起草/复杂推理的领域；
+- 沿用已有 legal Judge-C / Drafter-A 配方与已验证的 80GB 级 GPU；
+- 训练/评测必须与 base、规则、LLM 兜底同台对比；
+- 不把 27B 用于日常 ability 选择。
+
+### Step 4：校准、策略评测、发布
+
+- 校准只在 validation/calibration split 拟合；test 冻结；
+- 输出：`pass_prob`、`p95_latency`、`cost`、`fallback_required`；
+- 评估选择性风险曲线（覆盖率 vs 接受准确率、失败类召回）、成本、延迟、兜底率；
+- 发布顺序：shadow → assist → 低风险 auto；保留一键回滚；高风险永不自动。
+
+## 5. 拆分与防泄漏协议
+
+- 主分组：`task_id`；必要时加时间切分（避免用未来数据训练过去模型）；
+- 相似模板/合同类型归入同一组或按模板族切分，避免近重复样本跨 split；
+- 任何 prompt 特征不得包含最终 verdict、outcome、失败原因等结果字段；
+- 训练集、校准集、test 集的数据 manifest、catalog snapshot digest、split 规则全部写入模型卡；
+- 报告必须同时给 majority/规则/base 基线，以及每类样本数和失败召回；只报总体 accuracy 不允许发布。
+
+## 6. 模型注册与可复现
+
+每个模型/ adapter 的模型卡至少包含：
+
+- base model 名称与精确 revision、tokenizer/chat template 版本；
+- 训练数据 manifest hash、split hash、catalog snapshot digest；
+- 训练脚本 commit、超参（seq、lr、epochs、batch、quantization）、随机种子；
+- 评测报告路径与指标（含失败召回、校准、覆盖率、成本/延迟）；
+- 产物路径与 sha256、训练耗时、峰值显存；
+- 适用边界、已知失败模式、禁用的风险场景与回滚版本。
+
+## 7. 预案：Ability 体系还会变怎么办
+
+| 情况 | 预案 |
+|---|---|
+| Ability ID/分类法尚未定稿 | 先记录 manifest 原始字段 + catalog snapshot digest；模型特征用快照生成，不依赖固定领域枚举 |
+| 目录里还没有正式 Ability，但已有真实任务执行 | 记录 orchestrator 实际挂载集与 `candidate_source=uninstrumented`；结果仍可进入 outcome 数据，但暂不能训练 ability 选择器 |
+| Ability 改名/拆并 | 通过 `alias_of`/迁移记录映射；旧事件保留原 ID；新快照重算 embedding 后重新评测召回 |
+| 新任务没有候选方案 | 记空候选集与原因，归入 `coverage_gap`；由 LLM 兜底并记录兜底方案，不伪造候选 |
+| 数据未达门禁 | 只跑 CPU 基线、shadow 评测、数据补齐；不训练大模型 |
+| 无 GPU | 继续 Phase 0/1：事件账本、候选集、数据集、CPU 模型、评测脚本、训练配置 dry-run/`verify`（只需 tokenizer 的步骤） |
+| 模型在线上退化或失败类召回不足 | 熔断回退到规则/LLM 兜底；保留旧版本；重训前先查漂移与归因 |
+| 27B 显存不够/租不到 80GB 卡 | 暂不自托管 27B，重型兜底走外部 API 或仅保留已有 adapter 推理；不降低精度硬跑 |
+| 合成数据看起来能用 | 仅用于测试流水线，显式标 `synthetic/experimental_only`，不进入生产门禁或真实覆盖报告 |
+
+## 8. 硬件到位前的准备清单
+
+### 必须完成（不依赖 GPU）
+
+- [ ] 冻结 `facet.ability/1` 稳定字段与 catalog snapshot 格式（见 ability-system blueprint）；
+- [ ] 落地 `task_plan_event/1` 校验器、append-only 写入与测试；
+- [ ] 在 spawn/chat/work 路径记录候选集、选中集、选择来源、目录快照 digest；
+- [ ] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`；
+- [ ] 复用 `decision_model.py` 落 CPU 基线 scorer 与 shadow 推理；
+- [ ] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟；
+- [ ] 准备 `train_sft.py verify`（仅 tokenizer）与合成 fixture 测试；
+- [ ] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单；
+- [ ] 写自动采集/导出/告警的 launchd/systemd 运行手册；
+- [ ] 生成当前能力目录盘点与 `coverage_gap` backlog。
+
+### 硬件到位后立刻做（按顺序）
+
+- [ ] 跑一次 8B QLoRA 显存 smoke（24–48GB 卡，记录峰值；若 OOM 降 batch/seq 或换卡）；
+- [ ] 跑一次 27B 只读推理 smoke（4bit 18.5GB 量级，记录长上下文峰值）；
+- [ ] 用真实过门禁数据集训练首个 8B 领域 adapter；
+- [ ] 冻结 eval 集上对比 base/规则/CPU/8B/LLM；
+- [ ] shadow 上线，收集真实推荐与采纳/结果，再决定是否 assist/auto。
+
+## 9. 现在的最短行动路径
+
+1. 先做 **P0 数据契约 + 采集**：事件 schema、catalog snapshot、候选集日志、导出器；
+2. 再做 **P1 CPU 基线与 shadow 评测**：没有 GPU 也能证明候选召回/校准/回退链路；
+3. 用真实数据检查 17 个领域的覆盖缺口与 `coverage_gap`，反推能力建设优先级；
+4. 数据过门禁且硬件到位后，才进 8B LoRA / 27B 重型档训练；
+5. 任何阶段都不使用 synthetic/machine_self_eval 冒充真实效果，不提前 merge adapter。
+
+## 10. 相关文档
+
+- `docs/model-training-task-plan-decision.md`：任务—方案决策系统完整设计；
+- `docs/ability-system-blueprint.md`：能力体系稳定内核与演进规则；
+- `docs/model-flywheel.md`：现有运行时采集、语义验证器与覆盖门禁；
+- `docs/model-training-decision-model.md`：CPU 决策模型实测与边界；
+- `docs/model-training-cpu-loop.md`：CPU-first 训练/评测/注册闭环；
+- `docs/finetune-data.md`：Qwen3 SFT/QLoRA 数据、训练与 A/B 评测记录。
