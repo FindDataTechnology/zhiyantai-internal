@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Evaluate the rule candidate generator on an exported plan_examples dataset.
+
+Example:
+  python scripts/plan_candidate_eval.py \
+    --dataset-dir /tmp/plan-dataset \
+    --abilities-dir /Users/chengsishi/finddata/paas-task-plan-wt/abilities \
+    --abilities-dir /Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-manifests \
+    --model-pack domains/law-workbench/model-pack.yaml \
+    --top-k 20 --out /tmp/plan-candidate-eval
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.bench.model_flywheel.plan_candidates import (  # noqa: E402
+    DEFAULT_TOP_K,
+    PlanCandidateError,
+    evaluate_candidate_generator,
+    render_candidate_eval_markdown,
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Evaluate rule candidate generator recall on plan_examples")
+    parser.add_argument("--dataset-dir", required=True)
+    parser.add_argument("--abilities-dir", action="append", required=True)
+    parser.add_argument("--model-pack", help="optional domain model-pack.yaml scope")
+    parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
+    parser.add_argument("--ks", default="1,3,5,10")
+    parser.add_argument("--out", required=True, help="output directory")
+    args = parser.parse_args(argv)
+    ks = [int(item) for item in args.ks.split(",") if item.strip()]
+    try:
+        report = evaluate_candidate_generator(
+            args.dataset_dir,
+            args.abilities_dir,
+            model_pack=args.model_pack,
+            top_k=args.top_k,
+            ks=ks,
+        )
+    except PlanCandidateError as exc:
+        print(json.dumps({"ok": False, "error": exc.as_dict()}, ensure_ascii=False))
+        return 2
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"ok": True, **report}
+    (out / "candidate_eval_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    (out / "candidate_eval_report.md").write_text(render_candidate_eval_markdown(report), encoding="utf-8")
+    print(json.dumps({
+        "ok": True,
+        "examples_total": report["examples_total"],
+        "coverage_rate": report["coverage"]["rate"],
+        "pass_single_ability": report["pass_plan_shape"]["single_ability"],
+        "selected_plan_recall_at_k": report["selected_plan_recall_at_k"],
+    }, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

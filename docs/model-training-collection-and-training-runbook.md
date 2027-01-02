@@ -148,6 +148,7 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 - [x] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`（`src/bench/model_flywheel/plan_exporter.py`、`scripts/plan_exporter.py`，2027-01-02）；
 - [x] 落 CPU 基线 scorer 与 shadow 推理（`src/bench/model_flywheel/plan_shadow.py`，纯 Python 哈希特征逻辑回归，仅 shadow/离线；未接线上推理）；
 - [x] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟（`src/bench/model_flywheel/plan_eval.py`、`scripts/plan_eval.py`、`tests/test_plan_eval.py`，2027-01-02；方法 caveat 见报告）；
+- [x] 规则/目录候选召回生成器基线：`src/bench/model_flywheel/plan_candidates.py` + `scripts/plan_candidates.py` + `tests/test_plan_candidates.py`（BM25 中英词法 + 精确名称加权；按领域 model pack 的 abilities 列表限定范围；输出 `task_plan_event/1` 候选结构，`generation_source=rule`，`plan_hash` 可重算；2027-01-02；合成 smoke 见 `reports/2027-01-02-plan-candidate-generator-smoke.{json,md}`；离线评测入口 `scripts/plan_candidate_eval.py` 统计覆盖率与已观测 pass 方案 recall@K，单/多能力分开披露；Qwen3-Embedding/历史模板/真实 oracle recall@K 待接）；
 - [x] 准备 `train_sft.py verify --fixture`（无需下载 tokenizer 的合成 fixture）与 pytest（`scripts/finetune/train_sft.py`、`tests/test_train_sft_fixture.py`，2027-01-02）；
 - [x] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单（`scripts/finetune/configs/qwen3-8b-qlora.json`、`scripts/finetune/configs/qwen3.8-27b-qlora.json`、`docs/model-training-model-card-and-rollback.md`，2027-01-02）；
 - [x] 写自动采集/导出/告警的 launchd/systemd 运行手册（`docs/model-training-host-runbook.md`、`scripts/finetune/deploy/*`、`scripts/finetune/run_flywheel_cycle.sh`，2027-01-02；systemd 模板已在 Linux systemd 249 做静态 verify，未在 GPU 宿主机实装）；

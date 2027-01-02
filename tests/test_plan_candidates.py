@@ -1,0 +1,310 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from src.bench.model_flywheel.plan_candidates import (
+    TASK_PLAN_CANDIDATE_REPORT_SCHEMA,
+    evaluate_candidate_generator,
+    generate_candidate_report,
+    generate_candidates,
+    load_abilities,
+    plan_hash_for,
+)
+from src.bench.model_flywheel.task_plan import validate_decision_snapshot
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _manifest(ability_id, *, version="1.0.0", domain="law-workbench", name="", description="", **extra):
+    data = {
+        "schema": "ability/1",
+        "id": ability_id,
+        "name": name or ability_id,
+        "description": description,
+        "owner": "test-owner",
+        "domain": domain,
+        "version": version,
+        "contract": {"input": "task text", "output": "review result"},
+        "permissions": ["read:documents"],
+        "verification_policy": {"tier": "manual"},
+    }
+    data.update(extra)
+    return data
+
+
+def _write_manifest(root, folder, manifest):
+    directory = root / folder
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "ability.json"
+    path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _catalog(tmp_path):
+    _write_manifest(
+        tmp_path,
+        "contract-review",
+        _manifest(
+            "contract-review",
+            name="合同审查",
+            description="审查采购合同中的付款、违约与交付条款，给出风险清单。",
+        ),
+    )
+    _write_manifest(
+        tmp_path,
+        "lesson-plan",
+        _manifest(
+            "lesson-plan",
+            domain="education",
+            name="备课助手",
+            description="生成课堂教学大纲、练习与作业反馈。",
+        ),
+    )
+    _write_manifest(
+        tmp_path,
+        "case-lookup",
+        _manifest(
+            "case-lookup",
+            name="类案检索",
+            description="检索相似裁判文书与法律依据。",
+        ),
+    )
+
+
+def test_lexical_candidates_pick_relevant_ability_and_validate(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report(
+        {"goal": "帮我审查采购合同的付款与违约条款"},
+        [tmp_path],
+        domain="law-workbench",
+        top_k=3,
+    )
+    assert report["schema"] == TASK_PLAN_CANDIDATE_REPORT_SCHEMA
+    assert report["catalog"]["eligible_count"] == 2
+    assert report["catalog"]["embedding_used"] is False
+    assert report["empty_reason"] is None
+    assert report["candidates"]
+    assert report["ranked"][0]["ability_id"] == "contract-review"
+    assert report["candidates"][0]["abilities"] == ["contract-review@1.0.0"]
+    assert report["candidates"][0]["generation_source"] == "rule"
+    assert report["candidates"][0]["eligible"] is True
+    assert report["candidates"][0]["plan_hash"].startswith("sha256:")
+    assert all(c["abilities"][0].split("@")[0] != "lesson-plan" for c in report["candidates"])
+
+
+def test_generated_candidates_can_be_used_in_decision_snapshot(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report({"goal": "审查采购合同付款条款"}, [tmp_path], domain="law-workbench")
+    top = report["candidates"][0]
+    event = {
+        "schema": "task_plan_event/1",
+        "event_id": "tpe_candidates_001",
+        "task_id": "task_001",
+        "tenant_id": "default",
+        "domain": "law-workbench",
+        "occurred_at": "2027-01-02T00:00:00Z",
+        "source": "facet.work",
+        "catalog_snapshot": {"digest": "sha256:" + "1" * 64, "ability_count": 3},
+        "task": {
+            "goal": "审查采购合同付款条款",
+            "acceptance_ids": ["acc_1"],
+            "constraints": {"risk": "low"},
+            "split_group": "task:task_001",
+        },
+        "candidates": report["candidates"],
+        "decision": {
+            "plan_id": top["plan_id"],
+            "selector_source": "rule",
+            "model_id": "plan-candidates:rule-v0",
+            "confidence": 0.5,
+            "fallback_required": False,
+        },
+    }
+    assert validate_decision_snapshot(event) == []
+
+
+def test_empty_when_domain_has_no_abilities(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report({"goal": "审查合同"}, [tmp_path], domain="unknown-domain")
+    assert report["candidates"] == []
+    assert report["ranked"] == []
+    assert report["empty_reason"] == "no_abilities_in_domain"
+
+
+def test_empty_when_no_lexical_match(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report({"goal": "zzzz_unrelated_token_xyz"}, [tmp_path], domain="law-workbench")
+    assert report["candidates"] == []
+    assert report["empty_reason"] == "no_lexical_match"
+
+
+def test_top_k_and_stable_plan_hash(tmp_path):
+    _catalog(tmp_path)
+    first = generate_candidate_report({"goal": "合同 付款 违约 条款 裁判 检索"}, [tmp_path], domain="law-workbench", top_k=2)
+    second = generate_candidate_report({"goal": "合同 付款 违约 条款 裁判 检索"}, [tmp_path], domain="law-workbench", top_k=2)
+    assert len(first["candidates"]) == 2
+    assert [c["plan_id"] for c in first["candidates"]] == [c["plan_id"] for c in second["candidates"]]
+    assert [c["plan_hash"] for c in first["candidates"]] == [c["plan_hash"] for c in second["candidates"]]
+    assert first["candidates"][0]["plan_hash"] == plan_hash_for(first["candidates"][0]["abilities"], [])
+
+
+def test_duplicate_ids_pick_highest_version_and_skip_deprecated(tmp_path):
+    _write_manifest(tmp_path / "a", "review", _manifest("contract-review", version="1.2.0", description="合同审查 付款 违约"))
+    _write_manifest(tmp_path / "b", "review", _manifest("contract-review", version="1.10.0", description="合同审查 付款 违约"))
+    _write_manifest(tmp_path / "c", "old", _manifest("old-ability", version="9.0.0", deprecated=True, description="合同审查"))
+    abilities = load_abilities([tmp_path])
+    assert [a["id"] for a in abilities] == ["contract-review"]
+    assert abilities[0]["version"] == "1.10.0"
+
+
+def test_model_pack_scope_overrides_manifest_domain(tmp_path):
+    _catalog(tmp_path / "catalog")
+    # Manifest domain differs from model-pack domain; pack membership must win.
+    pack = tmp_path / "pack.yaml"
+    pack.write_text(
+        "schema: domain_pack.v1\n"
+        "domain_id: law-workbench\n"
+        "abilities:\n"
+        "- ability_id: contract-review\n"
+        "  version: 1.0.0\n"
+        "- ability_id: case-lookup\n"
+        "  version: 1.0.0\n",
+        encoding="utf-8",
+    )
+    report = generate_candidate_report(
+        {"goal": "审查采购合同付款与违约条款"},
+        [tmp_path / "catalog"],
+        domain="law-workbench",
+        model_pack=pack,
+        top_k=5,
+    )
+    assert report["catalog"]["scope"] == "model_pack"
+    assert report["catalog"]["eligible_count"] == 2
+    assert report["ranked"][0]["ability_id"] == "contract-review"
+    assert all(c["abilities"][0].split("@")[0] != "lesson-plan" for c in report["candidates"])
+
+
+def test_cli_writes_report(tmp_path):
+    _catalog(tmp_path / "catalog")
+    out = tmp_path / "report.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "plan_candidates.py"),
+            "--abilities-dir", str(tmp_path / "catalog"),
+            "--goal", "审查采购合同违约条款",
+            "--domain", "law-workbench",
+            "--top-k", "2",
+            "--out", str(out),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    summary = json.loads(proc.stdout)
+    assert summary["ok"] is True
+    assert summary["candidate_count"] >= 1
+    assert summary["top_ability"] == "contract-review"
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["ok"] is True
+    assert len(report["candidates"]) <= 2
+
+
+def test_evaluate_candidate_generator_on_plan_examples(tmp_path):
+    _catalog(tmp_path / "catalog")
+    pack = tmp_path / "pack.yaml"
+    pack.write_text(
+        "schema: domain_pack.v1\n"
+        "domain_id: law-workbench\n"
+        "abilities:\n"
+        "  - ability_id: contract-review\n"
+        "  - ability_id: case-lookup\n",
+        encoding="utf-8",
+    )
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    examples = [
+        {
+            "event_id": "e1",
+            "domain": "law-workbench",
+            "goal": "审查采购合同付款与违约条款",
+            "label": "pass",
+            "plan": {"plan_id": "p1", "abilities": ["contract-review@1.0.0"]},
+        },
+        {
+            "event_id": "e2",
+            "domain": "law-workbench",
+            "goal": "检索相似裁判文书",
+            "label": "pass",
+            "plan": {"plan_id": "p2", "abilities": ["case-lookup@1.0.0", "contract-review@1.0.0"]},
+        },
+        {
+            "event_id": "e3",
+            "domain": "education",
+            "goal": "备一节数学课",
+            "label": "pass",
+            "plan": {"plan_id": "p3", "abilities": ["lesson-plan@1.0.0"]},
+        },
+        {
+            "event_id": "e4",
+            "domain": "law-workbench",
+            "goal": "审查合同",
+            "label": "fail",
+            "plan": {"plan_id": "p4", "abilities": ["contract-review@1.0.0"]},
+        },
+    ]
+    (dataset / "plan_examples.jsonl").write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in examples) + "\n",
+        encoding="utf-8",
+    )
+    report = evaluate_candidate_generator(
+        dataset,
+        [tmp_path / "catalog"],
+        model_pack=pack,
+        top_k=5,
+        ks=(1, 3),
+    )
+    assert report["examples_total"] == 3
+    assert report["skipped_other_domain"] == 1
+    assert report["labels"] == {"pass": 2, "fail": 1}
+    assert report["pass_plan_shape"]["single_ability"] == 1
+    assert report["pass_plan_shape"]["multi_ability"] == 1
+    assert report["selected_plan_recall_at_k"]["1"] == 1.0
+    assert report["selected_plan_recall_at_k"]["5"] == 1.0
+    assert report["coverage"]["rate"] == 1.0
+
+
+def test_candidate_eval_cli(tmp_path):
+    _catalog(tmp_path / "catalog")
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "plan_examples.jsonl").write_text(
+        json.dumps({
+            "event_id": "e1",
+            "domain": "law-workbench",
+            "goal": "审查采购合同付款与违约条款",
+            "label": "pass",
+            "plan": {"abilities": ["contract-review@1.0.0"]},
+        }, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "plan_candidate_eval.py"),
+            "--dataset-dir", str(dataset),
+            "--abilities-dir", str(tmp_path / "catalog"),
+            "--out", str(out),
+            "--top-k", "5",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    summary = json.loads(proc.stdout)
+    assert summary["ok"] is True
+    assert summary["selected_plan_recall_at_k"]["5"] == 1.0
+    assert (out / "candidate_eval_report.json").exists()
+    assert "候选生成器离线召回报告" in (out / "candidate_eval_report.md").read_text(encoding="utf-8")

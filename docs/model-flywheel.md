@@ -389,3 +389,5 @@ python scripts/model_flywheel.py collect-labeled \
 ### 7.6 任务—方案决策系统设计（2027-01-02）
 
 模型训练主线的下一步设计已收敛到“固定 Ability 目录下的任务—方案选择”：记录 `task_plan_event/1`（任务、候选方案、选择、结果、耗时、成本、归因），先做规则/Embedding 候选召回与 CPU 校准模型，再按门禁训练 Qwen3-8B 领域 LoRA；Qwen3.8-27B 只做重型判官/复杂生成/兜底教师。领域 adapter 默认独立路由、不提前融合，低置信或无可行方案时让大模型兜底，兜底成功且验收通过的案例回流训练。完整设计与分期见 [`docs/model-training-task-plan-decision.md`](model-training-task-plan-decision.md)。能力体系稳定内核与演进规则见 [`docs/ability-system-blueprint.md`](ability-system-blueprint.md)；硬件到位前的数据采集、训练 runbook 与失败预案见 [`docs/model-training-collection-and-training-runbook.md`](model-training-collection-and-training-runbook.md)。
+
+**候选召回基线进展（2027-01-02）**：规则/目录过滤候选生成器已落地（`src/bench/model_flywheel/plan_candidates.py`、`scripts/plan_candidates.py`、`tests/test_plan_candidates.py`）：按领域 model pack 的 `abilities[].ability_id` 限定范围，BM25 词法 + 精确名称加权产出 `task_plan_event/1` 兼容候选（`generation_source=rule`、`plan_hash` 可重算），不把未运行的 Qwen3-Embedding 冒充为已用；合成 smoke 见 [`reports/2027-01-02-plan-candidate-generator-smoke.md`](../reports/2027-01-02-plan-candidate-generator-smoke.md)。真实 plan 数据集上的 oracle recall@K、Qwen3-Embedding 与历史模板召回仍待后续。

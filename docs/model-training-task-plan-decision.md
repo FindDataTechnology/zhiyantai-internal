@@ -191,6 +191,8 @@ Task x + constraints
 
 候选数量有上限（建议 20–50），按 `plan_hash` 去重。评测中必须报告 **oracle recall@K**：在已标注样本里，真正通过的方案是否出现在候选集中。候选召回是选择策略的性能上限；召回不达标时先改候选生成，不要先训练打分器。
 
+**实现进度（2027-01-02）**：规则/目录过滤基线已落地为 `src/bench/model_flywheel/plan_candidates.py` + `scripts/plan_candidates.py`（`tests/test_plan_candidates.py`）：按领域 pack 的 `abilities[].ability_id` 划定范围、manifest.domain 兜底，词法 BM25 + 精确名称加权召回单个 Ability 候选，输出 `task_plan_event/1` 兼容的 `plan_id/plan_hash/abilities/generation_source=rule/eligible`；`plan_hash` 为规范化 JSON `{abilities, edges}` 的 sha256。未调用 Qwen3-Embedding，也未伪造历史模板或真实 recall 指标；合成 smoke 见 `reports/2027-01-02-plan-candidate-generator-smoke.{json,md}`。离线评估入口已补 `scripts/plan_candidate_eval.py`（对 `plan_examples.jsonl` 统计覆盖率、空候选原因与已观测 pass 方案的 recall@K，单能力分母/多能力计划分开披露；它是 observed selected-plan 代理指标，不是 oracle recall）。下一步（无 GPU 也可做）是接入事件写入路径或用真实 plan 数据集跑出首份候选召回报告；Embedding、历史模板与组合图搜索仍待后续数据/模型条件。
+
 ## 5. 评分模型
 
 ### 5.1 输出

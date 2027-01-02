@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Generate rule/catalog candidates for a task in task_plan_event/1 shape.
+
+Example:
+  python scripts/plan_candidates.py \
+    --abilities-dir /Users/chengsishi/finddata/paas-task-plan-wt/abilities \
+    --goal "审查这份采购合同的违约和付款条款" --domain law-workbench --top-k 20
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.bench.model_flywheel.plan_candidates import (  # noqa: E402
+    DEFAULT_TOP_K,
+    PlanCandidateError,
+    generate_candidate_report,
+)
+
+
+def _load_task(args: argparse.Namespace) -> dict:
+    if args.task_file:
+        raw = json.loads(Path(args.task_file).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise PlanCandidateError("TASK_INVALID", "task file must contain a JSON object")
+        task = raw.get("task") if isinstance(raw.get("task"), dict) else raw
+        task = dict(task)
+        if args.domain and "domain" not in task:
+            task["domain"] = args.domain
+        return task
+    if not args.goal:
+        raise PlanCandidateError("TASK_GOAL_MISSING", "either --goal or --task-file is required")
+    task: dict = {"goal": args.goal}
+    if args.acceptance_id:
+        task["acceptance_ids"] = list(args.acceptance_id)
+    if args.domain:
+        task["domain"] = args.domain
+    return task
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Generate task-plan candidates from Ability manifests")
+    parser.add_argument("--abilities-dir", action="append", required=True, help="Ability manifest directory or file (repeatable)")
+    parser.add_argument("--goal", help="task goal text")
+    parser.add_argument("--task-file", help="JSON file containing a task object or {'task': ..., 'domain': ...}")
+    parser.add_argument("--domain", help="domain filter (overrides/injects task domain)")
+    parser.add_argument("--model-pack", help="domain model-pack.yaml; scopes candidates by its abilities list")
+    parser.add_argument("--acceptance-id", action="append", default=[], help="acceptance criterion id (repeatable)")
+    parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
+    parser.add_argument("--out", help="optional path to write the JSON report")
+    args = parser.parse_args(argv)
+
+    try:
+        task = _load_task(args)
+        report = generate_candidate_report(
+            task,
+            args.abilities_dir,
+            top_k=args.top_k,
+            domain=args.domain or task.get("domain"),
+            model_pack=args.model_pack,
+        )
+    except PlanCandidateError as exc:
+        print(json.dumps({"ok": False, "error": exc.as_dict()}, ensure_ascii=False))
+        return 2
+
+    report = {"ok": True, **report}
+    text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+    print(json.dumps({
+        "ok": True,
+        "candidate_count": len(report["candidates"]),
+        "empty_reason": report["empty_reason"],
+        "domain": report["domain"],
+        "eligible_catalog_count": report["catalog"]["eligible_count"],
+        "top_ability": report["ranked"][0]["ability_id"] if report["ranked"] else None,
+    }, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

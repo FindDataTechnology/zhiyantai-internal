@@ -1,0 +1,140 @@
+{
+  "schema": "task_plan_candidate_generator_smoke/1",
+  "created_at": "2027-01-02T00:00:00Z",
+  "kind": "synthetic_smoke_not_eval",
+  "caveat": "Synthetic smoke prompts over the real Ability catalog; this is not an oracle recall evaluation and must not be used as training data.",
+  "implementation": {
+    "module": "src/bench/model_flywheel/plan_candidates.py",
+    "cli": "scripts/plan_candidates.py",
+    "tests": "tests/test_plan_candidates.py",
+    "retrieval": "lexical_bm25_plus_exact_phrase_boost",
+    "embedding_used": false,
+    "generation_source": "rule",
+    "plan_hash": "sha256 of canonical JSON {abilities, edges}",
+    "eval_cli": "scripts/plan_candidate_eval.py",
+    "eval_tests": "tests/test_plan_candidates.py"
+  },
+  "catalog": {
+    "sources": [
+      "platform/abilities",
+      "platform/docs/ability-portfolio/ability-manifests"
+    ],
+    "loaded_unique_ability_ids": 84
+  },
+  "domains": [
+    {
+      "domain": "law-workbench",
+      "scope_count": 14,
+      "eligible_loaded": 14,
+      "candidates": 8,
+      "top": [
+        {
+          "ability_id": "contract-review",
+          "version": "1.1.2",
+          "score": 22.07222
+        },
+        {
+          "ability_id": "matter-workspace",
+          "version": "1.1.0",
+          "score": 9.578077
+        },
+        {
+          "ability_id": "deliverable-export",
+          "version": "1.0.2",
+          "score": 7.435298
+        },
+        {
+          "ability_id": "review-table-provenance",
+          "version": "1.0.2",
+          "score": 5.974607
+        },
+        {
+          "ability_id": "batch-review",
+          "version": "1.0.2",
+          "score": 5.946559
+        }
+      ],
+      "prompt": "审查这份采购合同的付款、违约和交付条款，输出风险清单和修改建议",
+      "missing_pack_manifests": []
+    },
+    {
+      "domain": "finance-workbench",
+      "scope_count": 21,
+      "eligible_loaded": 18,
+      "candidates": 8,
+      "top": [
+        {
+          "ability_id": "corporate-investment-advice",
+          "version": "1.0.2",
+          "score": 12.171287
+        },
+        {
+          "ability_id": "industry-chain-analysis",
+          "version": "1.1.0",
+          "score": 11.592047
+        },
+        {
+          "ability_id": "quant-compute-core",
+          "version": "1.0.1",
+          "score": 9.269158
+        },
+        {
+          "ability_id": "options-research",
+          "version": "1.0.1",
+          "score": 5.291876
+        },
+        {
+          "ability_id": "portfolio-risk-management",
+          "version": "1.0.1",
+          "score": 3.457002
+        }
+      ],
+      "prompt": "分析这家公司的财务状况、估值和投资风险，给出研究报告",
+      "missing_pack_manifests": [
+        "commercial-analysis-company",
+        "commercial-analysis-research",
+        "commercial-analysis-store"
+      ]
+    },
+    {
+      "domain": "education",
+      "scope_count": 3,
+      "eligible_loaded": 3,
+      "candidates": 3,
+      "top": [
+        {
+          "ability_id": "lesson-preparation",
+          "version": "1.1.0",
+          "score": 10.909873
+        },
+        {
+          "ability_id": "edu-catalog-watch",
+          "version": "1.0.1",
+          "score": 2.794377
+        },
+        {
+          "ability_id": "learning-coach",
+          "version": "1.0.2",
+          "score": 0.124066
+        }
+      ],
+      "prompt": "根据许可目录准备一节初中数学课，生成课纲、题目和评分量规",
+      "missing_pack_manifests": []
+    },
+    {
+      "domain": "erp",
+      "scope_count": 1,
+      "eligible_loaded": 1,
+      "candidates": 1,
+      "top": [
+        {
+          "ability_id": "erp-ledger-core",
+          "version": "1.1.0",
+          "score": 5.775629
+        }
+      ],
+      "prompt": "查询科目余额和本期分录，完成月末对账并给出对账报告",
+      "missing_pack_manifests": []
+    }
+  ]
+}
