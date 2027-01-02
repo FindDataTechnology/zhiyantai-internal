@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Generate rule/catalog candidates for a task in task_plan_event/1 shape.
+"""Generate rule/template/graph candidates for a task in task_plan_event/1 shape.
 
 Example:
   python scripts/plan_candidates.py \
     --abilities-dir /Users/chengsishi/finddata/paas-task-plan-wt/abilities \
+    --history-examples /tmp/plan-dataset/plan_examples.jsonl \
     --goal "审查这份采购合同的违约和付款条款" --domain law-workbench --top-k 20
 """
 
@@ -55,8 +56,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-pack", help="domain model-pack.yaml; scopes candidates by its abilities list")
     parser.add_argument("--acceptance-id", action="append", default=[], help="acceptance criterion id (repeatable)")
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
+    parser.add_argument("--history-examples", help="plan_examples.jsonl of pass-labelled history rows for template/graph sources")
+    parser.add_argument("--sources", help="comma-separated candidate sources (default: all when --history-examples is set, else rule)")
+    parser.add_argument("--min-template-score", type=float, default=0.12)
+    parser.add_argument("--graph-seeds", type=int, default=5)
     parser.add_argument("--out", help="optional path to write the JSON report")
     args = parser.parse_args(argv)
+    sources = [part.strip() for part in args.sources.split(",") if part.strip()] if args.sources else None
 
     try:
         if not args.abilities_dir and not args.catalog_json:
@@ -69,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
             top_k=args.top_k,
             domain=args.domain or task.get("domain"),
             model_pack=args.model_pack,
+            history_examples=args.history_examples,
+            sources=sources,
+            min_template_score=args.min_template_score,
+            graph_seeds=args.graph_seeds,
         )
     except PlanCandidateError as exc:
         print(json.dumps({"ok": False, "error": exc.as_dict()}, ensure_ascii=False))
@@ -86,7 +96,10 @@ def main(argv: list[str] | None = None) -> int:
         "empty_reason": report["empty_reason"],
         "domain": report["domain"],
         "eligible_catalog_count": report["catalog"]["eligible_count"],
+        "sources": report["catalog"]["sources"],
+        "source_counts": report.get("source_counts"),
         "top_ability": report["ranked"][0]["ability_id"] if report["ranked"] else None,
+        "top_source": report["ranked"][0]["generation_source"] if report["ranked"] else None,
     }, ensure_ascii=False))
     return 0
 

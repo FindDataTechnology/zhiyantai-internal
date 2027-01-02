@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Evaluate the rule candidate generator on an exported plan_examples dataset.
+"""Evaluate rule-only and historical-source candidate recall on plan_examples.
 
-Example:
-  python scripts/plan_candidate_eval.py \
-    --dataset-dir /tmp/plan-dataset \
-    --abilities-dir /Users/chengsishi/finddata/paas-task-plan-wt/abilities \
-    --abilities-dir /Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-manifests \
-    --model-pack domains/law-workbench/model-pack.yaml \
-    --top-k 20 --out /tmp/plan-candidate-eval
+The top-level retention metrics are the rule-only baseline.  By default the
+report also includes a leave-one-out replay of rule + template + graph_search
+(use --no-history-sources to disable).
 """
 
 from __future__ import annotations
@@ -37,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-pack", help="optional domain model-pack.yaml scope")
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
     parser.add_argument("--ks", default="1,3,5,10")
+    parser.add_argument("--no-history-sources", action="store_true", help="disable leave-one-out template/graph replay section")
+    parser.add_argument("--min-template-score", type=float, default=0.12)
+    parser.add_argument("--graph-seeds", type=int, default=5)
     parser.add_argument("--out", required=True, help="output directory")
     args = parser.parse_args(argv)
     ks = [int(item) for item in args.ks.split(",") if item.strip()]
@@ -50,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
             model_pack=args.model_pack,
             top_k=args.top_k,
             ks=ks,
+            include_history_sources=not args.no_history_sources,
+            min_template_score=args.min_template_score,
+            graph_seeds=args.graph_seeds,
         )
     except PlanCandidateError as exc:
         print(json.dumps({"ok": False, "error": exc.as_dict()}, ensure_ascii=False))
@@ -62,12 +64,16 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     (out / "candidate_eval_report.md").write_text(render_candidate_eval_markdown(report), encoding="utf-8")
+    history = report.get("history_sources") or {}
     print(json.dumps({
         "ok": True,
         "examples_total": report["examples_total"],
         "coverage_rate": report["coverage"]["rate"],
         "pass_single_ability": report["pass_plan_shape"]["single_ability"],
         "selected_plan_recall_at_k": report["selected_plan_recall_at_k"],
+        "history_sources_enabled": bool(history.get("enabled")),
+        "history_selected_plan_recall_at_k": history.get("selected_plan_recall_at_k"),
+        "history_multi_ability_recall_at_k": history.get("multi_ability_recall_at_k"),
     }, ensure_ascii=False))
     return 0
 

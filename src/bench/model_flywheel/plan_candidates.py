@@ -1,15 +1,21 @@
-"""Deterministic rule/catalog candidate recall for ``task_plan_event/1``.
+"""Deterministic multi-source candidate recall for ``task_plan_event/1``.
 
 This is the CPU-only Phase-1 candidate generator:
 
 1. load Ability manifests (the catalog) and filter by task domain;
 2. score single-ability plans with a small BM25 lexical matcher over task
-   text and Ability metadata (id, name, description, contract, presentation);
-3. return top-K candidates in the ``task_plan_event/1`` candidate shape.
+   text and Ability metadata (id, name, description, contract, presentation)
+   -> ``generation_source="rule"``;
+3. replay successful historical plan templates ranked by TF-IDF cosine over
+   the template goal -> ``generation_source="template"`` (multi-Ability plans
+   are preserved);
+4. expand rule seeds through an Ability co-occurrence graph extracted from
+   those successful templates -> ``generation_source="graph_search"``.
 
-It deliberately labels candidates ``generation_source="rule"``: no embedding
-model is pretended to have run.  Qwen3-Embedding recall and historical
-templates can be layered on later behind the same candidate contract.
+No embedding model is pretended to have run: ``embedding_used`` stays false
+and Qwen3-Embedding recall can be layered on later behind the same candidate
+contract.  Historical sources need a pass-labelled plan_examples JSONL and
+are never fabricated when no history is supplied.
 """
 
 from __future__ import annotations
@@ -367,68 +373,142 @@ def _task_text(task: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def generate_candidates(
-    task: dict[str, Any],
-    abilities: Sequence[dict[str, Any]],
-    *,
-    top_k: int = DEFAULT_TOP_K,
-    domain: str | None = None,
-    ability_ids: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Generate rule-based single-Ability candidates for a task.
+SUPPORTED_SOURCES = ("rule", "template", "graph_search")
+DEFAULT_HISTORY_SOURCES = ("rule", "template", "graph_search")
+DEFAULT_MIN_TEMPLATE_SCORE = 0.12
+DEFAULT_GRAPH_SEEDS = 5
 
-    ``ability_ids`` (typically from a domain model pack) is the authoritative
-    scope when supplied; otherwise ``domain`` filters on manifest.domain.  This
-    matters because a model-pack domain (e.g. ``law-workbench``) spans Ability
-    manifests whose own ``domain`` field is a catalog domain (e.g.
-    ``serious-text``).
 
-    Returns ``candidates`` (task_plan_event/1 candidate shape), ``ranked``
-    diagnostics (scores and source paths), and ``empty_reason`` when no
-    eligible candidate was found.
+def _normalize_ability_ref(value: Any) -> str | None:
+    raw = value.get("id") if isinstance(value, dict) else value
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return raw.strip().split("@", 1)[0].strip() or None
+
+
+def load_plan_examples(path: str | Path) -> list[dict[str, Any]]:
+    """Read a JSONL of ``task_plan_example/1`` rows (or CLI-compatible rows)."""
+    examples_path = Path(path)
+    if not examples_path.exists():
+        raise PlanCandidateError("HISTORY_EXAMPLES_MISSING", f"history examples JSONL not found: {examples_path}")
+    rows: list[dict[str, Any]] = []
+    with open(examples_path, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def extract_history_templates(examples: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Turn pass-labelled history rows into reusable plan templates.
+
+    Only rows whose ``label`` is ``pass`` (or rows without a label, for direct
+    template JSONL inputs) are used.  Ability versions are stripped from the
+    template keys and re-pinned from the current catalog at generation time.
     """
-    if not isinstance(task, dict):
-        raise PlanCandidateError("TASK_INVALID", "task must be an object")
-    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
-        raise PlanCandidateError("TOP_K_INVALID", "top_k must be a positive integer")
-    top_k = min(top_k, MAX_TOP_K)
-    text = _task_text(task)
-    query_counts = Counter(task_tokens(text))
-    eligible_domain = domain if domain is not None else (task.get("domain") or None)
-    eligible_domain = str(eligible_domain).strip() if eligible_domain else None
-    scope_ids = {str(item) for item in ability_ids} if ability_ids is not None else None
+    templates: list[dict[str, Any]] = []
+    for row_index, row in enumerate(examples or []):
+        if not isinstance(row, dict):
+            continue
+        label = row.get("label")
+        if label is not None and label != "pass":
+            continue
+        task = row.get("task") if isinstance(row.get("task"), dict) else {}
+        goal = row.get("goal") or task.get("goal")
+        if not isinstance(goal, str) or not goal.strip():
+            continue
+        plan = row.get("plan") if isinstance(row.get("plan"), dict) else None
+        if not plan:
+            continue
+        abilities: list[str] = []
+        for item in plan.get("abilities") or []:
+            base = _normalize_ability_ref(item)
+            if base and base not in abilities:
+                abilities.append(base)
+        if not abilities:
+            continue
+        ability_set = set(abilities)
+        edges: list[dict[str, str]] = []
+        seen_edges: set[tuple[str, str]] = set()
+        for edge in plan.get("edges") or []:
+            if not isinstance(edge, dict):
+                continue
+            source = _normalize_ability_ref(edge.get("from"))
+            target = _normalize_ability_ref(edge.get("to"))
+            if not source or not target or source == target:
+                continue
+            if source not in ability_set or target not in ability_set:
+                continue
+            key = (source, target)
+            if key not in seen_edges:
+                seen_edges.add(key)
+                edges.append({"from": source, "to": target})
+        edges.sort(key=lambda item: (item["from"], item["to"]))
+        templates.append(
+            {
+                "template_id": str(row.get("event_id") or f"tpl_{row_index:04d}"),
+                "event_id": row.get("event_id"),
+                "row_index": row_index,
+                "domain": row.get("domain") or task.get("domain"),
+                "goal": goal.strip(),
+                "abilities": abilities,
+                "edges": edges,
+                "tokens": Counter(task_tokens(goal)),
+            }
+        )
+    return templates
 
-    def _in_scope(ability: dict[str, Any]) -> bool:
-        if scope_ids is not None:
-            return ability.get("id") in scope_ids
-        if eligible_domain and ability.get("domain") and ability.get("domain") != eligible_domain:
-            return False
-        return True
 
-    filtered = [ability for ability in abilities if _in_scope(ability)]
-    base = {
-        "schema": TASK_PLAN_CANDIDATE_REPORT_SCHEMA,
-        "created_at": _now_iso(),
-        "task": task,
-        "domain": eligible_domain,
-        "top_k": top_k,
-        "catalog": {
-            "ability_count": len(abilities),
-            "eligible_count": len(filtered),
-            "domain_filter": eligible_domain,
-            "scope": "model_pack" if scope_ids is not None else ("manifest_domain" if eligible_domain else "all"),
-            "scope_ability_ids": len(scope_ids) if scope_ids is not None else None,
-            "retrieval": "lexical_bm25",
-            "embedding_used": False,
-        },
+def build_cooccurrence_graph(templates: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Build an undirected Ability co-occurrence adjacency from pass templates."""
+    pair_counts: Counter[tuple[str, str]] = Counter()
+    for template in templates or []:
+        ids = sorted(set(template.get("abilities") or []))
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):
+                pair_counts[(ids[i], ids[j])] += 1
+    adjacency: dict[str, dict[str, int]] = {}
+    for (left, right), count in sorted(pair_counts.items()):
+        adjacency.setdefault(left, {})[right] = count
+        adjacency.setdefault(right, {})[left] = count
+    return {
+        "adjacency": adjacency,
+        "pair_count": len(pair_counts),
+        "ability_count": len(adjacency),
+        "template_count": len(templates or []),
     }
-    if not abilities:
-        return {**base, "candidates": [], "ranked": [], "empty_reason": "catalog_empty"}
-    if not filtered:
-        return {**base, "candidates": [], "ranked": [], "empty_reason": "no_abilities_in_domain"}
-    if not query_counts:
-        return {**base, "candidates": [], "ranked": [], "empty_reason": "task_has_no_searchable_tokens"}
 
+
+def _normalize_sources(sources: Sequence[str] | None, *, default: Sequence[str] = ("rule",)) -> tuple[str, ...]:
+    if sources is None:
+        raw_sources: Sequence[str] = default
+    elif isinstance(sources, str):
+        raw_sources = [part.strip() for part in sources.split(",") if part.strip()]
+    else:
+        raw_sources = list(sources)
+    normalized: list[str] = []
+    for source in raw_sources:
+        if source not in SUPPORTED_SOURCES:
+            raise PlanCandidateError(
+                "SOURCE_INVALID",
+                f"unsupported candidate source: {source!r}; expected one of {list(SUPPORTED_SOURCES)}",
+            )
+        if source not in normalized:
+            normalized.append(source)
+    if not normalized:
+        raise PlanCandidateError("SOURCES_EMPTY", "at least one candidate source is required")
+    return tuple(normalized)
+
+
+def _rule_candidates(
+    text: str,
+    filtered: Sequence[dict[str, Any]],
+    query_counts: Counter[str],
+    top_k: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
     docs: list[tuple[dict[str, Any], Counter[str]]] = [
         (ability, _ability_token_weights(ability)) for ability in filtered
     ]
@@ -457,29 +537,371 @@ def generate_candidates(
             ranked_raw.append((score, ability))
 
     if not ranked_raw:
-        return {**base, "candidates": [], "ranked": [], "empty_reason": "no_lexical_match"}
+        return [], [], "no_lexical_match"
 
     ranked_raw.sort(key=lambda pair: (-pair[0], pair[1]["id"], pair[1]["version"]))
     selected = ranked_raw[:top_k]
 
-    candidates: list[dict[str, Any]] = []
-    ranked: list[dict[str, Any]] = []
-    for index, (score, ability) in enumerate(selected, start=1):
+    results: list[dict[str, Any]] = []
+    for source_rank, (score, ability) in enumerate(selected, start=1):
         pin = f"{ability['id']}@{ability['version']}"
         candidate = make_candidate([pin], generation_source="rule")
-        candidates.append(candidate)
-        ranked.append(
-            {
-                "rank": index,
-                "ability_id": ability["id"],
-                "version": ability["version"],
-                "score": round(score, 6),
-                "plan_id": candidate["plan_id"],
-                "plan_hash": candidate["plan_hash"],
-                "source_path": ability["source_path"],
-            }
+        entry = {
+            "source_rank": source_rank,
+            "generation_source": "rule",
+            "ability_id": ability["id"],
+            "ability_ids": [ability["id"]],
+            "version": ability["version"],
+            "score": round(score, 6),
+            "plan_id": candidate["plan_id"],
+            "plan_hash": candidate["plan_hash"],
+            "source_path": ability["source_path"],
+        }
+        results.append({"candidate": candidate, "ranked": entry})
+    return [item["candidate"] for item in results], [item["ranked"] for item in results], None
+
+
+def _template_candidates(
+    text: str,
+    templates: Sequence[dict[str, Any]],
+    filtered: Sequence[dict[str, Any]],
+    catalog_by_id: dict[str, dict[str, Any]],
+    *,
+    eligible_domain: str | None,
+    scope_ids: set[str] | None,
+    top_k: int,
+    min_score: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    if not templates:
+        return [], [], "no_templates"
+    eligible_ids = {ability["id"] for ability in filtered}
+    if not eligible_ids:
+        return [], [], "no_templates_in_scope"
+
+    usable: list[tuple[dict[str, Any], Counter[str]]] = []
+    for template in templates:
+        template_domain = template.get("domain")
+        if (
+            scope_ids is None
+            and eligible_domain
+            and template_domain
+            and str(template_domain) != eligible_domain
+        ):
+            continue
+        ability_ids = template.get("abilities") or []
+        if not ability_ids or any(ability_id not in eligible_ids for ability_id in ability_ids):
+            continue
+        usable.append((template, template.get("tokens") or Counter()))
+    if not usable:
+        return [], [], "no_templates_in_scope"
+
+    query_tokens = Counter(task_tokens(text))
+    doc_freq: Counter[str] = Counter()
+    for _, counts in usable:
+        for token in counts:
+            doc_freq[token] += 1
+    n_docs = len(usable)
+    idf = {token: math.log((n_docs + 1) / (df + 1)) + 1.0 for token, df in doc_freq.items()}
+
+    def _norm(counts: Counter[str]) -> float:
+        return math.sqrt(sum((value * idf.get(token, 0.0)) ** 2 for token, value in counts.items()))
+
+    query_norm = _norm(query_tokens)
+    if query_norm <= 0:
+        return [], [], "task_has_no_searchable_tokens"
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for template, counts in usable:
+        doc_norm = _norm(counts)
+        if doc_norm <= 0:
+            continue
+        dot = sum(
+            query_tokens[token] * counts.get(token, 0) * (idf.get(token, 0.0) ** 2)
+            for token in query_tokens
+            if counts.get(token)
         )
-    return {**base, "candidates": candidates, "ranked": ranked, "empty_reason": None}
+        score = dot / (query_norm * doc_norm)
+        if score >= min_score and score > 0:
+            scored.append((score, template))
+    if not scored:
+        return [], [], "no_template_match"
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["template_id"], pair[1]["goal"]))
+    results: list[dict[str, Any]] = []
+    for source_rank, (score, template) in enumerate(scored[:top_k], start=1):
+        pins = [f"{ability_id}@{catalog_by_id[ability_id]['version']}" for ability_id in template["abilities"]]
+        candidate = make_candidate(pins, edges=template["edges"], generation_source="template")
+        entry = {
+            "source_rank": source_rank,
+            "generation_source": "template",
+            "ability_id": template["abilities"][0],
+            "ability_ids": list(template["abilities"]),
+            "score": round(score, 6),
+            "plan_id": candidate["plan_id"],
+            "plan_hash": candidate["plan_hash"],
+            "template_event_id": template.get("event_id"),
+            "source_path": f"history:{template.get('event_id') or template['template_id']}",
+        }
+        results.append({"candidate": candidate, "ranked": entry})
+    return [item["candidate"] for item in results], [item["ranked"] for item in results], None
+
+
+def _graph_candidates(
+    rule_ranked: Sequence[dict[str, Any]],
+    templates: Sequence[dict[str, Any]],
+    filtered: Sequence[dict[str, Any]],
+    catalog_by_id: dict[str, dict[str, Any]],
+    *,
+    top_k: int,
+    graph_seeds: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    if not templates:
+        return [], [], "no_templates"
+    graph = build_cooccurrence_graph(templates)
+    if graph["pair_count"] == 0:
+        return [], [], "no_cooccurring_templates"
+    if not rule_ranked:
+        return [], [], "no_rule_seeds"
+    eligible_ids = {ability["id"] for ability in filtered}
+    adjacency = graph["adjacency"]
+    seed_entries = list(rule_ranked)[: max(1, graph_seeds)]
+    seen_pairs: set[tuple[str, str]] = set()
+    scored: list[tuple[float, int, int, dict[str, Any]]] = []
+    for seed in seed_entries:
+        seed_id = seed["ability_id"]
+        seed_score = float(seed.get("score") or 0.0)
+        for neighbor_id, cooccurrence in sorted(adjacency.get(seed_id, {}).items()):
+            if neighbor_id not in eligible_ids or seed_id not in eligible_ids:
+                continue
+            pair_key = tuple(sorted((seed_id, neighbor_id)))
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+            pins = [
+                f"{seed_id}@{catalog_by_id[seed_id]['version']}",
+                f"{neighbor_id}@{catalog_by_id[neighbor_id]['version']}",
+            ]
+            edges = [{"from": seed_id, "to": neighbor_id}]
+            candidate = make_candidate(pins, edges=edges, generation_source="graph_search")
+            score = max(seed_score, 1e-9) * math.log1p(cooccurrence)
+            scored.append(
+                (
+                    score,
+                    int(seed.get("source_rank") or 0),
+                    -int(cooccurrence),
+                    {
+                        "candidate": candidate,
+                        "seed_id": seed_id,
+                        "neighbor_id": neighbor_id,
+                        "cooccurrence": int(cooccurrence),
+                        "seed_rule_rank": int(seed.get("source_rank") or 0),
+                    },
+                )
+            )
+    if not scored:
+        return [], [], "no_cooccurrence_neighbors"
+    scored.sort(key=lambda item: (-item[0], item[1], item[2], item[3]["candidate"]["plan_hash"]))
+    results: list[dict[str, Any]] = []
+    for source_rank, (score, _, _, item) in enumerate(scored[:top_k], start=1):
+        candidate = item["candidate"]
+        entry = {
+            "source_rank": source_rank,
+            "generation_source": "graph_search",
+            "ability_id": item["seed_id"],
+            "ability_ids": [item["seed_id"], item["neighbor_id"]],
+            "score": round(score, 6),
+            "cooccurrence": item["cooccurrence"],
+            "seed_rule_rank": item["seed_rule_rank"],
+            "plan_id": candidate["plan_id"],
+            "plan_hash": candidate["plan_hash"],
+            "source_path": "cooccurrence_graph",
+        }
+        results.append({"candidate": candidate, "ranked": entry})
+    return [item["candidate"] for item in results], [item["ranked"] for item in results], None
+
+
+def _merge_source_results(
+    source_results: dict[str, list[dict[str, Any]]],
+    source_order: Sequence[str],
+    top_k: int,
+) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """Round-robin merge sources so every source gets a seat in top-K."""
+    positions = {source: 0 for source in source_order}
+    seen_plan_hashes: set[str] = set()
+    merged: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    while len(merged) < top_k:
+        progressed = False
+        for source in source_order:
+            items = source_results.get(source) or []
+            while positions[source] < len(items):
+                item = items[positions[source]]
+                positions[source] += 1
+                candidate = item["candidate"]
+                plan_hash = candidate["plan_hash"]
+                if plan_hash in seen_plan_hashes:
+                    continue
+                seen_plan_hashes.add(plan_hash)
+                merged.append((source, candidate, item["ranked"]))
+                progressed = True
+                break
+        if not progressed:
+            break
+    return merged
+
+
+def generate_candidates(
+    task: dict[str, Any],
+    abilities: Sequence[dict[str, Any]],
+    *,
+    top_k: int = DEFAULT_TOP_K,
+    domain: str | None = None,
+    ability_ids: Sequence[str] | None = None,
+    templates: Sequence[dict[str, Any]] | None = None,
+    sources: Sequence[str] | None = None,
+    min_template_score: float = DEFAULT_MIN_TEMPLATE_SCORE,
+    graph_seeds: int = DEFAULT_GRAPH_SEEDS,
+) -> dict[str, Any]:
+    """Generate candidates for a task from one or more deterministic sources.
+
+    ``rule`` returns top-K single-Ability candidates; ``template`` replays
+    pass-labelled historical plans (including multi-Ability plans) matched by
+    goal TF-IDF cosine; ``graph_search`` composes two Abilities that co-occur
+    in historical pass plans, seeded by rule matches.  Source results are
+    merged round-robin and de-duplicated by ``plan_hash``.
+
+    ``ability_ids`` (typically from a domain model pack) is the authoritative
+    scope when supplied; otherwise ``domain`` filters on manifest.domain.
+    """
+    if not isinstance(task, dict):
+        raise PlanCandidateError("TASK_INVALID", "task must be an object")
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
+        raise PlanCandidateError("TOP_K_INVALID", "top_k must be a positive integer")
+    if not isinstance(graph_seeds, int) or isinstance(graph_seeds, bool) or graph_seeds <= 0:
+        raise PlanCandidateError("GRAPH_SEEDS_INVALID", "graph_seeds must be a positive integer")
+    if not isinstance(min_template_score, (int, float)) or isinstance(min_template_score, bool) or min_template_score < 0:
+        raise PlanCandidateError("MIN_TEMPLATE_SCORE_INVALID", "min_template_score must be a non-negative number")
+    top_k = min(top_k, MAX_TOP_K)
+    resolved_sources = _normalize_sources(sources)
+    templates = list(templates or [])
+    text = _task_text(task)
+    query_counts = Counter(task_tokens(text))
+    eligible_domain = domain if domain is not None else (task.get("domain") or None)
+    eligible_domain = str(eligible_domain).strip() if eligible_domain else None
+    scope_ids = {str(item) for item in ability_ids} if ability_ids is not None else None
+
+    def _in_scope(ability: dict[str, Any]) -> bool:
+        if scope_ids is not None:
+            return ability.get("id") in scope_ids
+        if eligible_domain and ability.get("domain") and ability.get("domain") != eligible_domain:
+            return False
+        return True
+
+    filtered = [ability for ability in abilities if _in_scope(ability)]
+    catalog_by_id = {ability["id"]: ability for ability in filtered}
+    base = {
+        "schema": TASK_PLAN_CANDIDATE_REPORT_SCHEMA,
+        "created_at": _now_iso(),
+        "task": task,
+        "domain": eligible_domain,
+        "top_k": top_k,
+        "catalog": {
+            "ability_count": len(abilities),
+            "eligible_count": len(filtered),
+            "domain_filter": eligible_domain,
+            "scope": "model_pack" if scope_ids is not None else ("manifest_domain" if eligible_domain else "all"),
+            "scope_ability_ids": len(scope_ids) if scope_ids is not None else None,
+            "retrieval": "lexical_bm25" if resolved_sources == ("rule",) else "multi_source",
+            "sources": list(resolved_sources),
+            "history_templates": len(templates),
+            "embedding_used": False,
+        },
+    }
+
+    def _empty_response(reason: str) -> dict[str, Any]:
+        return {
+            **base,
+            "candidates": [],
+            "ranked": [],
+            "empty_reason": reason,
+            "source_counts": {source: 0 for source in resolved_sources},
+            "source_generated_counts": {source: 0 for source in resolved_sources},
+            "source_empty_reasons": {source: reason for source in resolved_sources},
+        }
+
+    if not abilities:
+        return _empty_response("catalog_empty")
+    if not filtered:
+        return _empty_response("no_abilities_in_domain")
+    if not query_counts:
+        return _empty_response("task_has_no_searchable_tokens")
+
+    source_results: dict[str, list[dict[str, Any]]] = {}
+    source_empty_reasons: dict[str, str | None] = {}
+    rule_candidates: list[dict[str, Any]] = []
+    rule_ranked: list[dict[str, Any]] = []
+    # Graph seeds always need rule scores, even when rule output is disabled.
+    if "rule" in resolved_sources or "graph_search" in resolved_sources:
+        rule_candidates, rule_ranked, rule_reason = _rule_candidates(text, filtered, query_counts, top_k)
+    else:
+        rule_reason = None
+    if "rule" in resolved_sources:
+        source_results["rule"] = [
+            {"candidate": candidate, "ranked": ranked}
+            for candidate, ranked in zip(rule_candidates, rule_ranked)
+        ]
+        source_empty_reasons["rule"] = rule_reason
+    if "template" in resolved_sources:
+        template_candidates, template_ranked, template_reason = _template_candidates(
+            text,
+            templates,
+            filtered,
+            catalog_by_id,
+            eligible_domain=eligible_domain,
+            scope_ids=scope_ids,
+            top_k=top_k,
+            min_score=float(min_template_score),
+        )
+        source_results["template"] = [
+            {"candidate": candidate, "ranked": ranked}
+            for candidate, ranked in zip(template_candidates, template_ranked)
+        ]
+        source_empty_reasons["template"] = template_reason
+    if "graph_search" in resolved_sources:
+        graph_candidates, graph_ranked, graph_reason = _graph_candidates(
+            rule_ranked,
+            templates,
+            filtered,
+            catalog_by_id,
+            top_k=top_k,
+            graph_seeds=graph_seeds,
+        )
+        source_results["graph_search"] = [
+            {"candidate": candidate, "ranked": ranked}
+            for candidate, ranked in zip(graph_candidates, graph_ranked)
+        ]
+        source_empty_reasons["graph_search"] = graph_reason
+
+    merged = _merge_source_results(source_results, resolved_sources, top_k)
+    candidates: list[dict[str, Any]] = []
+    ranked: list[dict[str, Any]] = []
+    source_counts: Counter[str] = Counter()
+    for overall_rank, (source, candidate, entry) in enumerate(merged, start=1):
+        candidates.append(candidate)
+        source_counts[source] += 1
+        ranked.append({"rank": overall_rank, **entry})
+    source_generated_counts = {source: len(source_results.get(source) or []) for source in resolved_sources}
+    empty_reason = None
+    if not candidates:
+        empty_reason = "no_lexical_match" if resolved_sources == ("rule",) else "no_candidates_from_enabled_sources"
+    return {
+        **base,
+        "candidates": candidates,
+        "ranked": ranked,
+        "empty_reason": empty_reason,
+        "source_counts": {source: source_counts.get(source, 0) for source in resolved_sources},
+        "source_generated_counts": source_generated_counts,
+        "source_empty_reasons": source_empty_reasons,
+    }
 
 
 def generate_candidate_report(
@@ -490,18 +912,41 @@ def generate_candidate_report(
     top_k: int = DEFAULT_TOP_K,
     domain: str | None = None,
     model_pack: str | Path | None = None,
+    history_examples: str | Path | None = None,
+    sources: Sequence[str] | None = None,
+    min_template_score: float = DEFAULT_MIN_TEMPLATE_SCORE,
+    graph_seeds: int = DEFAULT_GRAPH_SEEDS,
 ) -> dict[str, Any]:
     abilities = load_catalog_sources(catalog_paths, catalog_json)
     scope = load_model_pack_scope(model_pack) if model_pack else None
     if scope and domain is None:
         domain = scope.get("domain_id")
-    return generate_candidates(
+    templates: list[dict[str, Any]] = []
+    if history_examples:
+        templates = extract_history_templates(load_plan_examples(history_examples))
+    if sources is None:
+        resolved_sources: tuple[str, ...] = (
+            DEFAULT_HISTORY_SOURCES if history_examples else ("rule",)
+        )
+    else:
+        resolved_sources = _normalize_sources(sources)
+    report = generate_candidates(
         task,
         abilities,
         top_k=top_k,
         domain=domain,
         ability_ids=scope["ability_ids"] if scope else None,
+        templates=templates,
+        sources=resolved_sources,
+        min_template_score=min_template_score,
+        graph_seeds=graph_seeds,
     )
+    report["catalog"]["history"] = {
+        "history_examples": str(history_examples) if history_examples else None,
+        "pass_templates": len(templates),
+        "leave_one_out": False,
+    }
+    return report
 
 
 def _ability_id_set(abilities: Sequence[Any]) -> frozenset[str]:
@@ -538,12 +983,22 @@ def evaluate_candidate_generator(
     model_pack: str | Path | None = None,
     top_k: int = DEFAULT_TOP_K,
     ks: Sequence[int] = (1, 3, 5, 10),
+    include_history_sources: bool = True,
+    history_sources: Sequence[str] | None = None,
+    min_template_score: float = DEFAULT_MIN_TEMPLATE_SCORE,
+    graph_seeds: int = DEFAULT_GRAPH_SEEDS,
 ) -> dict[str, Any]:
     """Measure whether generated candidates recover the logged pass plan.
 
     This is an observed-selected-plan recall proxy, not oracle recall: only the
     logged plan has an observed outcome, so unselected good plans are unknown.
     Matching compares Ability-id sets and ignores version pins.
+
+    The original top-level metrics remain the rule-only baseline.  When
+    ``include_history_sources`` is true, an additional ``history_sources``
+    section replays rule + template + graph_search with leave-one-out history
+    (each pass row's templates come from the other pass rows in the dataset),
+    and covers multi-Ability pass plans that rule-only cannot represent.
     """
     abilities = load_catalog_sources(catalog_paths, catalog_json)
     scope = load_model_pack_scope(model_pack) if model_pack else None
@@ -628,6 +1083,146 @@ def evaluate_candidate_generator(
             return None
         return round(hits.get(k, 0) / pass_single_ability, 6)
 
+    history_section: dict[str, Any]
+    if not include_history_sources:
+        history_section = {"enabled": False}
+    else:
+        resolved_history_sources = _normalize_sources(history_sources, default=DEFAULT_HISTORY_SOURCES)
+        all_templates = extract_history_templates(examples)
+        hybrid_total = 0
+        hybrid_single = 0
+        hybrid_multi = 0
+        hybrid_hits: Counter[int] = Counter()
+        hybrid_single_hits: Counter[int] = Counter()
+        hybrid_multi_hits: Counter[int] = Counter()
+        hybrid_source_hits: dict[str, Counter[int]] = {source: Counter() for source in resolved_history_sources}
+        hybrid_empty_reasons: Counter[str] = Counter()
+        hybrid_generated_counts: list[int] = []
+        hybrid_misses: list[dict[str, Any]] = []
+        for row_index, example in enumerate(examples):
+            example_domain = example.get("domain")
+            if scope_domain and example_domain and example_domain != scope_domain:
+                continue
+            task = {
+                "goal": example.get("goal") or "",
+                "domain": example_domain or scope_domain,
+            }
+            if not str(task["goal"]).strip() or example.get("label") != "pass":
+                continue
+            selected = example.get("plan") if isinstance(example.get("plan"), dict) else {}
+            selected_ids = _ability_id_set(selected.get("abilities") or [])
+            if not selected_ids:
+                continue
+            hybrid_total += 1
+            is_single = len(selected_ids) == 1
+            if is_single:
+                hybrid_single += 1
+            else:
+                hybrid_multi += 1
+            event_id = example.get("event_id")
+            loo_templates = [
+                template
+                for template in all_templates
+                if template.get("row_index") != row_index
+                and not (event_id is not None and template.get("event_id") == event_id)
+            ]
+            report = generate_candidates(
+                task,
+                abilities,
+                top_k=top_k,
+                domain=task["domain"],
+                ability_ids=scope_ids,
+                templates=loo_templates,
+                sources=resolved_history_sources,
+                min_template_score=min_template_score,
+                graph_seeds=graph_seeds,
+            )
+            generated = report["candidates"]
+            hybrid_generated_counts.append(len(generated))
+            if not generated:
+                hybrid_empty_reasons[str(report.get("empty_reason") or "unknown")] += 1
+            hit_any = False
+            for k in ks_sorted:
+                matches = [
+                    candidate
+                    for candidate in generated[:k]
+                    if _ability_id_set(candidate.get("abilities") or []) == selected_ids
+                ]
+                if matches:
+                    hybrid_hits[k] += 1
+                    hit_any = True
+                    if is_single:
+                        hybrid_single_hits[k] += 1
+                    else:
+                        hybrid_multi_hits[k] += 1
+                for source in resolved_history_sources:
+                    if any(candidate.get("generation_source") == source for candidate in matches):
+                        hybrid_source_hits[source][k] += 1
+            if not hit_any and len(hybrid_misses) < 20:
+                hybrid_misses.append(
+                    {
+                        "event_id": event_id,
+                        "domain": example_domain,
+                        "selected_abilities": sorted(selected_ids),
+                        "generated_top": [
+                            {
+                                "plan_id": c.get("plan_id"),
+                                "abilities": c.get("abilities"),
+                                "generation_source": c.get("generation_source"),
+                            }
+                            for c in generated[:5]
+                        ],
+                        "empty_reason": report.get("empty_reason"),
+                        "source_empty_reasons": report.get("source_empty_reasons"),
+                    }
+                )
+
+        def _ratio(numerator: Counter[int], denominator: int, k: int) -> float | None:
+            if denominator == 0:
+                return None
+            return round(numerator.get(k, 0) / denominator, 6)
+
+        history_section = {
+            "enabled": True,
+            "leave_one_out": True,
+            "sources": list(resolved_history_sources),
+            "pass_templates": len(all_templates),
+            "pass_plans_evaluated": hybrid_total,
+            "pass_plan_shape": {"single_ability": hybrid_single, "multi_ability": hybrid_multi},
+            "coverage": {
+                "examples_with_candidates": sum(1 for count in hybrid_generated_counts if count > 0),
+                "rate": (
+                    round(sum(1 for count in hybrid_generated_counts if count > 0) / len(hybrid_generated_counts), 6)
+                    if hybrid_generated_counts
+                    else None
+                ),
+                "average_candidate_count": (
+                    round(sum(hybrid_generated_counts) / len(hybrid_generated_counts), 3)
+                    if hybrid_generated_counts
+                    else None
+                ),
+                "empty_reason_counts": dict(sorted(hybrid_empty_reasons.items())),
+            },
+            "selected_plan_recall_at_k": {
+                str(k): _ratio(hybrid_hits, hybrid_total, k) for k in ks_sorted
+            },
+            "single_ability_recall_at_k": {
+                str(k): _ratio(hybrid_single_hits, hybrid_single, k) for k in ks_sorted
+            },
+            "multi_ability_recall_at_k": {
+                str(k): _ratio(hybrid_multi_hits, hybrid_multi, k) for k in ks_sorted
+            },
+            "hit_by_source_at_k": {
+                source: {str(k): hybrid_source_hits[source].get(k, 0) for k in ks_sorted}
+                for source in resolved_history_sources
+            },
+            "misses_sample": hybrid_misses,
+            "caveat": (
+                "Leave-one-out replay on pass rows in this dataset: each example's templates come from the other "
+                "pass rows, so this is in-distribution historical replay, not oracle recall or online evidence."
+            ),
+        }
+
     return {
         "schema": "task_plan_candidate_eval/1",
         "created_at": _now_iso(),
@@ -650,9 +1245,10 @@ def evaluate_candidate_generator(
         "pass_plan_shape": {
             "single_ability": pass_single_ability,
             "multi_ability": pass_multi_ability,
-            "multi_ability_note": "single-Ability rule generator cannot represent multi-Ability plans; excluded from recall denominator",
+            "multi_ability_note": "single-Ability rule generator cannot represent multi-Ability plans; excluded from rule recall denominator",
         },
         "selected_plan_recall_at_k": {str(k): recall(k) for k in ks_sorted},
+        "history_sources": history_section,
         "misses_sample": misses,
         "caveat": "Observed selected-plan recall proxy, not oracle recall; version pins ignored; only the logged plan has an observed outcome.",
     }
@@ -673,5 +1269,29 @@ def render_candidate_eval_markdown(report: dict[str, Any]) -> str:
     ]
     for k, value in report.get("selected_plan_recall_at_k", {}).items():
         lines.append(f"| {k} | {value if value is not None else 'N/A'} |")
+    history = report.get("history_sources") or {}
+    if history.get("enabled"):
+        lines += [
+            "",
+            "## 含历史来源（leave-one-out 回放）",
+            "",
+            f"- 来源：{', '.join(history.get('sources') or [])}；pass 模板数：{history.get('pass_templates')}；评估 pass 方案：{history.get('pass_plans_evaluated')}（单能力 {history.get('pass_plan_shape', {}).get('single_ability')} / 多能力 {history.get('pass_plan_shape', {}).get('multi_ability')}）",
+            f"- 覆盖率：{history.get('coverage', {}).get('rate')}；平均候选数：{history.get('coverage', {}).get('average_candidate_count')}",
+            "",
+            "| K | 全部 pass 方案 recall@K | 单能力 | 多能力 | 规则命中 | 模板命中 | 图搜索命中 |",
+            "|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        source_hits = history.get("hit_by_source_at_k") or {}
+        for k, value in (history.get("selected_plan_recall_at_k") or {}).items():
+            single = (history.get("single_ability_recall_at_k") or {}).get(k)
+            multi = (history.get("multi_ability_recall_at_k") or {}).get(k)
+            rule_hit = (source_hits.get("rule") or {}).get(k, 0)
+            template_hit = (source_hits.get("template") or {}).get(k, 0)
+            graph_hit = (source_hits.get("graph_search") or {}).get(k, 0)
+            lines.append(
+                f"| {k} | {value if value is not None else 'N/A'} | {single if single is not None else 'N/A'} | "
+                f"{multi if multi is not None else 'N/A'} | {rule_hit} | {template_hit} | {graph_hit} |"
+            )
+        lines += ["", f"> {history.get('caveat')}"]
     lines += ["", f"> {report.get('caveat')}", ""]
     return "\n".join(lines)

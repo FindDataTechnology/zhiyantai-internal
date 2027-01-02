@@ -10,6 +10,7 @@ from src.bench.model_flywheel.plan_candidates import (
     generate_candidates,
     load_abilities,
     plan_hash_for,
+    render_candidate_eval_markdown,
 )
 from src.bench.model_flywheel.task_plan import validate_decision_snapshot
 
@@ -341,3 +342,153 @@ def test_catalog_json_source_supports_live_rows(tmp_path):
     assert report["catalog"]["ability_count"] == 1
     assert report["ranked"][0]["ability_id"] == "contract-review"
     assert report["ranked"][0]["version"] == "1.2.0"
+
+
+def test_template_and_graph_sources_generate_multi_ability_candidates(tmp_path):
+    _catalog(tmp_path)
+    history = tmp_path / "history.jsonl"
+    history.write_text(
+        "\n".join(
+            json.dumps(row, ensure_ascii=False)
+            for row in [
+                {
+                    "event_id": "h1",
+                    "domain": "law-workbench",
+                    "goal": "审查采购合同付款与违约条款",
+                    "label": "pass",
+                    "plan": {"abilities": ["contract-review@1.0.0"]},
+                },
+                {
+                    "event_id": "h2",
+                    "domain": "law-workbench",
+                    "goal": "审查采购合同的付款违约并检索相似裁判文书",
+                    "label": "pass",
+                    "plan": {
+                        "abilities": ["contract-review@1.0.0", "case-lookup@1.0.0"],
+                    },
+                },
+                {
+                    "event_id": "h3",
+                    "domain": "law-workbench",
+                    "goal": "采购合同付款违约审查并检索类案",
+                    "label": "pass",
+                    "plan": {"abilities": ["contract-review@1.0.0", "case-lookup@1.0.0"]},
+                },
+                {
+                    "event_id": "h4",
+                    "domain": "law-workbench",
+                    "goal": "审查采购合同条款",
+                    "label": "fail",
+                    "plan": {"abilities": ["contract-review@1.0.0"]},
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    report = generate_candidate_report(
+        {"goal": "请审查采购合同的付款与违约条款并检索相似类案"},
+        [tmp_path],
+        domain="law-workbench",
+        top_k=6,
+        history_examples=history,
+    )
+    assert report["catalog"]["sources"] == ["rule", "template", "graph_search"]
+    assert report["catalog"]["history"]["pass_templates"] == 3
+    assert report["catalog"]["embedding_used"] is False
+    sources = {c["generation_source"] for c in report["candidates"]}
+    assert "rule" in sources
+    assert "template" in sources
+    assert "graph_search" in sources
+    template_candidates = [c for c in report["candidates"] if c["generation_source"] == "template"]
+    assert any(len(c["abilities"]) == 2 for c in template_candidates)
+    assert all(c["plan_hash"].startswith("sha256:") for c in report["candidates"])
+    graph_candidates = [c for c in report["candidates"] if c["generation_source"] == "graph_search"]
+    assert graph_candidates and all(c["edges"] for c in graph_candidates)
+    assert set(report["source_counts"]) == {"rule", "template", "graph_search"}
+
+
+def test_history_sources_without_history_are_empty_not_fabricated(tmp_path):
+    _catalog(tmp_path)
+    report = generate_candidate_report(
+        {"goal": "审查采购合同付款条款"},
+        [tmp_path],
+        domain="law-workbench",
+        sources=("template", "graph_search"),
+    )
+    assert report["candidates"] == []
+    assert report["empty_reason"] == "no_candidates_from_enabled_sources"
+    assert report["source_empty_reasons"] == {"template": "no_templates", "graph_search": "no_templates"}
+    assert report["source_counts"] == {"template": 0, "graph_search": 0}
+
+
+def test_evaluation_leave_one_out_does_not_reuse_own_template(tmp_path):
+    _catalog(tmp_path)
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    examples_path = dataset / "plan_examples.jsonl"
+    single_row = {
+        "event_id": "e1",
+        "domain": "law-workbench",
+        "goal": "审查采购合同并检索相似裁判文书",
+        "label": "pass",
+        "plan": {"abilities": ["contract-review@1.0.0", "case-lookup@1.0.0"]},
+    }
+    examples_path.write_text(json.dumps(single_row, ensure_ascii=False) + "\n", encoding="utf-8")
+    alone = evaluate_candidate_generator(dataset, [tmp_path], top_k=5, ks=(1, 5))
+    assert alone["history_sources"]["pass_templates"] == 1
+    assert alone["history_sources"]["leave_one_out"] is True
+    # With only one pass row, leave-one-out removes its own template; rule-only
+    # cannot represent the two-Ability plan, so multi recall must be zero.
+    assert alone["history_sources"]["multi_ability_recall_at_k"]["5"] == 0.0
+
+    second_row = {
+        "event_id": "e2",
+        "domain": "law-workbench",
+        "goal": "请审查采购合同付款条款并检索类似裁判文书",
+        "label": "pass",
+        "plan": {"abilities": ["contract-review@1.0.0", "case-lookup@1.0.0"]},
+    }
+    examples_path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in [single_row, second_row]) + "\n",
+        encoding="utf-8",
+    )
+    paired = evaluate_candidate_generator(dataset, [tmp_path], top_k=5, ks=(1, 5))
+    assert paired["history_sources"]["pass_plans_evaluated"] == 2
+    assert paired["history_sources"]["multi_ability_recall_at_k"]["5"] == 1.0
+    assert paired["history_sources"]["hit_by_source_at_k"]["template"]["5"] >= 1
+    assert "含历史来源" in render_candidate_eval_markdown({"ok": True, **paired})
+
+
+def test_candidate_cli_with_history_examples(tmp_path):
+    _catalog(tmp_path / "catalog")
+    history = tmp_path / "history.jsonl"
+    history.write_text(json.dumps({
+        "event_id": "h1",
+        "domain": "law-workbench",
+        "goal": "审查采购合同付款违约条款",
+        "label": "pass",
+        "plan": {"abilities": ["contract-review@1.0.0"]},
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = tmp_path / "report.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "plan_candidates.py"),
+            "--abilities-dir", str(tmp_path / "catalog"),
+            "--history-examples", str(history),
+            "--goal", "审查采购合同违约条款",
+            "--domain", "law-workbench",
+            "--top-k", "4",
+            "--out", str(out),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    summary = json.loads(proc.stdout)
+    assert summary["ok"] is True
+    assert summary["sources"] == ["rule", "template", "graph_search"]
+    assert set(summary["source_counts"]) == {"rule", "template", "graph_search"}
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["catalog"]["history"]["pass_templates"] == 1
