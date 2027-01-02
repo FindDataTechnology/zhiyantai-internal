@@ -1,25 +1,25 @@
 # Ability Inventory & Catalog v0.1-draft
 
 - schema: `facet.ability-inventory/1`
-- catalog_digest: `9da0461ee1505bb4183db298639edfd98dbd01268e19b1168ed1eacd2f922ea9`
-- generated_at: `2027-01-02T04:30:00Z`
-- source: `FindDataTechnology/platform` @ `9b46db9f6a`
+- catalog_digest: `086b9640403068ec0c624b93d0be008def688ed689f0ae2156819c7503be5d08`
+- generated_at: `2027-01-02T04:44:39Z`
+- source: `FindDataTechnology/platform` @ `57bdab7833`
 
 ## Summary
 
-- manifests: **64**
+- manifests: **104**
 - domains.json abilityCatalog entries: **73**
-- catalog-only (no manifest): **40**
+- catalog-only (no manifest): **0**
 - known abilities (manifest ∪ catalog): **104**
 - deprecated: **2**
-- draft: **27**
-- published_candidate: **35**
+- draft: **7**
+- published_candidate: **95**
 
 ### Contract policy
 
-- owner: manifest **36**, domain-registry fallback **28**, missing **0**
-- permissions: explicit non-empty **23**, explicit empty `[]` **41**, missing **0**
-- verification tiers: deterministic **27**, manual **16**, unknown **21**
+- owner: manifest **76**, domain-registry fallback **28**, missing **0**
+- permissions: explicit non-empty **23**, explicit empty `[]` **81**, missing **0**
+- verification tiers: deterministic **27**, manual **76**, unknown **1**
 - owner review: required **7** (approved **0**)
 
 ### Domains
@@ -28,33 +28,30 @@
 |---|---:|---|
 | bench | 1 | finddata/bench |
 | commercial-analysis | 4 | finddata/commercial-analysis |
-| commitment-market | 1 | finddata/commitment-market |
-| data-ontology | 1 | finddata/data-ontology |
+| commitment-market | 2 | finddata/commitment-market |
+| data-ontology | 2 | finddata/data-ontology |
 | ecommerce | 1 | finddata/ecommerce |
-| education | 2 | finddata/education |
+| education | 3 | finddata/education |
 | erp | 2 | finddata/erp |
-| facet | 5 | finddata/facet |
+| facet | 18 | finddata/facet |
 | fd-pages | 1 | finddata/fd-pages |
-| gov-politics | 1 | finddata/gov-politics |
-| investment-research | 5 | finddata/investment-research |
+| gov-politics | 2 | finddata/gov-politics |
+| investment-research | 15 | finddata/investment-research |
 | law-workbench | 5 | finddata/law-workbench |
-| marketing | 1 | finddata/marketing |
+| marketing | 5 | finddata/marketing |
 | model-training | 10 | finddata/model-training |
 | platform | 2 | finddata/platform |
-| securities-trading | 3 | finddata/securities-trading |
-| serious-social | 7 | finddata/serious-social |
+| securities-trading | 5 | finddata/securities-trading |
+| serious-social | 9 | finddata/serious-social |
 | serious-text | 9 | finddata/serious-text |
-| video-creation | 1 | finddata/video-creation |
-| wanxing | 1 | finddata/wanxing |
-| yizuo-platform | 1 | finddata/yizuo-platform |
+| video-creation | 4 | finddata/video-creation |
+| wanxing | 2 | finddata/wanxing |
+| yizuo-platform | 2 | finddata/yizuo-platform |
 
 ### Missing reasons
 
 | reason | count |
 |---|---:|
-| missing_input_contract | 1 |
-| missing_output_contract | 1 |
-| missing_verifier | 20 |
 | owner_review_required | 7 |
 
 ## Abilities
@@ -62,35 +59,66 @@
 | id | domain | version | effective owner | verification | status | missing / notes |
 |---|---|---|---|---|---|---|
 | bench-eval-query | bench | 1.1.0 | finddata/bench | deterministic | published_candidate | — |
-| commercial-analysis-company | commercial-analysis | 1.1.0 | finddata/commercial-analysis | manual | published_candidate | — |
+| commercial-analysis-company | commercial-analysis | 1.1.1 | finddata/commercial-analysis | manual | published_candidate | — |
 | commercial-analysis-pilot | commercial-analysis | 0.2.0 | finddata/commercial-analysis | manual | deprecated | deprecated |
-| commercial-analysis-research | commercial-analysis | 1.1.0 | finddata/commercial-analysis | manual | published_candidate | — |
-| commercial-analysis-store | commercial-analysis | 1.1.0 | finddata/commercial-analysis | manual | published_candidate | — |
+| commercial-analysis-research | commercial-analysis | 1.1.1 | finddata/commercial-analysis | manual | published_candidate | — |
+| commercial-analysis-store | commercial-analysis | 1.1.1 | finddata/commercial-analysis | manual | published_candidate | — |
 | commitment-contract | commitment-market | 1.1.0 | finddata/commitment-market | deterministic | published_candidate | — |
+| independent-verdict | commitment-market | 1.0.1 | finddata/commitment-market | manual | published_candidate | — |
+| legal-kg-citation-trace | data-ontology | 1.0.1 | finddata/data-ontology | manual | published_candidate | — |
 | ontology-entity-query | data-ontology | 1.1.0 | finddata/data-ontology | deterministic | published_candidate | — |
 | ecommerce-storefront-catalog | ecommerce | 1.1.0 | finddata/ecommerce | deterministic | published_candidate | — |
-| learning-coach | education | 1.0.1 | finddata/education | unknown | draft | missing_verifier |
+| edu-catalog-watch | education | 1.0.1 | finddata/education | manual | published_candidate | — |
+| learning-coach | education | 1.0.2 | finddata/education | manual | published_candidate | — |
 | lesson-preparation | education | 1.1.0 | finddata/education | deterministic | published_candidate | — |
 | erp-ledger-core | erp | 1.1.0 | finddata/erp | deterministic | published_candidate | — |
 | warehouse-count | erp | 1.1.0 | finddata/erp | deterministic | published_candidate | — |
 | browser-control | facet | 1.0.0 | finddata/facet | deterministic | draft | owner_review_required |
-| connector | facet | 1.1.0 | finddata/facet | manual | draft | owner_review_required |
+| connector | facet | 1.1.1 | finddata/facet | manual | draft | owner_review_required |
+| facet-artifact-ledger | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-ciyuan-hub | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-connector-hub | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-gateway-operations | facet | 1.0.1 | finddata/facet | manual | published_candidate | — |
+| facet-knowledge-base | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-memory-store | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-pack-acceptance | facet | 1.0.1 | finddata/facet | manual | published_candidate | — |
+| facet-pack-forge | facet | 1.0.1 | finddata/facet | manual | published_candidate | — |
+| facet-pack-recommend | facet | 1.0.1 | finddata/facet | manual | published_candidate | — |
+| facet-rbac-console | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-registry-catalog | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-runtime-observability | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
+| facet-tide-sprint | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | fleet-forging | facet | 1.1.0 | finddata/facet | deterministic | published_candidate | — |
 | market-supply | facet | 1.1.1 | finddata/facet | deterministic | draft | owner_review_required |
 | pack.distribute | facet | 1.5.0 | finddata/facet | deterministic | draft | owner_review_required |
-| site-publishing | fd-pages | 1.1.0 | finddata/fd-pages | unknown | draft | missing_verifier, owner_review_required |
+| site-publishing | fd-pages | 1.1.1 | finddata/fd-pages | manual | draft | owner_review_required |
 | policy-transmission-analysis | gov-politics | 1.1.0 | finddata/gov-politics | deterministic | published_candidate | — |
-| artifact-building | investment-research | 1.1.0 | finddata/investment-research | unknown | draft | missing_verifier |
-| corporate-investment-advice | investment-research | 1.0.1 | finddata/investment-research | unknown | draft | missing_verifier |
+| source-readiness-monitoring | gov-politics | 1.0.1 | finddata/gov-politics | manual | published_candidate | — |
+| artifact-building | investment-research | 1.1.1 | finddata/investment-research | manual | published_candidate | — |
+| corporate-investment-advice | investment-research | 1.0.2 | finddata/investment-research | manual | published_candidate | — |
+| data-source-discovery | investment-research | 1.0.0 | finddata/investment-research | manual | published_candidate | — |
+| data-stewardship | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| event-and-expectation-tracking | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
 | industry-chain-analysis | investment-research | 1.1.0 | finddata/investment-research | deterministic | published_candidate | — |
-| macro-region-analysis | investment-research | 1.0.1 | finddata/investment-research | unknown | draft | missing_verifier |
-| store-business-checkup | investment-research | 1.0.1 | finddata/investment-research | unknown | draft | missing_verifier |
-| batch-review | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
-| deliverable-export | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
+| info-source-dashboard | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| investment-committee-workflow | investment-research | 1.0.0 | finddata/investment-research | manual | published_candidate | — |
+| macro-region-analysis | investment-research | 1.0.2 | finddata/investment-research | manual | published_candidate | — |
+| options-research | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| portfolio-risk-management | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| quant-strategy-and-rotation | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| report-breakdown | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| sentiment-analysis | investment-research | 1.0.1 | finddata/investment-research | manual | published_candidate | — |
+| store-business-checkup | investment-research | 1.0.2 | finddata/investment-research | manual | published_candidate | — |
+| batch-review | law-workbench | 1.0.2 | finddata/law-workbench | manual | published_candidate | — |
+| deliverable-export | law-workbench | 1.0.2 | finddata/law-workbench | manual | published_candidate | — |
 | matter-workspace | law-workbench | 1.1.0 | finddata/law-workbench | deterministic | published_candidate | — |
-| review-table-provenance | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
-| vertical-packs | law-workbench | 1.0.1 | finddata/law-workbench | unknown | draft | missing_verifier |
+| review-table-provenance | law-workbench | 1.0.2 | finddata/law-workbench | manual | published_candidate | — |
+| vertical-packs | law-workbench | 1.0.2 | finddata/law-workbench | manual | published_candidate | — |
+| content-production-team | marketing | 1.0.0 | finddata/marketing | manual | published_candidate | — |
+| content-studio-artifacts | marketing | 1.0.0 | finddata/marketing | manual | published_candidate | — |
+| marketing-landing-catalog | marketing | 1.0.1 | finddata/marketing | manual | published_candidate | — |
 | marketing-signal-watch | marketing | 1.1.0 | finddata/marketing | deterministic | published_candidate | — |
+| website-content-team | marketing | 1.0.0 | finddata/marketing | manual | published_candidate | — |
 | model-training-adapter-consumption | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-adapter-registry | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-data-export | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
@@ -102,74 +130,38 @@
 | model-training-loop-api | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-package | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | chat | platform | 1.1.1 | finddata/platform | deterministic | published_candidate | — |
-| file-preview | platform | 1.1.0 | finddata/fd-knowledge | manual | published_candidate | — |
+| file-preview | platform | 1.1.1 | finddata/fd-knowledge | manual | published_candidate | — |
 | paper-trading-conversation | securities-trading | 1.1.0 | finddata/securities-trading | deterministic | published_candidate | — |
-| paper-trading-core | securities-trading | 1.0.0 | finddata/securities-trading | unknown | draft | missing_verifier |
-| quant-compute-core | securities-trading | 1.0.0 | finddata/securities-trading | unknown | draft | missing_verifier |
-| intro-corpus | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
-| live-stage | serious-social | 1.0.1 | finddata/serious-social | deterministic | draft | missing_input_contract, missing_output_contract |
+| paper-trading-core | securities-trading | 1.0.1 | finddata/securities-trading | manual | published_candidate | — |
+| paper-trading-market-inspection | securities-trading | 1.0.1 | finddata/securities-trading | manual | published_candidate | — |
+| paper-trading-strategy | securities-trading | 1.0.1 | finddata/securities-trading | manual | published_candidate | — |
+| quant-compute-core | securities-trading | 1.0.1 | finddata/securities-trading | manual | published_candidate | — |
+| intro-corpus | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
+| live-stage | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
 | meeting | serious-social | 1.1.1 | finddata/serious-social | deterministic | draft | owner_review_required |
-| meeting-presence | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
-| meeting-stt | serious-social | 2.0.1 | finddata/serious-social | unknown | deprecated | deprecated |
-| stage-present | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
-| voice-tts | serious-social | 1.0.1 | finddata/serious-social | deterministic | published_candidate | — |
-| civil-litigation | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
-| contract-review | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
-| criminal-defense | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
-| labor-compensation | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
-| legal-research | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
-| legal-selfhelp | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| meeting-presence | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
+| meeting-stt | serious-social | 2.0.2 | finddata/serious-social | unknown | deprecated | deprecated |
+| stage-present | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
+| voice-tts | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
+| zhiyu-bridge-guest | serious-social | 1.0.1 | finddata/serious-social | manual | published_candidate | — |
+| zhiyu-coattend-room | serious-social | 1.0.1 | finddata/serious-social | manual | published_candidate | — |
+| civil-litigation | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| contract-review | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| criminal-defense | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| labor-compensation | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| legal-research | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| legal-selfhelp | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
 | literature-evidence-search | serious-text | 1.1.0 | finddata/serious-text | deterministic | published_candidate | — |
-| litigation-docs | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
-| policy-interpretation | serious-text | 1.1.1 | finddata/serious-text | unknown | draft | missing_verifier |
+| litigation-docs | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| policy-interpretation | serious-text | 1.1.2 | finddata/serious-text | manual | published_candidate | — |
+| local-content-publishing | video-creation | 1.0.1 | finddata/video-creation | manual | published_candidate | — |
+| marketing-collateral | video-creation | 1.0.1 | finddata/video-creation | manual | published_candidate | — |
+| video-content-team | video-creation | 1.0.0 | finddata/video-creation | manual | published_candidate | — |
 | video-production | video-creation | 1.1.0 | finddata/video-creation | deterministic | published_candidate | — |
+| wanxing-control-plane | wanxing | 1.0.1 | finddata/wanxing | manual | published_candidate | — |
 | wanxing-declare-run | wanxing | 1.1.0 | finddata/wanxing | deterministic | published_candidate | — |
+| base-story-acceptance | yizuo-platform | 1.0.1 | finddata/yizuo-platform | manual | published_candidate | — |
 | base-workspace-assembly | yizuo-platform | 1.1.0 | finddata/yizuo-platform | deterministic | published_candidate | — |
-
-## Catalog-only ability entries (no ability/1 manifest)
-
-| id | label | pack_id | skills |
-|---|---|---|---:|
-| base-story-acceptance | 故事验收与蓝图共创 | L7xkQ1zHY5XnMHdtw9Dcgg | 2 |
-| content-production-team | 内容制作与出片 | cgLRGMCCVtxhUh0Xyp1hMg | 10 |
-| content-studio-artifacts | 内容创作与视觉产物 | vG9ZfKRpcpm7cPAg9wxZhw | 13 |
-| data-source-discovery | 数据源发现与自助采集 | jjTwg8Tzl3zs9qwMDaezdA | 3 |
-| data-stewardship | 数据治理与修正 | 50Tp176hW0HYTTWXZbarKA | 1 |
-| edu-catalog-watch | 许可目录盯梢 | FOiQib_-akGSs2Z7A6ptSQ | 1 |
-| event-and-expectation-tracking | 事件与预期差跟踪 | _FN7pti9TH5JMg3YnQut0w | 12 |
-| facet-artifact-ledger | 产出物台账 | — | 0 |
-| facet-ciyuan-hub | 词元通道 | — | 0 |
-| facet-connector-hub | 连接器中枢 | — | 0 |
-| facet-gateway-operations | FACET 网关目录运维 | 0RdQE184anPUaMhIvFwndA | 1 |
-| facet-knowledge-base | 知识库 | — | 0 |
-| facet-memory-store | 永忆记忆 | — | 0 |
-| facet-pack-acceptance | 功能集发布后验收 | 0RdQE184anPUaMhIvFwndA | 1 |
-| facet-pack-forge | 功能集铸造与合规改编 | 0RdQE184anPUaMhIvFwndA | 3 |
-| facet-pack-recommend | 功能集推荐与概念解释 | 0RdQE184anPUaMhIvFwndA | 3 |
-| facet-rbac-console | 权限与决策 | — | 0 |
-| facet-registry-catalog | 注册目录 | — | 0 |
-| facet-runtime-observability | 运行时观测 | — | 0 |
-| facet-tide-sprint | 潮汐冲刺 | — | 0 |
-| independent-verdict | 独立裁决 | lQMUm4COSGNONDeAnOZ3ig | 1 |
-| info-source-dashboard | 信息源与数据看板 | 50Tp176hW0HYTTWXZbarKA | 15 |
-| investment-committee-workflow | 投研晨会与决策记录 | YMSt-hRNiNWXrlLYC8PSiA | 3 |
-| legal-kg-citation-trace | 法律 KG 引证追溯 | 8b7pwPfqEjyXk4VkzZAvfQ | 1 |
-| local-content-publishing | 本地内容发布 | Zlq2Nry7UxydjLuML14SYQ | 4 |
-| marketing-collateral | 宣传物料制作 | Zlq2Nry7UxydjLuML14SYQ | 1 |
-| marketing-landing-catalog | 落地页与实体目录 | eAsx-RYwIdUGWG2Pufz0dA | 1 |
-| options-research | 期权研究与定价 | _FN7pti9TH5JMg3YnQut0w | 2 |
-| paper-trading-market-inspection | 行情覆盖检查 | DydB2cal-M9l91IMJYHshA | 1 |
-| paper-trading-strategy | 策略与回测 | DydB2cal-M9l91IMJYHshA | 1 |
-| portfolio-risk-management | 组合风险与再平衡 | aMdkHzCbsc3fPsYiqMDUOA | 4 |
-| quant-strategy-and-rotation | 策略、因子与轮动 | _FN7pti9TH5JMg3YnQut0w | 12 |
-| report-breakdown | 研报与公告拆解 | egaYyOaZVTf0FWlLvaGAQA | 1 |
-| sentiment-analysis | 公告舆情审读与跟踪 | aMdkHzCbsc3fPsYiqMDUOA | 3 |
-| source-readiness-monitoring | 政务源水位与异常监测 | 1HbpcL4LaB-csKpUQgN2Ew | 2 |
-| video-content-team | 视频内容团队制作与审核 | C6OQ8iJdICGH9dC9uBv0EQ | 6 |
-| wanxing-control-plane | 线上运行控制平面 | z63scmeO7gW0JqkCDaxh8A | 1 |
-| website-content-team | 官网内容生产与口径 | LjTJZWqSr2AOX7WEFTVlpg | 6 |
-| zhiyu-bridge-guest | IM 桥与访客席位 | UMS1dhAD6eeFe4HEkZf9kQ | 2 |
-| zhiyu-coattend-room | 同场分身会议室 | UMS1dhAD6eeFe4HEkZf9kQ | 1 |
 
 ## Consumer references
 

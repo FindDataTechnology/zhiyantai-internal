@@ -187,46 +187,47 @@ draft → contract_validated → smoke_tested → published → deprecated
 
 **可量化的验收指标**：每个 Ability 至少有独立调用次数、p50/p95 延迟、成本、成功率、失败类型分布；对同域兄弟 Ability 观测选择混淆率；候选生成器对该 Ability 的 `oracle recall@K`；以及是否足以支撑训练/评估的最小样本。能力拆分调整后要在固定真实样本集上重算这些指标，不能只看 manifest 更整齐。
 
-## 12. v0.1-draft 盘点结果与契约政策（2027-01-02，platform@9b46db9f6a）
+## 12. v0.1-draft 盘点结果与契约政策（2027-01-02，platform@57bdab7833）
 
-只读盘点工具 `scripts/ability_inventory.py` 合并三类目录来源（`abilities/**/*.json`、`docs/ability-portfolio/ability-manifests/*.ability.json`、`web/public/domains.json#abilityCatalog`）并读取契约政策：
+只读盘点工具 `scripts/ability_inventory.py` 合并三类目录来源（`abilities/**/*.json`、`docs/ability-portfolio/ability-manifests/*.ability.json`、`web/public/domains.json#abilityCatalog`），并由 `scripts/backfill_ability_manifests.py` 从 live registry / public pack skills / board-ops 声明补齐 catalog-only 条目：
 
 - `abilities/domain-owners.json`（`ability-domain-owners/1`）：21 个 domain 的责任团队注册表；Ability 级 `owner` 保留为可选覆盖，平台解析器 `lib/ability-owner-registry.js` 规则为 `manifest.owner > domain registry > null`。
-- `docs/ability-portfolio/ability-contract-policy.json`（`facet.ability-contract-policy/1`）：权限显式化规则与高风险人工审名单。
-- `reports/2027-01-02-ability-inventory.json` / `.md`（`catalog_digest=9da0461ee1505bb4183db298639edfd98dbd01268e19b1168ed1eacd2f922ea9`）
-- `reports/2027-01-02-ability-catalog-reconciliation.json` / `.md`（三边对账：manifest × catalog × 线上 `/api/abilities/<id>`）
+- `docs/ability-portfolio/ability-contract-policy.json`（`facet.ability-contract-policy/1`）：权限显式化规则与高风险人工审名单；审核清单见 `docs/ability-portfolio/high-risk-owner-review-checklist.md`。
+- `reports/2027-01-02-ability-inventory.json` / `.md`（`catalog_digest=086b9640403068ec0c624b93d0be008def688ed689f0ae2156819c7503be5d08`）
+- `reports/2027-01-02-ability-catalog-reconciliation.json` / `.md`（三边对账：manifest × catalog × 线上 `/api/abilities/<id>`；回填后 catalog-only **0**）
+- `reports/2027-01-02-ability-manifest-backfill.json` / `.md`（回填审计：40 个新增 manifest 的来源、版本、policy bump 与 25 个既有 manifest 的 policy 归一化）
 
 **盘点结果：**
 
-- `ability/1` manifest **64** 个（`abilities/` + portfolio 补充，覆盖 **21** 个 domain）；
-- 状态：**35** `published_candidate`、**27** `draft`、**2** `deprecated`。候选数上升是因为 `permissions: []` 现在按“显式声明无权限”处理，且 owner 由 domain registry 补齐；不再把空权限列表或未重复写 owner 当成缺口；
-- owner：manifest 显式 **36**、domain registry 兜底 **28**、缺失 **0**、无主 domain **0**；
-- permissions：显式非空 **23**、显式空列表 **41**、缺失 **0**；
-- verifier：`deterministic` **27**、`manual` **16**、`unknown` **21**；显式 `verification_policy` 10 个（`model-training-*` 样板，`tier=manual`，`allowed_label_sources=[human, ai_reviewer]`，`deterministic_gold=false`），legacy `verifier_refs` 33 个，未知 21 个；
-- 缺口（按原因计数，可叠加）：`missing_verifier` 20、`owner_review_required` 7（`browser-control`、`connector`、`meeting`、`model-training-job`、`pack.distribute`、`site-publishing`、`market-supply`）、`missing_input_contract`/`missing_output_contract` 各 1；`missing_owner`/`missing_permissions` 已清零；
-- `domains.json` catalog **73** 个条目，与 manifest 重叠 33 个、catalog-only **40** 个，已知 Ability ID 并集 **104**；`fleet-packs@2db51c2d` 的 `abilityRefs` 8 个 distinct ID 均可解析。
+- `ability/1` manifest **104** 个（`abilities/` + portfolio 补充，覆盖 **21** 个 domain）；11 个 portfolio 重复快照按 inventory 优先级忽略，不改写。
+- 状态：**95** `published_candidate`、**7** `draft`、**2** `deprecated`。7 个 draft 全部只剩 `owner_review_required`（高风险人工审），无其他字段缺口；
+- owner：manifest 显式 **76**、domain registry 兜底 **28**、缺失 **0**、无主 domain **0**；
+- permissions：显式非空 **23**、显式空列表 **81**、缺失 **0**；
+- verifier：`deterministic` **27**、`manual` **76**、`unknown` **1**（唯一 unknown 为已弃用的 `meeting-stt`）；来源：显式 `verification_policy` **75**、legacy `verifier_refs` **28**（含 27 个确定性 ref 与 1 个已弃用 criteria）、unknown 1；
+- 缺口（按原因计数）：**仅** `owner_review_required` 7（`browser-control`、`connector`、`meeting`、`model-training-job`、`pack.distribute`、`site-publishing`、`market-supply`）；`missing_owner`、`missing_permissions`、`missing_verifier`、`missing_input_contract`、`missing_output_contract` 全部清零；
+- `domains.json` catalog **73** 个条目全部有对应 manifest（catalog-only **0**），已知 Ability ID 并集 **104**；`fleet-packs@2db51c2d` 的 `abilityRefs` 8 个 distinct ID 全部可解析。
 
-**40 个 catalog-only 三边对账分类（不自动造空壳）：**
+**40 个 catalog-only 的处置结果（不造空壳）：**
 
-| 分类 | 数量 | 处理 |
+| 来源 | 数量 | 处置 |
 |---|---:|---|
-| `live_published_missing_manifest` | 25 | 线上 `/api/abilities/<id>` 实测 200 且 registry 返回 manifest；责任人回填 `ability/1` manifest（可优先从 live manifest 恢复） |
-| `catalog_only_with_pack_no_manifest` | 5 | 有 packId/skills 但线上 404、无 manifest；领域 owner 确认 pack 绑定后补 manifest 或标注候选 |
-| `stale_or_candidate_entry` | 8 | 无 pack/skills、线上 404、无消费引用；owner 确认后标 stale/candidate 或从 catalog 移除 |
-| `consumer_referenced_missing_manifest` | 2 | `content-studio-artifacts`、`facet-tide-sprint` 被 fleet pack `abilityRefs` 引用但线上 404/无 manifest；owner 补 manifest 或消费方移除引用 |
+| `live_registry_manifest` | 25 | 从线上 `/api/abilities/<id>` 的 `manifest` 恢复；附加显式 `verification_policy.tier=manual` 并 bump patch 版本 |
+| `catalog_plus_pack_skills` | 6 | `content-production-team`、`video-content-team`、`website-content-team`、`data-source-discovery`、`investment-committee-workflow`、`content-studio-artifacts`：从 `GET /api/packs/<packId>` 取真实 SKILL.md 原文生成 manifest |
+| `catalog_plus_board_ops` | 9 | 8 个 dashboard catalog 条目 + `facet-tide-sprint`：按 domains.json 的 `ops`/`surfaces`/`widgets`/`actions` 声明生成 manifest，实现对应 `lib/board-ops.js` |
+| 合计 | 40 | 0 skipped / 0 errors；随后 25 个既有非确定性 manifest（20 unknown + 5 legacy manual）补齐显式 manual policy 并 bump patch |
+
+另外补全 `abilities/live-stage/` 6 个关联 manifest 的 `description`（`live-stage` umbrella 另补 `contract.input/output/boundary`），版本抬 patch；platform 校验 115 个 ability/1 JSON（含 portfolio 重复快照）0 失败。
 
 **风险与后续：**
 
-1. 7 个高风险 ability 的 `owner_review_required` 必须由 domain owner 人工签字；在批准前不进入 auto。
-2. 16 个 legacy criteria-ref 已按 `manual` 处理；只能用 `human` 或 `ai_reviewer` 标签（AI 标签为 silver），不能算确定性真值。
-3. 21 个 `unknown`（缺 verifier 20 + 显式 unknown/policy 或边界）在补 verifier 或标 `manual/unknown` 前不能产生 gold labels。
-4. 25 个线上已发布但仓库缺 manifest 的条目是下一步最值得的安全回填项：从 live `/api/abilities/<id>` 的 `manifest` 恢复并核对 owner/permissions/verifier，而不是凭空新建。
-5. `content-studio-artifacts` / `facet-tide-sprint` 的消费引用与 catalog 不一致应作为 `coverage_gap` 挂起，直到 owner 给出 manifest 或消费方移除引用。
+1. 7 个高风险 ability 的 `owner_review_required` 必须由 domain owner 人工签字（见 `docs/ability-portfolio/high-risk-owner-review-checklist.md`）；在批准前不进入 auto，也不产生 `deterministic_gold`。
+2. `manual` 档只能用 `human` 或 `ai_reviewer` 标签（AI 标签为 silver），不能算确定性真值；`unknown`（已弃用 `meeting-stt`）不产生 gold labels。
+3. 线上 registry 仍可能停留在回填前的版本（如 25 个 live manifest 的仓库版本已 bump patch）；这些 manifest 已进仓库，但尚未按 paas-release 发布到线上，不能把仓库状态说成已上线。
 
 ## 13. 契约政策执行约定（2027-01-02 之后的稳定规则）
 
 - **Owner**：责任在 domain 级；新增/变更 domain 先更新 `abilities/domain-owners.json`，Ability 只在确需覆盖时写 `owner`。盘点统计无主 domain，不逐 Ability 制造 `missing_owner` 噪音。
 - **Permissions**：每个 Ability 必须有显式 `permissions` 数组；不需要权限写 `[]`。高风险 ability 由契约政策文件列名并要求领域 owner 人工审，未批准不进入 auto。
 - **Verification policy**：`deterministic | manual | unknown` 三档，建议在每个 manifest 的 `verification_policy` 明确声明；`manual`/`unknown` 不允许 `deterministic_gold=true`；训练数据构建必须尊重 `allowed_label_sources`。
-- **Catalog reconciliation**：manifest、`domains.json` catalog、线上 registry 三方不一致时由 `scripts/reconcile_ability_catalog.py` 分类出报告，不批量伪造空壳 manifest，不擅自删除条目。
+- **Catalog reconciliation**：manifest、`domains.json` catalog、线上 registry 三方不一致时由 `scripts/reconcile_ability_catalog.py` 分类出报告，不批量伪造空壳 manifest，不擅自删除条目；`scripts/backfill_ability_manifests.py` 可从 live manifest / public pack skills / board-ops 声明补齐，回填报告单独落盘可审计。
 - **Chat 采集**：`facet chat` 带 pack 时通过 `lib/chat-task-plan.js` 将 pack capability atoms 装配为 capability-set 并写入 `task_plan_event/1`（`source=facet.chat`）；无 pack/无能力原子/无 work store 时返回显式 `skipped` 原因（`no_pack`、`no_capability_atoms`、`no_work_store`），不伪造事件。

@@ -1,0 +1,649 @@
+{
+  "schema": "facet.ability-manifest-backfill/1",
+  "generated_at": "2027-01-02T04:41:52Z",
+  "api_base": "https://facet.finddatatech.cloud",
+  "applied": true,
+  "summary": {
+    "reconciliation_entries": 40,
+    "backfilled": 40,
+    "normalized_existing": 25,
+    "skipped": 0,
+    "errors": 0
+  },
+  "backfilled": [
+    {
+      "id": "content-production-team",
+      "classification": "catalog_only_with_pack_no_manifest",
+      "source": "catalog_plus_pack_skills",
+      "domain": "marketing",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 10,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/content-production-team.ability.json"
+    },
+    {
+      "id": "data-source-discovery",
+      "classification": "catalog_only_with_pack_no_manifest",
+      "source": "catalog_plus_pack_skills",
+      "domain": "investment-research",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 3,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/data-source-discovery.ability.json"
+    },
+    {
+      "id": "investment-committee-workflow",
+      "classification": "catalog_only_with_pack_no_manifest",
+      "source": "catalog_plus_pack_skills",
+      "domain": "investment-research",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 3,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/investment-committee-workflow.ability.json"
+    },
+    {
+      "id": "video-content-team",
+      "classification": "catalog_only_with_pack_no_manifest",
+      "source": "catalog_plus_pack_skills",
+      "domain": "video-creation",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 6,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/video-content-team.ability.json"
+    },
+    {
+      "id": "website-content-team",
+      "classification": "catalog_only_with_pack_no_manifest",
+      "source": "catalog_plus_pack_skills",
+      "domain": "marketing",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 6,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/website-content-team.ability.json"
+    },
+    {
+      "id": "content-studio-artifacts",
+      "classification": "consumer_referenced_missing_manifest",
+      "source": "catalog_plus_pack_skills",
+      "domain": "marketing",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 13,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/content-studio-artifacts.ability.json"
+    },
+    {
+      "id": "facet-tide-sprint",
+      "classification": "consumer_referenced_missing_manifest",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 3,
+      "file": "docs/ability-portfolio/ability-manifests/facet-tide-sprint.ability.json"
+    },
+    {
+      "id": "base-story-acceptance",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "yizuo-platform",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 2,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/base-story-acceptance.ability.json"
+    },
+    {
+      "id": "data-stewardship",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/data-stewardship.ability.json"
+    },
+    {
+      "id": "edu-catalog-watch",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "education",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/edu-catalog-watch.ability.json"
+    },
+    {
+      "id": "event-and-expectation-tracking",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 12,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/event-and-expectation-tracking.ability.json"
+    },
+    {
+      "id": "facet-gateway-operations",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "facet",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/facet-gateway-operations.ability.json"
+    },
+    {
+      "id": "facet-pack-acceptance",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "facet",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/facet-pack-acceptance.ability.json"
+    },
+    {
+      "id": "facet-pack-forge",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "facet",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 3,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/facet-pack-forge.ability.json"
+    },
+    {
+      "id": "facet-pack-recommend",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "facet",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 3,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/facet-pack-recommend.ability.json"
+    },
+    {
+      "id": "independent-verdict",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "commitment-market",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/independent-verdict.ability.json"
+    },
+    {
+      "id": "info-source-dashboard",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 15,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/info-source-dashboard.ability.json"
+    },
+    {
+      "id": "legal-kg-citation-trace",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "data-ontology",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/legal-kg-citation-trace.ability.json"
+    },
+    {
+      "id": "local-content-publishing",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "video-creation",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 4,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/local-content-publishing.ability.json"
+    },
+    {
+      "id": "marketing-collateral",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "video-creation",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/marketing-collateral.ability.json"
+    },
+    {
+      "id": "marketing-landing-catalog",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "marketing",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/marketing-landing-catalog.ability.json"
+    },
+    {
+      "id": "options-research",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 2,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/options-research.ability.json"
+    },
+    {
+      "id": "paper-trading-market-inspection",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "securities-trading",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/paper-trading-market-inspection.ability.json"
+    },
+    {
+      "id": "paper-trading-strategy",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "securities-trading",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/paper-trading-strategy.ability.json"
+    },
+    {
+      "id": "portfolio-risk-management",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 4,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/portfolio-risk-management.ability.json"
+    },
+    {
+      "id": "quant-strategy-and-rotation",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 12,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/quant-strategy-and-rotation.ability.json"
+    },
+    {
+      "id": "report-breakdown",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/report-breakdown.ability.json"
+    },
+    {
+      "id": "sentiment-analysis",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "investment-research",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 3,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/sentiment-analysis.ability.json"
+    },
+    {
+      "id": "source-readiness-monitoring",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "gov-politics",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 2,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/source-readiness-monitoring.ability.json"
+    },
+    {
+      "id": "wanxing-control-plane",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "wanxing",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/wanxing-control-plane.ability.json"
+    },
+    {
+      "id": "zhiyu-bridge-guest",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "serious-social",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 2,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/zhiyu-bridge-guest.ability.json"
+    },
+    {
+      "id": "zhiyu-coattend-room",
+      "classification": "live_published_missing_manifest",
+      "source": "live_registry_manifest",
+      "domain": "serious-social",
+      "version": "1.0.1",
+      "live_version": "1.0.0",
+      "policy_bumped": true,
+      "skills": 1,
+      "ops": 0,
+      "file": "docs/ability-portfolio/ability-manifests/zhiyu-coattend-room.ability.json"
+    },
+    {
+      "id": "facet-artifact-ledger",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 2,
+      "file": "docs/ability-portfolio/ability-manifests/facet-artifact-ledger.ability.json"
+    },
+    {
+      "id": "facet-ciyuan-hub",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 2,
+      "file": "docs/ability-portfolio/ability-manifests/facet-ciyuan-hub.ability.json"
+    },
+    {
+      "id": "facet-connector-hub",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 2,
+      "file": "docs/ability-portfolio/ability-manifests/facet-connector-hub.ability.json"
+    },
+    {
+      "id": "facet-knowledge-base",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 3,
+      "file": "docs/ability-portfolio/ability-manifests/facet-knowledge-base.ability.json"
+    },
+    {
+      "id": "facet-memory-store",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 2,
+      "file": "docs/ability-portfolio/ability-manifests/facet-memory-store.ability.json"
+    },
+    {
+      "id": "facet-rbac-console",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 2,
+      "file": "docs/ability-portfolio/ability-manifests/facet-rbac-console.ability.json"
+    },
+    {
+      "id": "facet-registry-catalog",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 3,
+      "file": "docs/ability-portfolio/ability-manifests/facet-registry-catalog.ability.json"
+    },
+    {
+      "id": "facet-runtime-observability",
+      "classification": "stale_or_candidate_entry",
+      "source": "catalog_plus_board_ops",
+      "domain": "facet",
+      "version": "1.0.0",
+      "live_version": null,
+      "policy_bumped": false,
+      "skills": 0,
+      "ops": 17,
+      "file": "docs/ability-portfolio/ability-manifests/facet-runtime-observability.ability.json"
+    }
+  ],
+  "normalized": [
+    {
+      "id": "civil-litigation",
+      "file": "abilities/civil-litigation/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "commercial-analysis-company",
+      "file": "abilities/commercial-analysis/commercial-analysis-company.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "commercial-analysis-research",
+      "file": "abilities/commercial-analysis/commercial-analysis-research.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "commercial-analysis-store",
+      "file": "abilities/commercial-analysis/commercial-analysis-store.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "connector",
+      "file": "abilities/connector/connector.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "contract-review",
+      "file": "abilities/contract-review/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "criminal-defense",
+      "file": "abilities/criminal-defense/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "site-publishing",
+      "file": "abilities/fd-pages/site-publishing.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "file-preview",
+      "file": "abilities/file-preview/file-preview.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "labor-compensation",
+      "file": "abilities/labor-compensation/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "legal-research",
+      "file": "abilities/legal-research/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "legal-selfhelp",
+      "file": "abilities/legal-selfhelp/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "litigation-docs",
+      "file": "abilities/litigation-docs/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "policy-interpretation",
+      "file": "abilities/policy-interpretation/ability.json",
+      "from_version": "1.1.1",
+      "to_version": "1.1.2"
+    },
+    {
+      "id": "artifact-building",
+      "file": "docs/ability-portfolio/ability-manifests/artifact-building.ability.json",
+      "from_version": "1.1.0",
+      "to_version": "1.1.1"
+    },
+    {
+      "id": "batch-review",
+      "file": "docs/ability-portfolio/ability-manifests/batch-review.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "corporate-investment-advice",
+      "file": "docs/ability-portfolio/ability-manifests/corporate-investment-advice.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "deliverable-export",
+      "file": "docs/ability-portfolio/ability-manifests/deliverable-export.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "learning-coach",
+      "file": "docs/ability-portfolio/ability-manifests/learning-coach.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "macro-region-analysis",
+      "file": "docs/ability-portfolio/ability-manifests/macro-region-analysis.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "paper-trading-core",
+      "file": "docs/ability-portfolio/ability-manifests/paper-trading-core.ability.json",
+      "from_version": "1.0.0",
+      "to_version": "1.0.1"
+    },
+    {
+      "id": "quant-compute-core",
+      "file": "docs/ability-portfolio/ability-manifests/quant-compute-core.ability.json",
+      "from_version": "1.0.0",
+      "to_version": "1.0.1"
+    },
+    {
+      "id": "review-table-provenance",
+      "file": "docs/ability-portfolio/ability-manifests/review-table-provenance.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "store-business-checkup",
+      "file": "docs/ability-portfolio/ability-manifests/store-business-checkup.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    },
+    {
+      "id": "vertical-packs",
+      "file": "docs/ability-portfolio/ability-manifests/vertical-packs.ability.json",
+      "from_version": "1.0.1",
+      "to_version": "1.0.2"
+    }
+  ],
+  "skipped": [],
+  "errors": []
+}
