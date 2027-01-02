@@ -32,7 +32,8 @@ from src.bench.model_flywheel.plan_candidates import (  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate rule candidate generator recall on plan_examples")
     parser.add_argument("--dataset-dir", required=True)
-    parser.add_argument("--abilities-dir", action="append", required=True)
+    parser.add_argument("--abilities-dir", action="append", default=[])
+    parser.add_argument("--catalog-json", help="catalog JSON export to merge/use")
     parser.add_argument("--model-pack", help="optional domain model-pack.yaml scope")
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
     parser.add_argument("--ks", default="1,3,5,10")
@@ -40,9 +41,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     ks = [int(item) for item in args.ks.split(",") if item.strip()]
     try:
+        if not args.abilities_dir and not args.catalog_json:
+            raise PlanCandidateError("CATALOG_SOURCE_MISSING", "provide --abilities-dir and/or --catalog-json")
         report = evaluate_candidate_generator(
             args.dataset_dir,
-            args.abilities_dir,
+            args.abilities_dir or None,
+            catalog_json=args.catalog_json,
             model_pack=args.model_pack,
             top_k=args.top_k,
             ks=ks,

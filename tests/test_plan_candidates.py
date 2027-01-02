@@ -308,3 +308,36 @@ def test_candidate_eval_cli(tmp_path):
     assert summary["selected_plan_recall_at_k"]["5"] == 1.0
     assert (out / "candidate_eval_report.json").exists()
     assert "候选生成器离线召回报告" in (out / "candidate_eval_report.md").read_text(encoding="utf-8")
+
+
+def test_catalog_json_source_supports_live_rows(tmp_path):
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({
+        "schema": "facet.abilities/1",
+        "abilities": [
+            {
+                "id": "contract-review",
+                "name": "合同审查",
+                "description": "审查采购合同付款与违约条款",
+                "domain": "serious-text",
+                "stableVersion": "1.2.0",
+                "lifecycle": "published",
+            },
+            {
+                "id": "old-ability",
+                "name": "旧能力",
+                "description": "审查合同",
+                "domain": "serious-text",
+                "stableVersion": "1.0.0",
+                "deprecated": True,
+            },
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    report = generate_candidate_report(
+        {"goal": "审查采购合同的付款和违约条款"},
+        catalog_json=catalog,
+        domain="serious-text",
+    )
+    assert report["catalog"]["ability_count"] == 1
+    assert report["ranked"][0]["ability_id"] == "contract-review"
+    assert report["ranked"][0]["version"] == "1.2.0"

@@ -199,6 +199,78 @@ def load_model_pack_scope(path: str | Path) -> dict[str, Any]:
     return {"domain_id": domain_id, "ability_ids": sorted(ability_ids), "path": str(pack_path)}
 
 
+def load_catalog_json(path: str | Path) -> list[dict[str, Any]]:
+    """Load Ability summaries from an API/catalog export (``{"abilities": [...]}``).
+
+    Supports both full manifest payloads and live catalog rows carrying
+    ``id/name/description/domain/latestVersion/stableVersion``.
+    """
+    catalog_path = Path(path)
+    if not catalog_path.exists():
+        raise PlanCandidateError("CATALOG_JSON_MISSING", f"catalog JSON not found: {catalog_path}")
+    try:
+        data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PlanCandidateError("CATALOG_JSON_INVALID", f"catalog JSON invalid: {exc}") from exc
+    items = data.get("abilities") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise PlanCandidateError("CATALOG_JSON_INVALID", "catalog JSON must be a list or {'abilities': [...]}")
+    by_id: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        if item.get("deprecated") is True or item.get("lifecycle") == "deprecated":
+            continue
+        manifest = item.get("manifest") if isinstance(item.get("manifest"), dict) else item
+        ability_id = manifest.get("id") or item.get("id")
+        if not isinstance(ability_id, str) or not ability_id.strip():
+            continue
+        version = (
+            manifest.get("version")
+            or item.get("stableVersion")
+            or item.get("latestVersion")
+            or item.get("version")
+        )
+        if not isinstance(version, str) or not version.strip():
+            continue
+        merged = dict(item)
+        merged.update(manifest)
+        summary = {
+            "id": ability_id.strip(),
+            "version": version.strip(),
+            "name": str(manifest.get("name") or item.get("name") or "").strip(),
+            "description": str(manifest.get("description") or item.get("description") or "").strip(),
+            "domain": str(manifest.get("domain") or item.get("domain") or "").strip(),
+            "manifest": merged,
+            "source_path": f"{catalog_path}#abilities[{index}]",
+        }
+        current = by_id.get(summary["id"])
+        if current is None or _version_key(summary["version"]) > _version_key(current["version"]):
+            by_id[summary["id"]] = summary
+    if not by_id:
+        raise PlanCandidateError("CATALOG_JSON_EMPTY", f"no usable abilities found in catalog JSON: {catalog_path}")
+    return [by_id[key] for key in sorted(by_id)]
+
+
+def load_catalog_sources(
+    catalog_paths: Sequence[str | Path] | None = None,
+    catalog_json: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Merge manifests from directories/files and an optional catalog JSON export."""
+    by_id: dict[str, dict[str, Any]] = {}
+    if catalog_paths:
+        for ability in load_abilities(catalog_paths):
+            by_id[ability["id"]] = ability
+    if catalog_json:
+        for ability in load_catalog_json(catalog_json):
+            current = by_id.get(ability["id"])
+            if current is None or _version_key(ability["version"]) > _version_key(current["version"]):
+                by_id[ability["id"]] = ability
+    if not by_id:
+        raise PlanCandidateError("CATALOG_EMPTY", "no ability catalog source provided or loaded")
+    return [by_id[key] for key in sorted(by_id)]
+
+
 def _ability_token_weights(ability: dict[str, Any]) -> Counter[str]:
     manifest = ability.get("manifest") or {}
     counts: Counter[str] = Counter()
@@ -412,13 +484,14 @@ def generate_candidates(
 
 def generate_candidate_report(
     task: dict[str, Any],
-    catalog_paths: Sequence[str | Path],
+    catalog_paths: Sequence[str | Path] | None = None,
     *,
+    catalog_json: str | Path | None = None,
     top_k: int = DEFAULT_TOP_K,
     domain: str | None = None,
     model_pack: str | Path | None = None,
 ) -> dict[str, Any]:
-    abilities = load_abilities(catalog_paths)
+    abilities = load_catalog_sources(catalog_paths, catalog_json)
     scope = load_model_pack_scope(model_pack) if model_pack else None
     if scope and domain is None:
         domain = scope.get("domain_id")
@@ -459,8 +532,9 @@ def _read_examples(dataset_dir: str | Path) -> list[dict[str, Any]]:
 
 def evaluate_candidate_generator(
     dataset_dir: str | Path,
-    catalog_paths: Sequence[str | Path],
+    catalog_paths: Sequence[str | Path] | None = None,
     *,
+    catalog_json: str | Path | None = None,
     model_pack: str | Path | None = None,
     top_k: int = DEFAULT_TOP_K,
     ks: Sequence[int] = (1, 3, 5, 10),
@@ -471,7 +545,7 @@ def evaluate_candidate_generator(
     logged plan has an observed outcome, so unselected good plans are unknown.
     Matching compares Ability-id sets and ignores version pins.
     """
-    abilities = load_abilities(catalog_paths)
+    abilities = load_catalog_sources(catalog_paths, catalog_json)
     scope = load_model_pack_scope(model_pack) if model_pack else None
     scope_ids = scope["ability_ids"] if scope else None
     scope_domain = scope.get("domain_id") if scope else None

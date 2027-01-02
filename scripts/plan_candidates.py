@@ -47,7 +47,8 @@ def _load_task(args: argparse.Namespace) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate task-plan candidates from Ability manifests")
-    parser.add_argument("--abilities-dir", action="append", required=True, help="Ability manifest directory or file (repeatable)")
+    parser.add_argument("--abilities-dir", action="append", default=[], help="Ability manifest directory or file (repeatable)")
+    parser.add_argument("--catalog-json", help="catalog JSON export (e.g. facet /api/abilities output) to merge/use")
     parser.add_argument("--goal", help="task goal text")
     parser.add_argument("--task-file", help="JSON file containing a task object or {'task': ..., 'domain': ...}")
     parser.add_argument("--domain", help="domain filter (overrides/injects task domain)")
@@ -58,10 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if not args.abilities_dir and not args.catalog_json:
+            raise PlanCandidateError("CATALOG_SOURCE_MISSING", "provide --abilities-dir and/or --catalog-json")
         task = _load_task(args)
         report = generate_candidate_report(
             task,
-            args.abilities_dir,
+            args.abilities_dir or None,
+            catalog_json=args.catalog_json,
             top_k=args.top_k,
             domain=args.domain or task.get("domain"),
             model_pack=args.model_pack,

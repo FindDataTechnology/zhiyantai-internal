@@ -6,20 +6,20 @@
   "implementation": {
     "module": "src/bench/model_flywheel/plan_candidates.py",
     "cli": "scripts/plan_candidates.py",
+    "eval_cli": "scripts/plan_candidate_eval.py",
     "tests": "tests/test_plan_candidates.py",
     "retrieval": "lexical_bm25_plus_exact_phrase_boost",
     "embedding_used": false,
     "generation_source": "rule",
-    "plan_hash": "sha256 of canonical JSON {abilities, edges}",
-    "eval_cli": "scripts/plan_candidate_eval.py",
-    "eval_tests": "tests/test_plan_candidates.py"
+    "plan_hash": "sha256 of canonical JSON {abilities, edges}"
   },
   "catalog": {
     "sources": [
       "platform/abilities",
-      "platform/docs/ability-portfolio/ability-manifests"
+      "platform/docs/ability-portfolio/ability-manifests",
+      "facet /api/abilities live export snapshot 2027-01-02 (105 total, 3 deprecated skipped)"
     ],
-    "loaded_unique_ability_ids": 84
+    "loaded_active_unique_ability_ids": 102
   },
   "domains": [
     {
@@ -27,6 +27,7 @@
       "scope_count": 14,
       "eligible_loaded": 14,
       "candidates": 8,
+      "prompt": "审查这份采购合同的付款、违约和交付条款，输出风险清单和修改建议",
       "top": [
         {
           "ability_id": "contract-review",
@@ -53,47 +54,40 @@
           "version": "1.0.2",
           "score": 5.946559
         }
-      ],
-      "prompt": "审查这份采购合同的付款、违约和交付条款，输出风险清单和修改建议",
-      "missing_pack_manifests": []
+      ]
     },
     {
       "domain": "finance-workbench",
       "scope_count": 21,
-      "eligible_loaded": 18,
-      "candidates": 8,
+      "eligible_loaded": 21,
+      "candidates": 10,
+      "prompt": "分析这家公司的财务状况、估值和投资风险，给出研究报告",
       "top": [
+        {
+          "ability_id": "commercial-analysis-company",
+          "version": "1.1.1",
+          "score": 16.794458
+        },
         {
           "ability_id": "corporate-investment-advice",
           "version": "1.0.2",
-          "score": 12.171287
+          "score": 11.973646
         },
         {
           "ability_id": "industry-chain-analysis",
           "version": "1.1.0",
-          "score": 11.592047
+          "score": 10.095317
         },
         {
           "ability_id": "quant-compute-core",
           "version": "1.0.1",
-          "score": 9.269158
+          "score": 9.020021
         },
         {
-          "ability_id": "options-research",
-          "version": "1.0.1",
-          "score": 5.291876
-        },
-        {
-          "ability_id": "portfolio-risk-management",
-          "version": "1.0.1",
-          "score": 3.457002
+          "ability_id": "commercial-analysis-research",
+          "version": "1.1.1",
+          "score": 5.60179
         }
-      ],
-      "prompt": "分析这家公司的财务状况、估值和投资风险，给出研究报告",
-      "missing_pack_manifests": [
-        "commercial-analysis-company",
-        "commercial-analysis-research",
-        "commercial-analysis-store"
       ]
     },
     {
@@ -101,6 +95,7 @@
       "scope_count": 3,
       "eligible_loaded": 3,
       "candidates": 3,
+      "prompt": "根据许可目录准备一节初中数学课，生成课纲、题目和评分量规",
       "top": [
         {
           "ability_id": "lesson-preparation",
@@ -117,24 +112,21 @@
           "version": "1.0.2",
           "score": 0.124066
         }
-      ],
-      "prompt": "根据许可目录准备一节初中数学课，生成课纲、题目和评分量规",
-      "missing_pack_manifests": []
+      ]
     },
     {
       "domain": "erp",
       "scope_count": 1,
       "eligible_loaded": 1,
       "candidates": 1,
+      "prompt": "查询科目余额和本期分录，完成月末对账并给出对账报告",
       "top": [
         {
           "ability_id": "erp-ledger-core",
           "version": "1.1.0",
           "score": 5.775629
         }
-      ],
-      "prompt": "查询科目余额和本期分录，完成月末对账并给出对账报告",
-      "missing_pack_manifests": []
+      ]
     }
   ]
 }
