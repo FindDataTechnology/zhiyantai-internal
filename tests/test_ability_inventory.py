@@ -104,6 +104,41 @@ def test_scan_ability_refs_reports_unresolved_without_inventing(tmp_path: Path):
     assert unresolved[0]["packs"] == ["packs/a/manifest.json"]
 
 
+def test_catalog_entries_and_extra_manifests_resolve_consumer_refs(tmp_path: Path):
+    _write(tmp_path / "abilities/a/ability.json", _complete_doc())
+    _write(
+        tmp_path / "portfolio/artifact-building.ability.json",
+        _complete_doc(id="artifact-building", domain="investment-research"),
+    )
+    _write(
+        tmp_path / "web/domains.json",
+        {
+            "abilityCatalog": [
+                {"id": "content-studio-artifacts", "label": "内容创作与视觉产物", "packId": "p1", "skills": ["a", "b"]},
+                {"id": "contract-review", "label": "合同审查", "packId": "p2", "skills": []},
+            ]
+        },
+    )
+    _write(
+        tmp_path / "packs/x/manifest.json",
+        {"abilityRefs": ["contract-review", "artifact-building", "content-studio-artifacts"]},
+    )
+    report = build_report(
+        tmp_path,
+        extra_dirs=[tmp_path / "portfolio"],
+        catalog_json=tmp_path / "web/domains.json",
+        packs_src=tmp_path / "packs",
+    )
+    assert report["summary"]["known_abilities"] == 3
+    assert report["summary"]["catalog_entries"] == 2
+    assert report["summary"]["catalog_only"] == 1
+    assert report["consumer_refs"]["unresolved_ids"] == []
+    assert report["catalog_only_entries"][0]["id"] == "content-studio-artifacts"
+    md = render_markdown(report)
+    assert "Catalog-only ability entries" in md
+    assert "unresolved **0**" in md
+
+
 def test_build_report_and_markdown_and_write_outputs(tmp_path: Path):
     _write(tmp_path / "abilities/a/ability.json", _complete_doc())
     report = build_report(

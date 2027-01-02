@@ -189,25 +189,26 @@ draft → contract_validated → smoke_tested → published → deprecated
 
 ## 12. v0.1-draft 盘点结果（2027-01-02）
 
-已提供只读盘点工具 `scripts/ability_inventory.py`（核心模块 `src/bench/model_flywheel/ability_inventory.py`），从 `FindDataTechnology/platform@ca1ba778` 的 `abilities/**/*.json`（`schema=ability/1`）生成：
+已提供只读盘点工具 `scripts/ability_inventory.py`（核心模块 `src/bench/model_flywheel/ability_inventory.py`），合并 `FindDataTechnology/platform@7e7c8f83c1` 的三类目录来源（`abilities/**/*.json`、`docs/ability-portfolio/ability-manifests/*.ability.json`、`web/public/domains.json#abilityCatalog`）生成：
 
 - `reports/2027-01-02-ability-inventory.json`
 - `reports/2027-01-02-ability-inventory.md`
-- 目录版本：`v0.1-draft`，`catalog_digest=1c24abf7f4a6089327996f2854d6b73a98fa052c8c7c8ce8478c3a0984c49e5b`
+- 目录版本：`v0.1-draft`，`catalog_digest=0a35dda6312255b1bb583c2197f7a024323110d270e01bd70946f31267478d22`
 
-首轮真实结果：
+首轮盘点（含 corpus 修正，2027-01-02）：
 
-- 共 **53** 个 ability，覆盖 **21** 个 domain；
-- 状态：**1** 个 `published_candidate`（`commercial-analysis-company`），**50** 个 `draft`，**2** 个 `deprecated`；
-- 缺口（按原因计数，可叠加）：`missing_owner` 27、`missing_permissions` 29、`missing_verifier` 19、`missing_input_contract`/`missing_output_contract` 各 1；
-- 从 `fleet-packs@2db51c2d` 的 87 个 `manifest.json` 收集 `abilityRefs`：8 个 distinct ID，4 个已在目录解析、**4 个未解析**：`artifact-building`（21 处引用）、`content-studio-artifacts`（1）、`facet-tide-sprint`（1）、`quant-compute-core`（2）。
+- `ability/1` manifest 共 **64** 个（`abilities/` 53 个 + portfolio 补充 11 个；11 个重复 portfolio manifest 被忽略并记 warning），覆盖 **21** 个 domain；
+- 状态：**1** 个 `published_candidate`（`commercial-analysis-company`），**61** 个 `draft`，**2** 个 `deprecated`；
+- 缺口（按原因计数，可叠加）：`missing_owner` 27、`missing_permissions` 40、`missing_verifier` 30、`missing_input_contract`/`missing_output_contract` 各 1；
+- `domains.json` catalog 共 **73** 个条目，与 manifest 重叠 33 个、仅存在于 catalog（无 `ability/1` manifest）40 个；已知 Ability ID 并集 **104** 个；
+- 从 `fleet-packs@2db51c2d` 的 87 个 `manifest.json` 收集 `abilityRefs`：8 个 distinct ID，**全部 8 个可解析（unresolved 0）**。其中 `artifact-building`、`quant-compute-core` 有 portfolio manifest 且云 `/api/abilities/<id>` 实测 200；`content-studio-artifacts` 与 `facet-tide-sprint` 仅存在于 `domains.json` catalog（云 API 实测 404），属于 catalog-only 待补 manifest。
 
-这说明当前最优先的不是训练，也不是新增分类树，而是补齐能力契约的已有缺口：owner、权限、verifier，以及未解析的 consumer refs。未解析项先作为 `coverage_gap` 进入评审，不自动造 manifest，也不影响线上执行。
+这说明当前最优先的不是训练，也不是新增分类树，而是补齐能力契约的已有缺口：owner、权限、verifier，以及 40 个 catalog-only 条目的 manifest。未解析项先作为 `coverage_gap` 进入评审，不自动造 manifest，也不影响线上执行。
 
 **v0.1 评审待决清单：**
 
-1. 27 个 `missing_owner` 由谁认领？建议先给 4 个未解析 ref 和 `model-training`/`serious-text`/`erp` 等有真实消费的域指定 owner。
-2. 29 个 `missing_permissions`：没有显式权限的 ability 是继承 harness 权限，还是逐个补 `permissions` 声明？在补齐前保持 `draft`，不进入自动决策候选。
-3. 19 个 `missing_verifier`：哪些能复用现有确定性 verifier，哪些只能先标 `verification_unknown`？没有 verifier 的 ability 训练标签只能来自人工或间接结果，不能冒充确定性真值。
+1. 27 个 `missing_owner` 由谁认领？建议优先给有真实消费的 `model-training`/`serious-text`/`erp`/`law-workbench`/`investment-research` 等域指定 owner。
+2. 40 个 `missing_permissions`：没有显式权限的 ability 是继承 harness 权限，还是逐个补 `permissions` 声明？在补齐前保持 `draft`，不进入自动决策候选。
+3. 30 个 `missing_verifier`：哪些能复用现有确定性 verifier，哪些只能先标 `verification_unknown`？没有 verifier 的 ability 训练标签只能来自人工或间接结果，不能冒充确定性真值。
 4. `commercial-analysis-company` 是否作为第一个 `published` 试点（补一条真实 smoke 证据后）？
-5. consumer refs 的 4 个缺口是补 manifest，还是改 pack manifest 指向已有 ability，或明确标为外部/暂缺能力？
+5. `content-studio-artifacts` / `facet-tide-sprint` 等 catalog-only 条目：补 `ability/1` manifest，还是从 catalog 移除/标注为外部暂缺能力？

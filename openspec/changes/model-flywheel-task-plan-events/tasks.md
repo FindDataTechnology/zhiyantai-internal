@@ -11,4 +11,4 @@
 ## 2. 后续（不在本 change）
 
 - [ ] 2.1 将校验器接入 FACET spawn/chat/work/tide 的 `task_plan_event/1` 写入路径（跨仓）
-- [ ] 2.2 补 `export-plan-events` / `build-plan-dataset` 与首个 CPU 选择器 shadow 评测
+- [x] 2.2 补 `export-plan-events` / `build-plan-dataset` 与首个 CPU 选择器 shadow 评测（`plan_exporter.py` / `plan_shadow.py`，2027-01-02）

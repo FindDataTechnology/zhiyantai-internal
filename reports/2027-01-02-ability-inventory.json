@@ -1,12 +1,17 @@
 {
   "schema": "facet.ability-inventory/1",
   "catalog_version": "v0.1-draft",
-  "catalog_digest": "1c24abf7f4a6089327996f2854d6b73a98fa052c8c7c8ce8478c3a0984c49e5b",
+  "catalog_digest": "0a35dda6312255b1bb583c2197f7a024323110d270e01bd70946f31267478d22",
   "summary": {
-    "total": 53,
+    "total": 64,
+    "manifests": 64,
+    "catalog_entries": 73,
+    "catalog_only": 40,
+    "catalog_overlap": 33,
+    "known_abilities": 104,
     "statuses": {
       "deprecated": 2,
-      "draft": 50,
+      "draft": 61,
       "published_candidate": 1
     },
     "domains": {
@@ -15,17 +20,17 @@
       "commitment-market": 1,
       "data-ontology": 1,
       "ecommerce": 1,
-      "education": 1,
+      "education": 2,
       "erp": 2,
       "facet": 5,
       "fd-pages": 1,
       "gov-politics": 1,
-      "investment-research": 1,
-      "law-workbench": 1,
+      "investment-research": 5,
+      "law-workbench": 5,
       "marketing": 1,
       "model-training": 10,
       "platform": 2,
-      "securities-trading": 1,
+      "securities-trading": 3,
       "serious-social": 7,
       "serious-text": 9,
       "video-creation": 1,
@@ -36,8 +41,8 @@
       "missing_input_contract": 1,
       "missing_output_contract": 1,
       "missing_owner": 27,
-      "missing_permissions": 29,
-      "missing_verifier": 19
+      "missing_permissions": 40,
+      "missing_verifier": 30
     }
   },
   "abilities": [
@@ -376,6 +381,46 @@
       ]
     },
     {
+      "id": "learning-coach",
+      "version": "1.0.1",
+      "name": "学习伙伴与辅导",
+      "domain": "education",
+      "owner": "finddata/education",
+      "description": "按到期复习与真实掌握度带学生：先过先修门控，按策略给脚手架而不是答案，每回合检查越界披露，作答记时并用 FSRS-6 排复习，掌握度只由证据推导。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "learning-coach.ability.json",
+      "manifest_sha256": "40b21462e457823345df4c4f10bd56a9049a4d113ae3c3acd275ac505c1a80a3",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=education, packId=FOiQib_-akGSs2Z7A6ptSQ）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 2,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 3,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
       "id": "lesson-preparation",
       "version": "1.1.0",
       "name": "备课与课堂",
@@ -625,7 +670,7 @@
     },
     {
       "id": "market-supply",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "市场供给与发布",
       "domain": "facet",
       "owner": null,
@@ -633,7 +678,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "market-supply/ability.json",
-      "manifest_sha256": "33e433bb18c3c3bb3a62614b4546d0084b98c2c3e1686fe3605cf802b99d5a44",
+      "manifest_sha256": "d4d38d6cf27e3c89259da5d4a63ad248f1cfea7bc095173f86ac5669d35373d1",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -792,6 +837,86 @@
       ]
     },
     {
+      "id": "artifact-building",
+      "version": "1.1.0",
+      "name": "产物构建与发布",
+      "domain": "investment-research",
+      "owner": "finddata/investment-research",
+      "description": "基于数据与信号构建表单、文档、看板等 artifact，并完成草稿、发布、归档与恢复。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "artifact-building.ability.json",
+      "manifest_sha256": "4b27b3a879c42aa932e97b3bbc1115b4fac8632258c409ac30666879898545e1",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=50Tp176hW0HYTTWXZbarKA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。 1.1.0 补齐工具面：wire-build-mcp 的 16 件工具（取自 6 个消费 pack 的 allowTools 并集；LjTJZWqSr2AOX7WEFTVlpg（5 件）；aMdkHzCbsc3fPsYiqMDUOA（3 件）；50Tp176hW0HYTTWXZbarKA（16 件）；1HbpcL4LaB-csKpUQgN2Ew（8 件）；ceuUUWYFYH_HiYnJ6UYqSg（3 件）；DydB2cal-M9l91IMJYHshA（3 件）），端点取自 registry 解析值 resolvedEndpoint；写"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 3,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 1,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "corporate-investment-advice",
+      "version": "1.0.1",
+      "name": "公司投研与投资建议",
+      "domain": "investment-research",
+      "owner": "finddata/investment-research",
+      "description": "从个股数据、同业对比、估值建模到报告与投委裁决、多空质询、决策记录与复盘，输出带证据与目标价的建议卡。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "corporate-investment-advice.ability.json",
+      "manifest_sha256": "b9e258566ab2af7f39705153c9cb16d45d4d567c84d4ba7ada84f5313d1f545b",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=egaYyOaZVTf0FWlLvaGAQA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 15,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 4,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
       "id": "industry-chain-analysis",
       "version": "1.1.0",
       "name": "行业与产业链分析",
@@ -833,6 +958,166 @@
       ]
     },
     {
+      "id": "macro-region-analysis",
+      "version": "1.0.1",
+      "name": "宏观与区域分析",
+      "domain": "investment-research",
+      "owner": "finddata/investment-research",
+      "description": "宏观周期与景气、中国宏观简报、统计推断与区域经济比较，输出带来源与数据期数的判断。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "macro-region-analysis.ability.json",
+      "manifest_sha256": "2c5b01fdab9f3de6907534733220a8d054c65be48211158be767295b96d56f96",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=egaYyOaZVTf0FWlLvaGAQA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 4,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 4,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "store-business-checkup",
+      "version": "1.0.1",
+      "name": "单店经营体检",
+      "domain": "investment-research",
+      "owner": "finddata/investment-research",
+      "description": "采集门店营收、成本、毛利与现金流参数，计算盈亏平衡、毛利结构、现金周期，并结合餐饮/零售行业环境信号输出经营行动清单。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "store-business-checkup.ability.json",
+      "manifest_sha256": "260d46197ba7909e74b69a1acc380eece5f141161893baa9a764b469285eb9e2",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=investment-research, packId=egaYyOaZVTf0FWlLvaGAQA）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 6,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 3,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "batch-review",
+      "version": "1.0.1",
+      "name": "多文件批量审查",
+      "domain": "law-workbench",
+      "owner": "finddata/law-workbench",
+      "description": "对多份文件批量执行中国法合同审查（单次上限 120 格），汇总逐份风险与引证核验结果，并支持批量导出 CSV。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "batch-review.ability.json",
+      "manifest_sha256": "e864af34a3c57b03027ce29a176b883a1367f41b24f0c4ad0a183ca862d7d4e1",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 2,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "deliverable-export",
+      "version": "1.0.1",
+      "name": "审查交付物导出",
+      "domain": "law-workbench",
+      "owner": "finddata/law-workbench",
+      "description": "把审查结果导出为 Markdown/Word 审查报告、引证清单 CSV、带 w:ins 修订与批注的 Word 修订稿，以及含 size/sha256 manifest 的交付包 zip。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "deliverable-export.ability.json",
+      "manifest_sha256": "6ff6b68913eb6739db2933ae3d5b6639dfb820d6d371146015c6a62b7f9bf523",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 2,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
       "id": "matter-workspace",
       "version": "1.1.0",
       "name": "法律事项工作台",
@@ -871,6 +1156,86 @@
       "status": "draft",
       "status_reasons": [
         "missing_owner"
+      ]
+    },
+    {
+      "id": "review-table-provenance",
+      "version": "1.0.1",
+      "name": "审查表与引证核验",
+      "domain": "law-workbench",
+      "owner": "finddata/law-workbench",
+      "description": "输出逐条审查结论的审查表，逐项标注引证核验状态（ok/warn/fail/unverified）与风险提示，法条依据经效力与生命周期核查。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "review-table-provenance.ability.json",
+      "manifest_sha256": "3688ec72876c4fc24d6166ac0d11368af0dd7442f5922fb6ff8ead38775d70a5",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 6,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 2,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "vertical-packs",
+      "version": "1.0.1",
+      "name": "垂直行业包与合规模块",
+      "domain": "law-workbench",
+      "owner": "finddata/law-workbench",
+      "description": "按劳动争议、刑事辩护、政策解读等垂直场景加载对应行业审查卡、合规模块与技能模板，逐项给出法条依据与适用边界。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "vertical-packs.ability.json",
+      "manifest_sha256": "e206454362a84d7712a68b36b9d152182979a318f668ed767d85d39b3ba2938e",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "迁移自 web/public/domains.json（domain=law-workbench, packId=G9yCxgu9RYC1MeR-Ci500g）；仅嵌入已存在于来源的 SKILL.md 原文，不生成占位技能，不声明未登记权限。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 8,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 4,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
       ]
     },
     {
@@ -1444,6 +1809,86 @@
       ]
     },
     {
+      "id": "paper-trading-core",
+      "version": "1.0.0",
+      "name": "模拟交易内核",
+      "domain": "securities-trading",
+      "owner": "finddata/securities-trading",
+      "description": "柏讯模拟交易（paper-only）：多租户账户/持仓/订单、标的搜索与 K 线、策略模板与上下线、回测与策略运行记录；只操作调用者本人账户，模拟盘无真实资金。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "paper-trading-core.ability.json",
+      "manifest_sha256": "700b8108ff6d05f82e9bf1e6da1666b714d80bde12b646ad2163de576f93765e",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "工具面迁移自 5 个消费 pack 的 manifest.mcpServers.allowTools 并集（D4ZCg7DsZTMpzIsfuU9wJA（13 件）；aMdkHzCbsc3fPsYiqMDUOA（12 件）；_FN7pti9TH5JMg3YnQut0w（15 件）；DydB2cal-M9l91IMJYHshA（18 件）；egaYyOaZVTf0FWlLvaGAQA（15 件））；端点取自 registry 解析值 resolvedEndpoint；paper-only：模拟盘无真实资金、不代客下单、不承诺收益。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 1,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
+      "id": "quant-compute-core",
+      "version": "1.0.0",
+      "name": "量化计算与决策内核",
+      "domain": "securities-trading",
+      "owner": "finddata/securities-trading",
+      "description": "fd-quant 确定性计算面与决策账本：估值与财务质量、技术指标、因子暴露与信息系数、组合风险与绩效、期权定价与策略盈亏、regime/冲击检测、决策提案与结算留痕；数字带来源与期数，仅研究参考、不代客下单、不构成投资建议。",
+      "deprecated": false,
+      "superseded_by": null,
+      "source_file": "quant-compute-core.ability.json",
+      "manifest_sha256": "bfe9e922a77b1cf38953fcc5e1532bee0e52c03264a83b2ad78c62a043ecfea5",
+      "contract": {
+        "has_input": true,
+        "has_output": true,
+        "has_boundary": true,
+        "boundary": "工具面迁移自 6 个消费 pack 的 manifest.mcpServers.allowTools 并集（YMSt-hRNiNWXrlLYC8PSiA（11 件）；D4ZCg7DsZTMpzIsfuU9wJA（9 件）；aMdkHzCbsc3fPsYiqMDUOA（11 件）；_FN7pti9TH5JMg3YnQut0w（48 件）；ceuUUWYFYH_HiYnJ6UYqSg（8 件）；egaYyOaZVTf0FWlLvaGAQA（45 件））；端点取自 registry 解析值 resolvedEndpoint；仅研究参考，不代客下单、不承诺收益；各 pack 原有更窄的 allowTools 仍由其自身声明封顶。"
+      },
+      "verifier_refs": [],
+      "permissions_present": false,
+      "skills_count": 1,
+      "skill_refs_count": 0,
+      "mcp_servers_count": 1,
+      "completeness": {
+        "has_id": true,
+        "has_name": true,
+        "has_domain": true,
+        "has_version": true,
+        "has_description": true,
+        "has_owner": true,
+        "has_input_contract": true,
+        "has_output_contract": true,
+        "has_verifier": false,
+        "has_permissions": false
+      },
+      "status": "draft",
+      "status_reasons": [
+        "missing_verifier",
+        "missing_permissions"
+      ]
+    },
+    {
       "id": "intro-corpus",
       "version": "1.0.0",
       "name": "三段式对象化讲解",
@@ -1740,7 +2185,7 @@
     },
     {
       "id": "civil-litigation",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "民事诉讼九步",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -1748,7 +2193,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "civil-litigation/ability.json",
-      "manifest_sha256": "309ab8e894ebd3b4ebe8c9a0ce6b6867e0148b47216f0d085803ac932293bd85",
+      "manifest_sha256": "be5c9a7c0736a515c247087ea5ab1ec44a1fda609f99680a01ca01f8c9f5d1bd",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1780,7 +2225,7 @@
     },
     {
       "id": "contract-review",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "合同审查",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -1788,7 +2233,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "contract-review/ability.json",
-      "manifest_sha256": "121ff75684bdfa0a6465d6fb7fe4059bc3e8fdd8216072681387c57a03fc1638",
+      "manifest_sha256": "651b026ae58a8802da860f4657f2fd8c193336a61ef8f740ed9e776be8aec88d",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1820,7 +2265,7 @@
     },
     {
       "id": "criminal-defense",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "刑事辩护",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -1828,7 +2273,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "criminal-defense/ability.json",
-      "manifest_sha256": "b0050601d63d4181606e89e0a8958c08f697d2c8faff3d42faa1fb8831233b37",
+      "manifest_sha256": "907cd3933d846916bd0b31d12d00860cff66396424b659a27865eb66a4ba541a",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1860,7 +2305,7 @@
     },
     {
       "id": "labor-compensation",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "劳动争议与赔偿计算",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -1868,7 +2313,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "labor-compensation/ability.json",
-      "manifest_sha256": "b558346213a50d0cdf6f9ca53cfd4737ad2faa936e44e61ea5976883dd5a7777",
+      "manifest_sha256": "75ca3a27be570d9387b6935bd2e2af0c207e70140a2e7d04a3685abf1bdf1f42",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1900,7 +2345,7 @@
     },
     {
       "id": "legal-research",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "法律检索与效力核查",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -1908,7 +2353,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "legal-research/ability.json",
-      "manifest_sha256": "22c0d10e0ea0e548724632a31c612a1b9208cd34c683e53449c803f16698e8d5",
+      "manifest_sha256": "7568837fe48d2fa55699597ce07dff666ae02505289459a298c08c7acef0d4ac",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -1940,7 +2385,7 @@
     },
     {
       "id": "legal-selfhelp",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "法律自助",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -1948,7 +2393,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "legal-selfhelp/ability.json",
-      "manifest_sha256": "c98cd7c6b17cb1a0c1cd979e2769e4dabda338c08cf41acbcb975480e72cbedc",
+      "manifest_sha256": "c75959a5d2965e360f72719e0f866670b4c41acb0b270c7be11510a6b1b8816f",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2021,7 +2466,7 @@
     },
     {
       "id": "litigation-docs",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "诉讼文书与证据整理",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -2029,7 +2474,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "litigation-docs/ability.json",
-      "manifest_sha256": "76e5d46f97ebe175ab43f4a375fb7b87bdc11387bedb51691816022e3923e5a0",
+      "manifest_sha256": "a3ed58dd2af28a80449936da012b53345d60819e41defbfaadd744a024a62d4d",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2061,7 +2506,7 @@
     },
     {
       "id": "policy-interpretation",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "name": "政策与政治主体解读",
       "domain": "serious-text",
       "owner": "finddata/serious-text",
@@ -2069,7 +2514,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "policy-interpretation/ability.json",
-      "manifest_sha256": "ca890ab87caf20aea2f04933f3a07d84669e0e0f700a119d7b13be49b1794f6d",
+      "manifest_sha256": "b302d1d06a1f6a6f7bd0c34e7a984255eb608480d2ba4618a226a739f313ca28",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2223,24 +2668,1112 @@
       ]
     }
   ],
+  "catalog_entries": [
+    {
+      "id": "artifact-building",
+      "label": "产物构建与发布",
+      "description": "基于数据与信号构建表单、文档、看板等 artifact，并完成草稿、发布、归档与恢复。",
+      "pack_id": "50Tp176hW0HYTTWXZbarKA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "base-story-acceptance",
+      "label": "故事验收与蓝图共创",
+      "description": "由 gate receipt 与 change 关联聚合出用户故事的 verified / blocked / unknown 状态，支持故事与 change 双向追溯，并可用 tide-explore 人机共创产品蓝图。",
+      "pack_id": "L7xkQ1zHY5XnMHdtw9Dcgg",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "base-workspace-assembly",
+      "label": "按角色装配工作区",
+      "description": "按角色装配套装、专家与首屏，按模板实例化智能体团队并值守，核查工作面、运行记录、RBAC 权限裁决与用量结算。",
+      "pack_id": "L7xkQ1zHY5XnMHdtw9Dcgg",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "batch-review",
+      "label": "多文件批量审查",
+      "description": "对多份文件批量执行中国法合同审查（单次上限 120 格），汇总逐份风险与引证核验结果，并支持批量导出 CSV。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "bench-eval-query",
+      "label": "评测批次查询",
+      "description": "经 zhiyantai MCP 的 pipeline_list 读取法律、政务、数据本体三域评测批次，统一返回 contract_type、rubric_name、score、n_passed、n_criteria 与 domain。",
+      "pack_id": "ffhc7HMhtG7sDBXJvg5elQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "civil-litigation",
+      "label": "民事诉讼九步",
+      "description": "按九步流程梳理民事案件事实、争点、证据与诉讼路径。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "commitment-contract",
+      "label": "承诺契约",
+      "description": "把招聘岗位写成交付物、验收判据、期限与在险额明确的可裁承诺，并输出可供应征方复跑的契约草案；不编造缺失的岗位条件。",
+      "pack_id": "lQMUm4COSGNONDeAnOZ3ig",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "content-production-team",
+      "label": "内容制作与出片",
+      "description": "把选题与营销素材按岗位流程做成成片、长文、演示文稿与落地页，带证据账本、审校清单与出片工具包。",
+      "pack_id": "cgLRGMCCVtxhUh0Xyp1hMg",
+      "skills_count": 10,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "content-studio-artifacts",
+      "label": "内容创作与视觉产物",
+      "description": "面向内部沟通、市场速览与视觉产物，产出文档、PDF、页面、品牌视觉与可分享物料。",
+      "pack_id": "vG9ZfKRpcpm7cPAg9wxZhw",
+      "skills_count": 13,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "contract-review",
+      "label": "合同审查",
+      "description": "以行业审查卡为骨架审查中国法合同，核验法条效力并输出风险清单、审查备忘录与修订对比表。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "corporate-investment-advice",
+      "label": "公司投研与投资建议",
+      "description": "从个股数据、同业对比、估值建模到报告与投委裁决、多空质询、决策记录与复盘，输出带证据与目标价的建议卡。",
+      "pack_id": "egaYyOaZVTf0FWlLvaGAQA",
+      "skills_count": 15,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "criminal-defense",
+      "label": "刑事辩护",
+      "description": "覆盖刑事辩护工作流、认罪认罚与不起诉评估、庭审发问提纲。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "data-source-discovery",
+      "label": "数据源发现与自助采集",
+      "description": "发现可用数据源并完成自助采集、数据流转与治理，不依赖手写爬虫或自有电脑。",
+      "pack_id": "jjTwg8Tzl3zs9qwMDaezdA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "data-stewardship",
+      "label": "数据治理与修正",
+      "description": "读取数据集行、提交修正、查看与撤回修正记录并导出数据集，保证数据可追溯。",
+      "pack_id": "50Tp176hW0HYTTWXZbarKA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "deliverable-export",
+      "label": "审查交付物导出",
+      "description": "把审查结果导出为 Markdown/Word 审查报告、引证清单 CSV、带 w:ins 修订与批注的 Word 修订稿，以及含 size/sha256 manifest 的交付包 zip。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "ecommerce-storefront-catalog",
+      "label": "匿名店面商品目录",
+      "description": "读取租户店面 /shop/<tenant>/* 的匿名在售 SKU、价格与库存，校验租户路径隔离（无租户头 401、不泄露他租户），并说明与 ERP 账本同源及下单付款边界。",
+      "pack_id": "hvOuQgfSFZzJWYeUHkOxPQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "edu-catalog-watch",
+      "label": "许可目录盯梢",
+      "description": "对启材许可目录做订阅增量与撤回巡检：每回合给出逐条目新资源/更新/撤回清单（含类别、目标标识与观测值），零增量照记台账不静默；写面只用订阅两工具。",
+      "pack_id": "FOiQib_-akGSs2Z7A6ptSQ",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "erp-ledger-core",
+      "label": "复式账本内核与对账",
+      "description": "按复式账本纪律查询科目余额、分录、事件与对账报告；写入走提案或事件留痕，不改账；覆盖账本读、写与裁决三类工具包。",
+      "pack_id": "0tTprnlfj0d13u9QNgnKOA",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "event-and-expectation-tracking",
+      "label": "事件与预期差跟踪",
+      "description": "公告事件识别、阅读、历史反应与跟踪，互动问答预期差抽取、信号解读、业绩对照与陈述，以及信息冲击检测、阅读、窗口统计与跟踪。",
+      "pack_id": "_FN7pti9TH5JMg3YnQut0w",
+      "skills_count": 12,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-artifact-ledger",
+      "label": "产出物台账",
+      "description": "读取 Tide 收紧后的交付证据台账：按结论统计的闸门回执与最近通过的产出物。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-ciyuan-hub",
+      "label": "词元通道",
+      "description": "本机自检词元 MCP 通道（operator mcp.json + fd-mcp-gateway）：已挂载/已注册/未配置逐项如实。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-connector-hub",
+      "label": "连接器中枢",
+      "description": "读取本机连接器台账：已登记 MCP 服务、凭证与注册表状态。凭证缺失如实标注未知。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-gateway-operations",
+      "label": "FACET 网关目录运维",
+      "description": "以安全方式浏览、登记、更新、启停与查重 AgentCard 网关目录，解释网关错误语义并保留变更依据。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-knowledge-base",
+      "label": "知识库",
+      "description": "读取知识库主结构的真实状态（facet 库 main.knowledge_pages / knowledge_feeds / knowledge_digests）。表在而内容未导入时报空态并说明原因，不报\"没有数据源\"，也不补 0。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-memory-store",
+      "label": "永忆记忆",
+      "description": "读取永忆页库的真实规模与最近页面（fd_memory 库 memory.pages / writes / page_links：1,183 页、22,744 条页间链接），协作摘要（public.collab_memory_entries）作为并列口径。库不可用返回错误态，不补 0。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-pack-acceptance",
+      "label": "功能集发布后验收",
+      "description": "按发布后自查清单确认用户装得上、装上了能用、工具真被调用过，并在工具不支持时检查是否诚实降级。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-pack-forge",
+      "label": "功能集铸造与合规改编",
+      "description": "发现可用 MCP 工具与技能、组装功能集 manifest 并做发布前校验；改编外部技能前先判定许可证与署名并换成平台工具。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-pack-recommend",
+      "label": "功能集推荐与概念解释",
+      "description": "按用户需求先问诊再推荐功能集（pack），解释 pack、订阅与安装的区别、版本快照语义及 MCP 工具权限披露口径。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-rbac-console",
+      "label": "权限与决策",
+      "description": "读取 agent RBAC 的真实档位、策略与裁决计数。数据库不可用时返回错误态，不伪造策略数。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-registry-catalog",
+      "label": "注册目录",
+      "description": "读取已安装功能集、技能与 MCP 工具的注册名册，口径与能力注册表一致。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-runtime-observability",
+      "label": "运行时观测",
+      "description": "读取 FACET 运行时真实状态：本地端口与进程、Tide 收尾闸门回执、harness 目录。失败如实报错，不把缺数据画成 0。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-tide-sprint",
+      "label": "潮汐冲刺",
+      "description": "读取本机 Tide 波次真实账本：波次清单、任务分组状态、并发容量。没有波次时返回空态并说明原因。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "independent-verdict",
+      "label": "独立裁决",
+      "description": "依据承诺条款与可复跑证据对履行结果出具独立判词，列明采信证据、争议点与边界；不替代司法或平台的最终裁决。",
+      "pack_id": "lQMUm4COSGNONDeAnOZ3ig",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "industry-chain-analysis",
+      "label": "行业与产业链分析",
+      "description": "行业景气与产业链映射、传导验证、受益标的、景气跟踪，以及上市公司业务构成、财务指标与财报阅读。",
+      "pack_id": "egaYyOaZVTf0FWlLvaGAQA",
+      "skills_count": 11,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "info-source-dashboard",
+      "label": "信息源与数据看板",
+      "description": "自助取数、实体与集合、指标查询与规则/指标集/看板搭建、PDF 语义检索、一键研究与头脑风暴，并读取证券市场结构观察数据。",
+      "pack_id": "50Tp176hW0HYTTWXZbarKA",
+      "skills_count": 15,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "investment-committee-workflow",
+      "label": "投研晨会与决策记录",
+      "description": "把投研结论组织为投委视角卡、晨会纪要与可追溯的投资决策记录，沉淀团队复盘依据。",
+      "pack_id": "YMSt-hRNiNWXrlLYC8PSiA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "labor-compensation",
+      "label": "劳动争议与赔偿计算",
+      "description": "劳动仲裁流程、劳动赔偿与人身损害赔偿计算。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "learning-coach",
+      "label": "学习伙伴与辅导",
+      "description": "按到期复习与真实掌握度带学生：先过先修门控，按策略给脚手架而不是答案，每回合检查越界披露，作答记时并用 FSRS-6 排复习，掌握度只由证据推导。",
+      "pack_id": "FOiQib_-akGSs2Z7A6ptSQ",
+      "skills_count": 2,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "legal-kg-citation-trace",
+      "label": "法律 KG 引证追溯",
+      "description": "经 fd-text-core 只读工具查询法律知识图谱的相关实体、引用方与被推翻/取代链路，返回带 provenance 的引证清单。",
+      "pack_id": "8b7pwPfqEjyXk4VkzZAvfQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "legal-research",
+      "label": "法律检索与效力核查",
+      "description": "按文书口径检索法条、案例与法律文档，核验条文效力、生命周期与法律概念关系。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 5,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "legal-selfhelp",
+      "label": "法律自助",
+      "description": "面向普通人的问题分流、消费维权、人身损害与治安应对、婚姻家事、和解协议与文书草稿。",
+      "pack_id": "kIWhSZNDno-jsOk1e5yoNg",
+      "skills_count": 9,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "lesson-preparation",
+      "label": "备课与课堂",
+      "description": "用启材许可目录备一课并出题评分：生成带逐条素材署名与许可层的课纲、题目与量规，审计课程能否商用，并把许可合规的素材包变成互动课堂。",
+      "pack_id": "FOiQib_-akGSs2Z7A6ptSQ",
+      "skills_count": 4,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "literature-evidence-search",
+      "label": "文献与文稿证据检索",
+      "description": "检索论文与长文本中的文献、方法、相关工作、结构与人物/场景线索，形成可追溯证据。",
+      "pack_id": "1OQ93FLBzzVGcn2js31ADA",
+      "skills_count": 7,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "litigation-docs",
+      "label": "诉讼文书与证据整理",
+      "description": "起草诉讼文书、整理证据卡并将材料格式化为要素式文书。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "local-content-publishing",
+      "label": "本地内容发布",
+      "description": "把云端产物拉到本机，用本机浏览器登录态分发到视频与图文平台：本机登录、平台适配、人工确认后发布，并在平台失败时原样保留错误。",
+      "pack_id": "Zlq2Nry7UxydjLuML14SYQ",
+      "skills_count": 4,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "macro-region-analysis",
+      "label": "宏观与区域分析",
+      "description": "宏观周期与景气、中国宏观简报、统计推断与区域经济比较，输出带来源与数据期数的判断。",
+      "pack_id": "egaYyOaZVTf0FWlLvaGAQA",
+      "skills_count": 4,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "market-supply",
+      "label": "市场供给与发布",
+      "description": "在 FACET 市场完成供给侧的找包、装包与上架：按需求推荐 pack 并讲清权限与安装路径，安装到目标 harness，在确认门后用市场发布工具校验并发布新版本；不绕过校验与权限门。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 3,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "marketing-collateral",
+      "label": "宣传物料制作",
+      "description": "把一句产品定位或脚本做成可出片的宣传视频、文本/PDF/网页物料：本地渲染面自举、五种视频类型开箱可用、本地出片，物料按受众显式分享。",
+      "pack_id": "Zlq2Nry7UxydjLuML14SYQ",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "marketing-landing-catalog",
+      "label": "落地页与实体目录",
+      "description": "核对营销公开落地页与客服台入口，并经 market-public/list_entities 按实体类型返回带 code、名称与外部 anchors 的真实目录行。",
+      "pack_id": "eAsx-RYwIdUGWG2Pufz0dA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "marketing-signal-watch",
+      "label": "营销信号观察",
+      "description": "经 marketing-signals 只读面 signals_recent / signals_by_entity 查看近期与实体信号，逐条保留 provenance 与时间；不创建线索或战役。",
+      "pack_id": "eAsx-RYwIdUGWG2Pufz0dA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "matter-workspace",
+      "label": "法律事项工作台",
+      "description": "把案件或合同材料收进同一事项工作台：按民事九步工作流梳理事实与请求，做合同审查并整理证据卡，可把工作底稿转成要素化交付；所有结论须标注证据与原法依据，不替代律师判断与出庭。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 4,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "ontology-entity-query",
+      "label": "本体与实体查询",
+      "description": "读取数据本体域的实体声明（external_key、kind、tier、keys、display_columns），按 silver/gold 单元质量门判断能否代表 actor 执行；gold 必须人工签名。",
+      "pack_id": "8b7pwPfqEjyXk4VkzZAvfQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "options-research",
+      "label": "期权研究与定价",
+      "description": "期权定价、波动率与策略构建，输出带假设、参数与风险提示的期权研究结论。",
+      "pack_id": "_FN7pti9TH5JMg3YnQut0w",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "paper-trading-conversation",
+      "label": "模拟盘对话操作",
+      "description": "用对话操作模拟盘账户、持仓、下单与撤单；只操作调用者本人账户，模拟盘无真实资金。",
+      "pack_id": "DydB2cal-M9l91IMJYHshA",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "paper-trading-market-inspection",
+      "label": "行情覆盖检查",
+      "description": "搜索标的历史K线并检查行情覆盖边界：按部署概念族返回，目录有活但无观测时诚实呈现缺口。",
+      "pack_id": "DydB2cal-M9l91IMJYHshA",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "paper-trading-strategy",
+      "label": "策略与回测",
+      "description": "从策略模板或沙箱自定义代码到回测解读与纸面运行，并把模拟盘结果落成可发布产物与数据集 schema。",
+      "pack_id": "DydB2cal-M9l91IMJYHshA",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "policy-interpretation",
+      "label": "政策与政治主体解读",
+      "description": "按原文提取政策作用范围与名义方向，跟踪政治主体公开信息与出处。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "policy-transmission-analysis",
+      "label": "政策识别与传导分析",
+      "description": "从政策信号识别、要点映射到区域/实体传导测算与持续跟踪，输出有来源的政策传导工作底稿。",
+      "pack_id": "ceuUUWYFYH_HiYnJ6UYqSg",
+      "skills_count": 4,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "portfolio-risk-management",
+      "label": "组合风险与再平衡",
+      "description": "风险预算、回撤体检、止损纪律与再平衡方案，输出带数据口径与风控参数的风险管理建议。",
+      "pack_id": "aMdkHzCbsc3fPsYiqMDUOA",
+      "skills_count": 4,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "quant-strategy-and-rotation",
+      "label": "策略、因子与轮动",
+      "description": "策略设计与回测解读、风控参数与模拟盘督导，因子库/暴露/筛选，以及自适应行业轮动状态、排序、组合与回测。",
+      "pack_id": "_FN7pti9TH5JMg3YnQut0w",
+      "skills_count": 12,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "report-breakdown",
+      "label": "研报与公告拆解",
+      "description": "拆解公告与研报要点，提取事件、财务、产业链与预期差线索，形成可追溯的研报拆解稿。",
+      "pack_id": "egaYyOaZVTf0FWlLvaGAQA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "review-table-provenance",
+      "label": "审查表与引证核验",
+      "description": "输出逐条审查结论的审查表，逐项标注引证核验状态（ok/warn/fail/unverified）与风险提示，法条依据经效力与生命周期核查。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 6,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "sentiment-analysis",
+      "label": "公告舆情审读与跟踪",
+      "description": "公告文本审读、舆情趋势跟踪与信号桥接，输出带原文引用与观察维度的舆情结论。",
+      "pack_id": "aMdkHzCbsc3fPsYiqMDUOA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "source-readiness-monitoring",
+      "label": "政务源水位与异常监测",
+      "description": "先核来源就绪与水位，再以时序异常卡暴露停更、断流或异常放大，并给出可复核的来源证据。",
+      "pack_id": "1HbpcL4LaB-csKpUQgN2Ew",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "store-business-checkup",
+      "label": "单店经营体检",
+      "description": "采集门店营收、成本、毛利与现金流参数，计算盈亏平衡、毛利结构、现金周期，并结合餐饮/零售行业环境信号输出经营行动清单。",
+      "pack_id": "egaYyOaZVTf0FWlLvaGAQA",
+      "skills_count": 6,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "vertical-packs",
+      "label": "垂直行业包与合规模块",
+      "description": "按劳动争议、刑事辩护、政策解读等垂直场景加载对应行业审查卡、合规模块与技能模板，逐项给出法条依据与适用边界。",
+      "pack_id": "G9yCxgu9RYC1MeR-Ci500g",
+      "skills_count": 8,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "video-content-team",
+      "label": "视频内容团队制作与审核",
+      "description": "按视频内容团队岗位流程完成前期样例、旁白方向、审片清单与回复口径，保留可核证据账本。",
+      "pack_id": "C6OQ8iJdICGH9dC9uBv0EQ",
+      "skills_count": 6,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "video-production",
+      "label": "视频制作成片",
+      "description": "用 VAAS 把想法做成真实视频：探车道与模板、逐镜出图、按需图生视频或确定性渲染成片、配旁白并取回可核产物，车道不可用时如实降级。",
+      "pack_id": "Zlq2Nry7UxydjLuML14SYQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "wanxing-control-plane",
+      "label": "线上运行控制平面",
+      "description": "用一套口径查看线上运行的租约、配额与并发、预算、凭据权限、准入、计量计费、审计、可观测与 SLA，并纳管 runner 机群、模型网关、registry、记忆、共享工作区与沙箱。",
+      "pack_id": "z63scmeO7gW0JqkCDaxh8A",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "wanxing-declare-run",
+      "label": "声明上线与交付形态",
+      "description": "把 agent、模型端点、MCP/工具服务、沙箱或数据抓取作业一次声明即上线，核对驻留、可达、健康自愈与稳定入口，并说明公有云/私有化/多机同形交付边界。",
+      "pack_id": "z63scmeO7gW0JqkCDaxh8A",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "website-content-team",
+      "label": "官网内容生产与口径",
+      "description": "按官网内容团队规范完成文案纪律、报价清晰度、节奏简报契约、断言来源账本与机器可读章节。",
+      "pack_id": "LjTJZWqSr2AOX7WEFTVlpg",
+      "skills_count": 6,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "zhiyu-bridge-guest",
+      "label": "IM 桥与访客席位",
+      "description": "把同一场智语对话去重同步到企业微信、飞书、Telegram、微信公众号四平台 IM 群，并为网站嵌入签发不登录、权限止于本场的访客席位。",
+      "pack_id": "UMS1dhAD6eeFe4HEkZf9kQ",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "zhiyu-coattend-room",
+      "label": "同场分身会议室",
+      "description": "人与自己的智能体分身在同一个语音/会议空间同场说话，双方发言可分可回溯，并提供分身在场与授权状态的单一读面。",
+      "pack_id": "UMS1dhAD6eeFe4HEkZf9kQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    }
+  ],
+  "catalog_only_entries": [
+    {
+      "id": "base-story-acceptance",
+      "label": "故事验收与蓝图共创",
+      "description": "由 gate receipt 与 change 关联聚合出用户故事的 verified / blocked / unknown 状态，支持故事与 change 双向追溯，并可用 tide-explore 人机共创产品蓝图。",
+      "pack_id": "L7xkQ1zHY5XnMHdtw9Dcgg",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "content-production-team",
+      "label": "内容制作与出片",
+      "description": "把选题与营销素材按岗位流程做成成片、长文、演示文稿与落地页，带证据账本、审校清单与出片工具包。",
+      "pack_id": "cgLRGMCCVtxhUh0Xyp1hMg",
+      "skills_count": 10,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "content-studio-artifacts",
+      "label": "内容创作与视觉产物",
+      "description": "面向内部沟通、市场速览与视觉产物，产出文档、PDF、页面、品牌视觉与可分享物料。",
+      "pack_id": "vG9ZfKRpcpm7cPAg9wxZhw",
+      "skills_count": 13,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "data-source-discovery",
+      "label": "数据源发现与自助采集",
+      "description": "发现可用数据源并完成自助采集、数据流转与治理，不依赖手写爬虫或自有电脑。",
+      "pack_id": "jjTwg8Tzl3zs9qwMDaezdA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "data-stewardship",
+      "label": "数据治理与修正",
+      "description": "读取数据集行、提交修正、查看与撤回修正记录并导出数据集，保证数据可追溯。",
+      "pack_id": "50Tp176hW0HYTTWXZbarKA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "edu-catalog-watch",
+      "label": "许可目录盯梢",
+      "description": "对启材许可目录做订阅增量与撤回巡检：每回合给出逐条目新资源/更新/撤回清单（含类别、目标标识与观测值），零增量照记台账不静默；写面只用订阅两工具。",
+      "pack_id": "FOiQib_-akGSs2Z7A6ptSQ",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "event-and-expectation-tracking",
+      "label": "事件与预期差跟踪",
+      "description": "公告事件识别、阅读、历史反应与跟踪，互动问答预期差抽取、信号解读、业绩对照与陈述，以及信息冲击检测、阅读、窗口统计与跟踪。",
+      "pack_id": "_FN7pti9TH5JMg3YnQut0w",
+      "skills_count": 12,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-artifact-ledger",
+      "label": "产出物台账",
+      "description": "读取 Tide 收紧后的交付证据台账：按结论统计的闸门回执与最近通过的产出物。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-ciyuan-hub",
+      "label": "词元通道",
+      "description": "本机自检词元 MCP 通道（operator mcp.json + fd-mcp-gateway）：已挂载/已注册/未配置逐项如实。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-connector-hub",
+      "label": "连接器中枢",
+      "description": "读取本机连接器台账：已登记 MCP 服务、凭证与注册表状态。凭证缺失如实标注未知。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-gateway-operations",
+      "label": "FACET 网关目录运维",
+      "description": "以安全方式浏览、登记、更新、启停与查重 AgentCard 网关目录，解释网关错误语义并保留变更依据。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-knowledge-base",
+      "label": "知识库",
+      "description": "读取知识库主结构的真实状态（facet 库 main.knowledge_pages / knowledge_feeds / knowledge_digests）。表在而内容未导入时报空态并说明原因，不报\"没有数据源\"，也不补 0。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-memory-store",
+      "label": "永忆记忆",
+      "description": "读取永忆页库的真实规模与最近页面（fd_memory 库 memory.pages / writes / page_links：1,183 页、22,744 条页间链接），协作摘要（public.collab_memory_entries）作为并列口径。库不可用返回错误态，不补 0。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-pack-acceptance",
+      "label": "功能集发布后验收",
+      "description": "按发布后自查清单确认用户装得上、装上了能用、工具真被调用过，并在工具不支持时检查是否诚实降级。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-pack-forge",
+      "label": "功能集铸造与合规改编",
+      "description": "发现可用 MCP 工具与技能、组装功能集 manifest 并做发布前校验；改编外部技能前先判定许可证与署名并换成平台工具。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-pack-recommend",
+      "label": "功能集推荐与概念解释",
+      "description": "按用户需求先问诊再推荐功能集（pack），解释 pack、订阅与安装的区别、版本快照语义及 MCP 工具权限披露口径。",
+      "pack_id": "0RdQE184anPUaMhIvFwndA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-rbac-console",
+      "label": "权限与决策",
+      "description": "读取 agent RBAC 的真实档位、策略与裁决计数。数据库不可用时返回错误态，不伪造策略数。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-registry-catalog",
+      "label": "注册目录",
+      "description": "读取已安装功能集、技能与 MCP 工具的注册名册，口径与能力注册表一致。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-runtime-observability",
+      "label": "运行时观测",
+      "description": "读取 FACET 运行时真实状态：本地端口与进程、Tide 收尾闸门回执、harness 目录。失败如实报错，不把缺数据画成 0。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "facet-tide-sprint",
+      "label": "潮汐冲刺",
+      "description": "读取本机 Tide 波次真实账本：波次清单、任务分组状态、并发容量。没有波次时返回空态并说明原因。",
+      "pack_id": null,
+      "skills_count": 0,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "independent-verdict",
+      "label": "独立裁决",
+      "description": "依据承诺条款与可复跑证据对履行结果出具独立判词，列明采信证据、争议点与边界；不替代司法或平台的最终裁决。",
+      "pack_id": "lQMUm4COSGNONDeAnOZ3ig",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "info-source-dashboard",
+      "label": "信息源与数据看板",
+      "description": "自助取数、实体与集合、指标查询与规则/指标集/看板搭建、PDF 语义检索、一键研究与头脑风暴，并读取证券市场结构观察数据。",
+      "pack_id": "50Tp176hW0HYTTWXZbarKA",
+      "skills_count": 15,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "investment-committee-workflow",
+      "label": "投研晨会与决策记录",
+      "description": "把投研结论组织为投委视角卡、晨会纪要与可追溯的投资决策记录，沉淀团队复盘依据。",
+      "pack_id": "YMSt-hRNiNWXrlLYC8PSiA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "legal-kg-citation-trace",
+      "label": "法律 KG 引证追溯",
+      "description": "经 fd-text-core 只读工具查询法律知识图谱的相关实体、引用方与被推翻/取代链路，返回带 provenance 的引证清单。",
+      "pack_id": "8b7pwPfqEjyXk4VkzZAvfQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "local-content-publishing",
+      "label": "本地内容发布",
+      "description": "把云端产物拉到本机，用本机浏览器登录态分发到视频与图文平台：本机登录、平台适配、人工确认后发布，并在平台失败时原样保留错误。",
+      "pack_id": "Zlq2Nry7UxydjLuML14SYQ",
+      "skills_count": 4,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "marketing-collateral",
+      "label": "宣传物料制作",
+      "description": "把一句产品定位或脚本做成可出片的宣传视频、文本/PDF/网页物料：本地渲染面自举、五种视频类型开箱可用、本地出片，物料按受众显式分享。",
+      "pack_id": "Zlq2Nry7UxydjLuML14SYQ",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "marketing-landing-catalog",
+      "label": "落地页与实体目录",
+      "description": "核对营销公开落地页与客服台入口，并经 market-public/list_entities 按实体类型返回带 code、名称与外部 anchors 的真实目录行。",
+      "pack_id": "eAsx-RYwIdUGWG2Pufz0dA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "options-research",
+      "label": "期权研究与定价",
+      "description": "期权定价、波动率与策略构建，输出带假设、参数与风险提示的期权研究结论。",
+      "pack_id": "_FN7pti9TH5JMg3YnQut0w",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "paper-trading-market-inspection",
+      "label": "行情覆盖检查",
+      "description": "搜索标的历史K线并检查行情覆盖边界：按部署概念族返回，目录有活但无观测时诚实呈现缺口。",
+      "pack_id": "DydB2cal-M9l91IMJYHshA",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "paper-trading-strategy",
+      "label": "策略与回测",
+      "description": "从策略模板或沙箱自定义代码到回测解读与纸面运行，并把模拟盘结果落成可发布产物与数据集 schema。",
+      "pack_id": "DydB2cal-M9l91IMJYHshA",
+      "skills_count": 1,
+      "toolkits_present": true,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "portfolio-risk-management",
+      "label": "组合风险与再平衡",
+      "description": "风险预算、回撤体检、止损纪律与再平衡方案，输出带数据口径与风控参数的风险管理建议。",
+      "pack_id": "aMdkHzCbsc3fPsYiqMDUOA",
+      "skills_count": 4,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "quant-strategy-and-rotation",
+      "label": "策略、因子与轮动",
+      "description": "策略设计与回测解读、风控参数与模拟盘督导，因子库/暴露/筛选，以及自适应行业轮动状态、排序、组合与回测。",
+      "pack_id": "_FN7pti9TH5JMg3YnQut0w",
+      "skills_count": 12,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "report-breakdown",
+      "label": "研报与公告拆解",
+      "description": "拆解公告与研报要点，提取事件、财务、产业链与预期差线索，形成可追溯的研报拆解稿。",
+      "pack_id": "egaYyOaZVTf0FWlLvaGAQA",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "sentiment-analysis",
+      "label": "公告舆情审读与跟踪",
+      "description": "公告文本审读、舆情趋势跟踪与信号桥接，输出带原文引用与观察维度的舆情结论。",
+      "pack_id": "aMdkHzCbsc3fPsYiqMDUOA",
+      "skills_count": 3,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "source-readiness-monitoring",
+      "label": "政务源水位与异常监测",
+      "description": "先核来源就绪与水位，再以时序异常卡暴露停更、断流或异常放大，并给出可复核的来源证据。",
+      "pack_id": "1HbpcL4LaB-csKpUQgN2Ew",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "video-content-team",
+      "label": "视频内容团队制作与审核",
+      "description": "按视频内容团队岗位流程完成前期样例、旁白方向、审片清单与回复口径，保留可核证据账本。",
+      "pack_id": "C6OQ8iJdICGH9dC9uBv0EQ",
+      "skills_count": 6,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "wanxing-control-plane",
+      "label": "线上运行控制平面",
+      "description": "用一套口径查看线上运行的租约、配额与并发、预算、凭据权限、准入、计量计费、审计、可观测与 SLA，并纳管 runner 机群、模型网关、registry、记忆、共享工作区与沙箱。",
+      "pack_id": "z63scmeO7gW0JqkCDaxh8A",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "website-content-team",
+      "label": "官网内容生产与口径",
+      "description": "按官网内容团队规范完成文案纪律、报价清晰度、节奏简报契约、断言来源账本与机器可读章节。",
+      "pack_id": "LjTJZWqSr2AOX7WEFTVlpg",
+      "skills_count": 6,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "zhiyu-bridge-guest",
+      "label": "IM 桥与访客席位",
+      "description": "把同一场智语对话去重同步到企业微信、飞书、Telegram、微信公众号四平台 IM 群，并为网站嵌入签发不登录、权限止于本场的访客席位。",
+      "pack_id": "UMS1dhAD6eeFe4HEkZf9kQ",
+      "skills_count": 2,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    },
+    {
+      "id": "zhiyu-coattend-room",
+      "label": "同场分身会议室",
+      "description": "人与自己的智能体分身在同一个语音/会议空间同场说话，双方发言可分可回溯，并提供分身在场与授权状态的单一读面。",
+      "pack_id": "UMS1dhAD6eeFe4HEkZf9kQ",
+      "skills_count": 1,
+      "toolkits_present": false,
+      "source_kind": "catalog_entry"
+    }
+  ],
   "errors": [],
-  "generated_at": "2027-01-02T02:07:07Z",
+  "warnings": [
+    {
+      "file": "civil-litigation.ability.json",
+      "ability_id": "civil-litigation",
+      "kept": "civil-litigation/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "contract-review.ability.json",
+      "ability_id": "contract-review",
+      "kept": "contract-review/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "criminal-defense.ability.json",
+      "ability_id": "criminal-defense",
+      "kept": "criminal-defense/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "industry-chain-analysis.ability.json",
+      "ability_id": "industry-chain-analysis",
+      "kept": "industry-chain-analysis/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "labor-compensation.ability.json",
+      "ability_id": "labor-compensation",
+      "kept": "labor-compensation/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "legal-research.ability.json",
+      "ability_id": "legal-research",
+      "kept": "legal-research/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "legal-selfhelp.ability.json",
+      "ability_id": "legal-selfhelp",
+      "kept": "legal-selfhelp/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "lesson-preparation.ability.json",
+      "ability_id": "lesson-preparation",
+      "kept": "lesson-preparation/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "litigation-docs.ability.json",
+      "ability_id": "litigation-docs",
+      "kept": "litigation-docs/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "matter-workspace.ability.json",
+      "ability_id": "matter-workspace",
+      "kept": "matter-workspace/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    },
+    {
+      "file": "policy-interpretation.ability.json",
+      "ability_id": "policy-interpretation",
+      "kept": "policy-interpretation/ability.json",
+      "note": "duplicate manifest in extra source ignored; primary manifest kept"
+    }
+  ],
+  "generated_at": "2027-01-02T02:42:21Z",
   "source": {
     "path": "/tmp/fd-ability-origin-main/abilities",
+    "extra_dirs": [
+      "/tmp/fd-ability-origin-main/docs/ability-portfolio/ability-manifests"
+    ],
+    "catalog_json": "/tmp/fd-ability-origin-main/web/public/domains.json",
     "repo": "FindDataTechnology/platform",
-    "commit": "ca1ba7785201a021585eafe0aa6a01f5773ffd5e"
+    "commit": "7e7c8f83c1"
   },
   "consumer_refs": {
     "schema": "facet.ability-consumer-refs/1",
     "total_distinct_refs": 8,
-    "resolved_count": 4,
-    "unresolved_count": 4,
-    "unresolved_ids": [
-      "artifact-building",
-      "content-studio-artifacts",
-      "facet-tide-sprint",
-      "quant-compute-core"
-    ],
+    "resolved_count": 8,
+    "unresolved_count": 0,
+    "unresolved_ids": [],
     "refs": [
       {
         "id": "artifact-building",
@@ -2267,7 +3800,7 @@
           "shared/fleet-board-contribution/manifest.json",
           "shared/fleet-eval-sentinel/manifest.json"
         ],
-        "resolved": false
+        "resolved": true
       },
       {
         "id": "content-studio-artifacts",
@@ -2275,7 +3808,7 @@
         "packs": [
           "marketing/content-production-roles/manifest.json"
         ],
-        "resolved": false
+        "resolved": true
       },
       {
         "id": "erp-ledger-core",
@@ -2307,7 +3840,7 @@
         "packs": [
           "tide/tide-coding-roles/manifest.json"
         ],
-        "resolved": false
+        "resolved": true
       },
       {
         "id": "fleet-forging",
@@ -2326,7 +3859,7 @@
           "invest/invest-team-grader/manifest.json",
           "invest/invest-team-grader-roles/manifest.json"
         ],
-        "resolved": false
+        "resolved": true
       },
       {
         "id": "video-production",
@@ -2347,6 +3880,6 @@
       }
     ],
     "packs_source": "/tmp/fleet-packs-origin-main",
-    "packs_commit": "2db51c2d99c26bdc1d5b8902c34b2c671f485c5e"
+    "packs_commit": null
   }
 }

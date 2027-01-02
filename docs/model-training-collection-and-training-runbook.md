@@ -143,14 +143,14 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 
 - [ ] 冻结 `facet.ability/1` 稳定字段与 catalog snapshot 格式（见 ability-system blueprint）；
 - [x] 落地 `task_plan_event/1` 校验器与测试（`src/bench/model_flywheel/task_plan.py`、`tests/test_task_plan_event.py`，2027-01-02）；append-only 写入待接采集路径；
-- [ ] 在 spawn/chat/work 路径记录候选集、选中集、选择来源、目录快照 digest；
-- [ ] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`；
-- [ ] 复用 `decision_model.py` 落 CPU 基线 scorer 与 shadow 推理；
+- [ ] 在 spawn/chat/work 路径记录候选集、选中集、选择来源、目录快照 digest（`task_plan_event/1` 写入路径，跨平台仓库）；
+- [x] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`（`src/bench/model_flywheel/plan_exporter.py`、`scripts/plan_exporter.py`，2027-01-02）；
+- [x] 落 CPU 基线 scorer 与 shadow 推理（`src/bench/model_flywheel/plan_shadow.py`，纯 Python 哈希特征逻辑回归，仅 shadow/离线；未接线上推理）；
 - [ ] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟；
 - [ ] 准备 `train_sft.py verify`（仅 tokenizer）与合成 fixture 测试；
 - [ ] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单；
 - [ ] 写自动采集/导出/告警的 launchd/systemd 运行手册；
-- [x] 生成当前能力目录盘点与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}`，53 个 Ability / 4 个未解析 consumer ref）。
+- [x] 生成当前能力目录盘点与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}`：64 个 `ability/1` manifest + 73 个 catalog 条目 = 104 个已知 ID，consumer refs 8/8 可解析）。
 
 ### 硬件到位后立刻做（按顺序）
 

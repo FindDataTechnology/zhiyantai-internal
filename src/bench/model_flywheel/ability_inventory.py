@@ -15,7 +15,7 @@ import re
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 ABILITY_SCHEMA = "ability/1"
 INVENTORY_SCHEMA = "facet.ability-inventory/1"
@@ -154,8 +154,56 @@ def normalize_ability(doc: dict[str, Any], source_file: str) -> dict[str, Any]:
     return record
 
 
-def scan_abilities(src_dir: str | Path, *, catalog_version: str = "v0.1-draft") -> dict[str, Any]:
-    """Scan all ability/1 JSON documents under *src_dir* and return a report.
+def scan_catalog_entries(catalog_json: str | Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read ``web/public/domains.json#abilityCatalog`` entries.
+
+    Catalog entries are lighter than ``ability/1`` manifests (label, pack,
+    skills, explain); they count as known ability IDs for consumer-reference
+    resolution, but are not treated as validated manifests.
+    """
+    path = Path(catalog_json)
+    errors: list[dict[str, Any]] = []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - surface unreadable catalog
+        return [], [{"file": str(path), "error": f"invalid_json: {exc}"}]
+    entries = data.get("abilityCatalog") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return [], [{"file": str(path), "error": "abilityCatalog: required list"}]
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not _nonempty(entry.get("id")):
+            errors.append({"file": str(path), "error": f"abilityCatalog[{index}]: missing id"})
+            continue
+        ability_id = str(entry["id"]).strip()
+        if ability_id in seen:
+            errors.append({"file": str(path), "error": f"duplicate_id: {ability_id}"})
+            continue
+        seen.add(ability_id)
+        rows.append(
+            {
+                "id": ability_id,
+                "label": str(entry.get("label") or entry.get("label_en") or "").strip(),
+                "description": str(entry.get("description") or "").strip()[:240],
+                "pack_id": entry.get("packId") or entry.get("pack"),
+                "skills_count": len(entry.get("skills") or []),
+                "toolkits_present": _nonempty(entry.get("toolkits")),
+                "source_kind": "catalog_entry",
+            }
+        )
+    rows.sort(key=lambda r: r["id"])
+    return rows, errors
+
+
+def scan_abilities(
+    src_dir: str | Path,
+    *,
+    catalog_version: str = "v0.1-draft",
+    extra_dirs: Sequence[str | Path] | None = None,
+    catalog_json: str | Path | None = None,
+) -> dict[str, Any]:
+    """Scan all ``ability/1`` manifests plus catalog-only ability entries.
 
     The returned report is deterministic for a given source tree + catalog
     version except for the ``generated_at`` field added by ``build_report``.
@@ -165,34 +213,58 @@ def scan_abilities(src_dir: str | Path, *, catalog_version: str = "v0.1-draft") 
         raise FileNotFoundError(f"ability source directory not found: {root}")
 
     errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
     abilities: list[dict[str, Any]] = []
     seen_ids: dict[str, str] = {}
 
-    files = sorted(root.rglob("*.json"))
-    for path in files:
-        rel = path.relative_to(root).as_posix()
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001 - surface bad files in audit
-            errors.append({"file": rel, "error": f"invalid_json: {exc}"})
-            continue
-        if not isinstance(doc, dict) or doc.get("schema") != ABILITY_SCHEMA:
-            continue
-        record = normalize_ability(doc, rel)
-        ability_id = record.get("id")
-        if not ability_id:
-            errors.append({"file": rel, "error": "missing_id"})
-            continue
-        if ability_id in seen_ids:
-            errors.append(
-                {
+    roots: list[Path] = [root]
+    for extra in extra_dirs or []:
+        extra_root = Path(extra)
+        if not extra_root.exists():
+            raise FileNotFoundError(f"extra ability source directory not found: {extra_root}")
+        roots.append(extra_root)
+
+    for root_index, source_root in enumerate(roots):
+        for path in sorted(source_root.rglob("*.json")):
+            rel = path.relative_to(source_root).as_posix()
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001 - surface bad files in audit
+                errors.append({"file": rel, "error": f"invalid_json: {exc}"})
+                continue
+            if not isinstance(doc, dict) or doc.get("schema") != ABILITY_SCHEMA:
+                continue
+            record = normalize_ability(doc, rel)
+            ability_id = record.get("id")
+            if not ability_id:
+                errors.append({"file": rel, "error": "missing_id"})
+                continue
+            if ability_id in seen_ids:
+                entry = {
                     "file": rel,
-                    "error": f"duplicate_id: {ability_id} (first in {seen_ids[ability_id]})",
+                    "ability_id": ability_id,
+                    "kept": seen_ids[ability_id],
                 }
-            )
-            continue
-        seen_ids[ability_id] = rel
-        abilities.append(record)
+                if root_index == 0:
+                    errors.append(
+                        {
+                            "file": rel,
+                            "error": f"duplicate_id: {ability_id} (first in {seen_ids[ability_id]})",
+                        }
+                    )
+                else:
+                    entry["note"] = "duplicate manifest in extra source ignored; primary manifest kept"
+                    warnings.append(entry)
+                continue
+            seen_ids[ability_id] = rel
+            abilities.append(record)
+
+    catalog_entries: list[dict[str, Any]] = []
+    if catalog_json is not None:
+        catalog_entries, catalog_errors = scan_catalog_entries(catalog_json)
+        errors.extend(catalog_errors)
+    catalog_only = [entry for entry in catalog_entries if entry["id"] not in seen_ids]
+    known_ids = set(seen_ids) | {entry["id"] for entry in catalog_entries}
 
     abilities.sort(key=lambda r: (r["domain"] or "", r["id"] or "", r["version"] or ""))
     domain_counts = Counter(r["domain"] or "(missing)" for r in abilities)
@@ -213,8 +285,22 @@ def scan_abilities(src_dir: str | Path, *, catalog_version: str = "v0.1-draft") 
         }
         for r in abilities
     ]
+    catalog_identity_rows = [
+        {
+            "id": entry["id"],
+            "pack_id": entry.get("pack_id"),
+            "skills_count": entry.get("skills_count", 0),
+        }
+        for entry in catalog_entries
+    ]
     catalog_digest = _sha256_text(
-        _canonical_json({"catalog_version": catalog_version, "abilities": identity_rows})
+        _canonical_json(
+            {
+                "catalog_version": catalog_version,
+                "abilities": identity_rows,
+                "catalog_entries": catalog_identity_rows,
+            }
+        )
     )
 
     return {
@@ -223,12 +309,20 @@ def scan_abilities(src_dir: str | Path, *, catalog_version: str = "v0.1-draft") 
         "catalog_digest": catalog_digest,
         "summary": {
             "total": len(abilities),
+            "manifests": len(abilities),
+            "catalog_entries": len(catalog_entries),
+            "catalog_only": len(catalog_only),
+            "catalog_overlap": len(catalog_entries) - len(catalog_only),
+            "known_abilities": len(known_ids),
             "statuses": dict(sorted(status_counts.items())),
             "domains": dict(sorted(domain_counts.items())),
             "missing_reasons": dict(sorted(missing_counts.items())),
         },
         "abilities": abilities,
+        "catalog_entries": catalog_entries,
+        "catalog_only_entries": catalog_only,
         "errors": errors,
+        "warnings": warnings,
     }
 
 
@@ -287,18 +381,28 @@ def build_report(
     generated_at: str | None = None,
     packs_src: str | Path | None = None,
     packs_commit: str | None = None,
+    extra_dirs: Sequence[str | Path] | None = None,
+    catalog_json: str | Path | None = None,
 ) -> dict[str, Any]:
-    report = scan_abilities(src_dir, catalog_version=catalog_version)
+    report = scan_abilities(
+        src_dir,
+        catalog_version=catalog_version,
+        extra_dirs=extra_dirs,
+        catalog_json=catalog_json,
+    )
     report["generated_at"] = generated_at or datetime.now(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
     report["source"] = {
         "path": str(src_dir),
+        "extra_dirs": [str(p) for p in (extra_dirs or [])],
+        "catalog_json": str(catalog_json) if catalog_json is not None else None,
         "repo": source_repo,
         "commit": source_commit,
     }
     if packs_src is not None:
         known_ids = {r["id"] for r in report["abilities"] if r.get("id")}
+        known_ids |= {e["id"] for e in report.get("catalog_entries", []) if e.get("id")}
         report["consumer_refs"] = scan_ability_refs(packs_src, known_ids)
         report["consumer_refs"]["packs_source"] = str(packs_src)
         report["consumer_refs"]["packs_commit"] = packs_commit
@@ -319,7 +423,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append("## Summary")
     lines.append("")
-    lines.append(f"- total: **{summary.get('total', 0)}**")
+    lines.append(f"- manifests: **{summary.get('manifests', summary.get('total', 0))}**")
+    if "catalog_entries" in summary:
+        lines.append(f"- domains.json abilityCatalog entries: **{summary.get('catalog_entries', 0)}**")
+        lines.append(f"- catalog-only (no manifest): **{summary.get('catalog_only', 0)}**")
+        lines.append(f"- known abilities (manifest ∪ catalog): **{summary.get('known_abilities', 0)}**")
     for status, count in (summary.get("statuses") or {}).items():
         lines.append(f"- {status}: **{count}**")
     lines.append("")
@@ -351,6 +459,18 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{record.get('status')} | {reasons} |"
         )
     lines.append("")
+    catalog_only = report.get("catalog_only_entries") or []
+    if catalog_only:
+        lines.append("## Catalog-only ability entries (no ability/1 manifest)")
+        lines.append("")
+        lines.append("| id | label | pack_id | skills |")
+        lines.append("|---|---|---|---:|")
+        for entry in catalog_only:
+            lines.append(
+                f"| {entry.get('id')} | {entry.get('label')} | "
+                f"{entry.get('pack_id') or '—'} | {entry.get('skills_count', 0)} |"
+            )
+        lines.append("")
     consumer = report.get("consumer_refs")
     if consumer:
         lines.append("## Consumer references")
@@ -375,6 +495,14 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"{'yes' if row.get('resolved') else 'NO'} | {packs} |"
             )
         lines.append("")
+    if report.get("warnings"):
+        lines.append("## Warnings")
+        lines.append("")
+        for warn in report["warnings"]:
+            lines.append(
+                f"- `{warn.get('file')}`: duplicate id `{warn.get('ability_id')}` ignored; kept `{warn.get('kept')}`"
+            )
+        lines.append("")
     if report.get("errors"):
         lines.append("## Errors")
         lines.append("")
@@ -397,6 +525,8 @@ def write_outputs(report: dict[str, Any], *, out_json: str | Path, out_md: str |
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan ability/1 manifests into an inventory report.")
     parser.add_argument("--src", required=True, help="directory containing abilities/**/*.json")
+    parser.add_argument("--extra-dir", action="append", default=[], help="extra directory of ability/1 manifests (e.g. docs/ability-portfolio/ability-manifests)")
+    parser.add_argument("--catalog-json", help="domains.json containing abilityCatalog entries")
     parser.add_argument("--out-json", required=True)
     parser.add_argument("--out-md")
     parser.add_argument("--catalog-version", default="v0.1-draft")
@@ -415,10 +545,14 @@ def main(argv: list[str] | None = None) -> int:
         generated_at=args.generated_at,
         packs_src=args.packs_src,
         packs_commit=args.packs_commit,
+        extra_dirs=args.extra_dir,
+        catalog_json=args.catalog_json,
     )
     write_outputs(report, out_json=args.out_json, out_md=args.out_md)
     print(
-        f"abilities={report['summary']['total']} statuses={report['summary']['statuses']} "
+        f"abilities={report['summary']['total']} catalog_entries={report['summary'].get('catalog_entries', 0)} "
+        f"known={report['summary'].get('known_abilities', report['summary']['total'])} "
+        f"statuses={report['summary']['statuses']} "
         f"digest={report['catalog_digest']} errors={len(report['errors'])}"
     )
     return 0 if not report["errors"] else 2
