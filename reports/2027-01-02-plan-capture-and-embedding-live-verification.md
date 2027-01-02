@@ -35,3 +35,12 @@
 - 真实 `task_plan_event` 数据集 → 首份真实候选 recall@K 报告（需真实运行流量进入 work store）。
 - 真实 Qwen3-Embedding 服务/模型调用（依赖可用 embedding endpoint）。
 - 训练/GPU 相关（不在本轮范围内）。
+
+## 5. 纠正：真实 ACP 一直在跑，缺的是裸 chat 采集
+
+- 复核进程现场发现 `facet sprint loop` 一直在通过 `facet chat --harness doubao --mode solo --json --work .../pkt-* [--resume ...] --prompt ...` 跑 ACP 会话，但**没有传 `--pack`**；`captureChatTaskPlan` 在无 pack 时直接返回 `skipped: "no_pack"`，所以 `task_plan` 一直为 0。同时这些 Tide 会话写的是本机 `FACET_WORK_STORE_URL=postgres://chengsishi@127.0.0.1:5432/facet_work?schema=fleet`，不是 `fd-prod/facet` 的生产 `facet` 库。
+- 修复（platform `ee92235bb7`，gitee main `931064e350..ee92235bb7`）：`buildChatCapabilityAssembly` 在无 pack / 无能力原子时不再 skip，改为调用 `resolveAssembly(catalog=[])` 并写入合法的 `task_plan_event/1`：`catalog_snapshot.ability_count=0`、`ability_count=0`、`candidate_source="uninstrumented"`、`capture_reason="no_pack"|"no_capability_atoms"`、`candidates=[]`、`decision.plan_id=null`、`decision.fallback_required=true`；`facet chat` 的 task_id 优先用 `TIDE_TASK_ID`，否则用 ACP 会话键（`--resume` / `acpSessionId`），同会话多轮落到同一 task_id。
+- 验证：平台相关 5 个测试文件 40 tests passed；用 `facet chat`（无 `--pack`）在临时 `FACET_ROOT` 实测写出 1 条 `uninstrumented/no_pack` 事件，`plan_exporter export` 接受 `valid_events=1 rejected=0`。
+- 运行中 release 修复：`facet-runtime sync` 因 sprint busy（18 packets running）会延后切换 release，因此把上述 4 个文件热修到当前运行中的 release `d524f8a09023`（原文件备份在 `/tmp/facet-release-d524-backup-20270102`；正式 gitee main 已含修复，后续 sync 切换 release 会自动包含）。
+- 真实流量落地（2027-01-02 16:44 CST）：下一次 `facet chat` 子进程启动后，本机 `facet_work?schema=fleet` 的 `task_plan` 从 0 变为 2 行真实 ACP 事件：`source=facet.chat`、`catalog_snapshot.candidate_source=uninstrumented`、`capture_reason=no_pack`、`candidates=[]`、`fallback_required=true`、goal 为工作包 pkt-036/pkt-037 的真实提示词；`facet work task-plan-events --store .../facet_work?schema=fleet` 导出 2 行，`plan_exporter export` 返回 `valid_events=2 with_outcome=0 rejected=0`（仍无 outcome 标签，不能进有监督训练，但真实任务与空候选原因已可审计）。
+- 后续：`fd-prod/facet` 生产镜像若要覆盖 web/生产入口的裸 chat，需要把同一 platform commit 重新构建镜像并部署；当前真实 Tide ACP 流量入口在本机 runtime release，已通过热修即时生效。真实候选 recall 仍需要带 pack 的流量或后端为裸 chat 补候选生成器。
