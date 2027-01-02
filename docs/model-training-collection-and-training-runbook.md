@@ -143,7 +143,8 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 
 - [ ] 冻结 `facet.ability/1` 稳定字段与 catalog snapshot 格式（见 ability-system blueprint）；
 - [x] 落地 `task_plan_event/1` 校验器与测试（`src/bench/model_flywheel/task_plan.py`、`tests/test_task_plan_event.py`，2027-01-02）；append-only 写入待接采集路径；
-- [ ] 在 spawn/chat/work 路径记录候选集、选中集、选择来源、目录快照 digest（`task_plan_event/1` 写入路径，跨平台仓库）；
+- [x] 在 `facet work declare`（source=`facet.work`）与 Tide goal loop（source=`tide.sprint`）写入 `task_plan_event/1` 决策快照；spawn 沿用已声明快照，`facet work task-plan-events` 导出 JSONL（platform `74c85cd23b`，2027-01-02）；
+- [ ] FACET chat 路径记录候选集：chat 尚无 capability-set 装配/候选集，当前没有 plan event 可写（待 chat 能力装配设计）；
 - [x] 写 `export-plan-events` / `build-plan-dataset` / `dataset_manifest`（`src/bench/model_flywheel/plan_exporter.py`、`scripts/plan_exporter.py`，2027-01-02）；
 - [x] 落 CPU 基线 scorer 与 shadow 推理（`src/bench/model_flywheel/plan_shadow.py`，纯 Python 哈希特征逻辑回归，仅 shadow/离线；未接线上推理）；
 - [ ] 评测脚本：候选 recall@K、校准 Brier/ECE、覆盖率—接受准确率、失败召回、成本/延迟；

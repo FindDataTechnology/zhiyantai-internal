@@ -2,8 +2,8 @@
 
 - schema: `facet.ability-inventory/1`
 - catalog_digest: `0a35dda6312255b1bb583c2197f7a024323110d270e01bd70946f31267478d22`
-- generated_at: `2027-01-02T02:42:21Z`
-- source: `FindDataTechnology/platform` @ `7e7c8f83c1`
+- generated_at: `2027-01-02T03:01:00Z`
+- source: `FindDataTechnology/platform` @ `cf92879ef1`
 
 ## Summary
 

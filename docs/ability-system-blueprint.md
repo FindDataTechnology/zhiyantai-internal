@@ -189,7 +189,7 @@ draft → contract_validated → smoke_tested → published → deprecated
 
 ## 12. v0.1-draft 盘点结果（2027-01-02）
 
-已提供只读盘点工具 `scripts/ability_inventory.py`（核心模块 `src/bench/model_flywheel/ability_inventory.py`），合并 `FindDataTechnology/platform@7e7c8f83c1` 的三类目录来源（`abilities/**/*.json`、`docs/ability-portfolio/ability-manifests/*.ability.json`、`web/public/domains.json#abilityCatalog`）生成：
+已提供只读盘点工具 `scripts/ability_inventory.py`（核心模块 `src/bench/model_flywheel/ability_inventory.py`），合并 `FindDataTechnology/platform@cf92879ef1` 的三类目录来源（`abilities/**/*.json`、`docs/ability-portfolio/ability-manifests/*.ability.json`、`web/public/domains.json#abilityCatalog`）生成：
 
 - `reports/2027-01-02-ability-inventory.json`
 - `reports/2027-01-02-ability-inventory.md`

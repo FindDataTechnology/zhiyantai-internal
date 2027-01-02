@@ -3758,7 +3758,7 @@
       "note": "duplicate manifest in extra source ignored; primary manifest kept"
     }
   ],
-  "generated_at": "2027-01-02T02:42:21Z",
+  "generated_at": "2027-01-02T03:01:00Z",
   "source": {
     "path": "/tmp/fd-ability-origin-main/abilities",
     "extra_dirs": [
@@ -3766,7 +3766,7 @@
     ],
     "catalog_json": "/tmp/fd-ability-origin-main/web/public/domains.json",
     "repo": "FindDataTechnology/platform",
-    "commit": "7e7c8f83c1"
+    "commit": "cf92879ef1"
   },
   "consumer_refs": {
     "schema": "facet.ability-consumer-refs/1",
