@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 TASK_PLAN_EVENT_SCHEMA = "task_plan_event/1"
+TASK_PLAN_OUTCOME_SCHEMA = "task_plan_outcome/1"
 OUTCOME_FIELDS = ("execution", "verification", "measurements", "attribution")
 
 SOURCE_VALUES = {"facet.work", "facet.chat", "tide.sprint", "api"}
@@ -315,6 +316,28 @@ def validate_task_plan_event(event: Any) -> list[str]:
     return errors
 
 
+def validate_task_plan_outcome_envelope(event: Any) -> list[str]:
+    """Validate an append-only outcome record linked to a decision event."""
+    if not isinstance(event, dict):
+        return ["event: must be an object"]
+    errors: list[str] = []
+    if event.get("schema") != TASK_PLAN_OUTCOME_SCHEMA:
+        errors.append(f"schema: must be {TASK_PLAN_OUTCOME_SCHEMA!r}")
+    for field in ("event_id", "task_id"):
+        if not _is_nonempty_str(event.get(field)):
+            errors.append(f"{field}: required non-empty string")
+    occurred_at = event.get("occurred_at")
+    if occurred_at is not None and not _is_iso_datetime_with_tz(occurred_at):
+        errors.append("occurred_at: must be an ISO-8601 datetime with timezone when present")
+    outcome = {field: event.get(field) for field in OUTCOME_FIELDS if field in event}
+    missing = [field for field in OUTCOME_FIELDS if field not in event]
+    if missing:
+        errors.append(f"outcome: missing required fields: {', '.join(missing)}")
+    else:
+        errors.extend(validate_outcome_segment(outcome))
+    return errors
+
+
 def split_decision_and_outcome(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Split an event into a decision snapshot and an outcome segment.
 
@@ -337,3 +360,16 @@ def split_decision_and_outcome(event: dict[str, Any]) -> tuple[dict[str, Any], d
         if event.get("task_id") is not None:
             outcome["task_id"] = event.get("task_id")
     return decision, outcome
+
+
+def split_outcome_envelope(event: dict[str, Any]) -> dict[str, Any]:
+    """Extract the outcome segment from a standalone outcome envelope."""
+    outcome = {
+        field: copy.deepcopy(event[field])
+        for field in OUTCOME_FIELDS
+        if field in event
+    }
+    for field in ("event_id", "task_id", "tenant_id", "domain", "occurred_at", "run_id", "source"):
+        if event.get(field) is not None:
+            outcome[field] = copy.deepcopy(event[field])
+    return outcome

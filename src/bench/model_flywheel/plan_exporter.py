@@ -25,8 +25,11 @@ from typing import Any, Iterable
 
 from .task_plan import (
     OUTCOME_FIELDS,
+    TASK_PLAN_OUTCOME_SCHEMA,
     split_decision_and_outcome,
+    split_outcome_envelope,
     validate_task_plan_event,
+    validate_task_plan_outcome_envelope,
 )
 
 PLAN_EXPORT_SCHEMA = "task_plan_event_export/1"
@@ -143,6 +146,7 @@ def export_plan_events(
     outcome_rows: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     valid_events: list[dict[str, Any]] = []
+    embedded_outcome_count = 0
     total_rows = 0
 
     for path in _input_files(events_path):
@@ -152,7 +156,12 @@ def export_plan_events(
             if isinstance(event, dict) and "__parse_error__" in event:
                 rejected.append({"source": source_name, "line": line_no, "errors": [event["__parse_error__"]]})
                 continue
-            errors = validate_task_plan_event(event)
+            is_outcome_envelope = isinstance(event, dict) and event.get("schema") == TASK_PLAN_OUTCOME_SCHEMA
+            errors = (
+                validate_task_plan_outcome_envelope(event)
+                if is_outcome_envelope
+                else validate_task_plan_event(event)
+            )
             if errors:
                 rejected.append(
                     {
@@ -171,9 +180,13 @@ def export_plan_events(
             if domain and event.get("domain") != domain:
                 continue
             valid_events.append(event)
+            if is_outcome_envelope:
+                outcome_rows.append(split_outcome_envelope(event))
+                continue
             decision, outcome = split_decision_and_outcome(event)
             decision_rows.append(decision)
             if outcome:
+                embedded_outcome_count += 1
                 outcome_rows.append(outcome)
 
     _write_jsonl(out / "decision_snapshots.jsonl", decision_rows)
@@ -212,8 +225,11 @@ def export_plan_events(
         },
         "total_rows": total_rows,
         "valid_events": len(decision_rows),
+        "valid_decisions": len(decision_rows),
+        "valid_outcomes": len(outcome_rows),
         "with_outcome": len(outcome_rows),
-        "decision_only": len(decision_rows) - len(outcome_rows),
+        "decision_with_embedded_outcome": embedded_outcome_count,
+        "decision_only": len(decision_rows) - embedded_outcome_count,
         "rejected_events": len(rejected),
         "events_digest": events_digest,
         "label_counts": dict(sorted(labels.items())),

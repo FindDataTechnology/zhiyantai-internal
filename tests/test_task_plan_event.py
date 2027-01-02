@@ -8,9 +8,11 @@ from pathlib import Path
 
 from src.bench.model_flywheel.task_plan import (
     split_decision_and_outcome,
+    split_outcome_envelope,
     validate_decision_snapshot,
     validate_outcome_segment,
     validate_task_plan_event,
+    validate_task_plan_outcome_envelope,
 )
 
 PLAN_HASH = "sha256:" + "a" * 64
@@ -152,6 +154,38 @@ def test_machine_self_eval_label_source_is_rejected():
     event["verification"]["label_source"] = "machine_self_eval"
     errors = validate_task_plan_event(event)
     assert any("label_source" in e for e in errors)
+
+
+def test_standalone_outcome_envelope_validates_and_splits():
+    outcome = _outcome()
+    envelope = {
+        "schema": "task_plan_outcome/1",
+        "event_id": "tpo_001",
+        "task_id": "task_001",
+        "tenant_id": "default",
+        "domain": "law-workbench",
+        "occurred_at": "2027-01-02T00:01:00Z",
+        "source": "facet.chat",
+        **outcome,
+    }
+    assert validate_task_plan_outcome_envelope(envelope) == []
+    extracted = split_outcome_envelope(envelope)
+    assert extracted["event_id"] == "tpo_001"
+    assert extracted["task_id"] == "task_001"
+    assert extracted["domain"] == "law-workbench"
+    assert extracted["verification"]["verdict"] == "pass"
+
+
+def test_standalone_outcome_envelope_rejects_missing_segment():
+    envelope = {
+        "schema": "task_plan_outcome/1",
+        "event_id": "tpo_001",
+        "task_id": "task_001",
+        "occurred_at": "2027-01-02T00:01:00Z",
+        "execution": _outcome()["execution"],
+    }
+    errors = validate_task_plan_outcome_envelope(envelope)
+    assert any("verification" in e and "missing required fields" in e for e in errors)
 
 
 def test_split_decision_and_outcome_is_non_overlapping_and_does_not_mutate():

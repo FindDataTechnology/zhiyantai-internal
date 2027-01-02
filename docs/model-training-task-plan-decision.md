@@ -177,6 +177,40 @@ Task x + constraints
 - prompt/transcript 有界裁剪、敏感信息脱敏；沿用 `observed_runtime` 的有界上下文思路；
 - 未选中候选也必须保留（至少保留候选生成器返回的 top-K 与生成来源），否则无法评估候选召回和选择偏差。
 
+### 3.4 独立结果信封 `task_plan_outcome/1`
+
+结果段不强写回决策行，而是执行结束后追加一条**独立信封**（同一本账 kind=`task_plan`，用 `schema` 区分）：
+
+```json
+{
+  "schema": "task_plan_outcome/1",
+  "event_id": "tpe_...",
+  "task_id": "...",
+  "tenant_id": "default",
+  "domain": "chat",
+  "occurred_at": "2027-01-02T00:01:00Z",
+  "run_id": null,
+  "source": "facet.chat",
+  "execution": {"status": "done", "harness": "doubao", "retries": 0, "steps": []},
+  "verification": {"verdict": "unknown", "verifier_refs": [], "failure_reasons": [], "label_source": "none"},
+  "measurements": {"latency_ms": 1200, "cost": 0, "tokens": 42, "tool_calls": 0},
+  "attribution": {"failure_class": "none"}
+}
+```
+
+约定：
+
+- **连接键**：`event_id` 与决策快照的 `event_id` 相同（+ `task_id`/`tenant_id`/`domain` 对齐）；导出器按 `event_id` 把 outcome 行 join 回 decision 行，`build_plan_dataset` 也是 `outcome_by_event[decision.event_id]`。`occurred_at` 是结果发生时间，不是决策时间。
+- **append-only、不去重**：同一 `event_id` 可以有多条 outcome（例如同一 ACP 会话被 `--resume` 再次跑完），每次都是一次真实观测；`listRecords` 按序号返回，导出/训练以**最后追加**的一条为准。决策快照的幂等去重按 `schema + event_id` 匹配，不会把 outcome 行当成重复决策。
+- **字段约束**（JS kernel `validateTaskPlanOutcome` 与 Python `validate_task_plan_outcome_envelope` 同构，非法即拒收）：
+  - `execution.status ∈ passed|failed|done|unavailable|forced_closed`；`harness` 非空；`retries` 非负整数；`steps[]` 每项必须有非空 `ability_id` 与 `status`（可为空数组 = 未声明能力级步骤，不得编造）；
+  - `verification.verdict ∈ pass|fail|unknown`；`label_source ∈ deterministic|human|ai_reviewer|none`（`machine_self_eval` 明确拒收）；`verifier_refs`/`failure_reasons` 为非空字符串列表；
+  - `measurements` 四项均为非负数字，**未量到写 0，不代表观测到 0 成本**；
+  - `attribution.failure_class` 必须在 7 类枚举内（含 `none`）；缺省时 `failed → execution_error`，其余 `none`。
+- **诚实边界**：`facet chat` 收尾只写它真能作证的东西——`execution.status=done|failed`、`harness`、`latency_ms`、本轮累计 `tokens`（来自 turn usage）、失败时 `failure_reasons` 带错误摘要；这条路径没有确定性验收器，所以 `verification.verdict=unknown`、`label_source=none`，失败归因固定 `execution_error`。绝不把“回合跑完”写成 `pass`。
+- **导出语义**（lawbench `plan_exporter.py`）：`valid_events` 保持历史含义 = 决策行数；另披露 `valid_decisions`、`valid_outcomes`、`decision_with_embedded_outcome`、`decision_only`。`outcome_segments.jsonl` 同时收独立信封与旧的内嵌 outcome 段；dataset 构建时 `decision.plan_id=null`（如裸 chat 的 `fallback_required=true` 空候选快照）仍按 `fallback_without_plan` 跳过，不进有监督样本，只留在账本与导出清单里可审计。
+- **实现进度（2027-01-02）**：platform 侧 `buildTaskPlanOutcomeEvent`/`validateTaskPlanOutcome`（`packages/facet-kernel/src/task-plan.js`）、`appendTaskPlanOutcome`（`lib/capability-assembly-service.js`）、`recordChatTaskPlanOutcome`（`lib/chat-task-plan.js`）与 `facet chat` 收尾落库已接通并测试通过；lawbench 侧 `validate_task_plan_outcome_envelope`/`split_outcome_envelope` 与导出器已支持。确定性 verdict 的标签源（Tide gate / verifier 结果回填同 `event_id` 的第二条 outcome）尚未接线，属于下一步。
+
 ## 4. 候选生成
 
 目标是先保证“正确方案在候选集中”，再谈选择模型。候选生成分四步：

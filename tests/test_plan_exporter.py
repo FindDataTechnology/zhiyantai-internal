@@ -174,6 +174,68 @@ def test_cli_export_and_dataset_roundtrip(tmp_path: Path):
     assert json.loads(r2.stdout)["example_count"] == 1
 
 
+def test_export_accepts_standalone_outcome_envelope(tmp_path: Path):
+    events = tmp_path / "events.jsonl"
+    outcome = _outcome()
+    envelope = {
+        "schema": "task_plan_outcome/1",
+        "event_id": "tpo_001",
+        "task_id": "task_001",
+        "tenant_id": "default",
+        "domain": "law-workbench",
+        "occurred_at": "2027-01-02T00:01:00Z",
+        "source": "facet.chat",
+        **outcome,
+    }
+    _write_lines(events, [envelope])
+    out = tmp_path / "export"
+    manifest = export_plan_events(events, out)
+    assert manifest["valid_decisions"] == 0
+    assert manifest["valid_outcomes"] == 1
+    assert manifest["with_outcome"] == 1
+    assert manifest["decision_only"] == 0
+    outcomes = [json.loads(l) for l in (out / "outcome_segments.jsonl").read_text().splitlines()]
+    assert outcomes[0]["event_id"] == "tpo_001"
+    assert outcomes[0]["verification"]["verdict"] == "pass"
+
+
+def test_dataset_joins_decision_with_standalone_outcome_envelope(tmp_path: Path):
+    events = tmp_path / "events.jsonl"
+    decision = _event(event_id="tpe_split_001", task_id="task_split_001")
+    envelope = {
+        "schema": "task_plan_outcome/1",
+        "event_id": "tpe_split_001",
+        "task_id": "task_split_001",
+        "tenant_id": "default",
+        "domain": "law-workbench",
+        "occurred_at": "2027-01-02T00:01:00Z",
+        "source": "facet.chat",
+        **_outcome(verdict="pass"),
+    }
+    _write_lines(events, [decision, envelope])
+    export_dir = tmp_path / "export"
+    manifest = export_plan_events(events, export_dir)
+    assert manifest["valid_decisions"] == 1
+    assert manifest["valid_outcomes"] == 1
+    assert manifest["decision_only"] == 1
+    assert manifest["decision_with_embedded_outcome"] == 0
+    out = tmp_path / "dataset"
+    ds = build_plan_dataset(
+        export_dir,
+        out,
+        min_labeled_per_domain=1,
+        min_failures_per_domain=0,
+        min_harnesses_per_domain=1,
+    )
+    assert ds["example_count"] == 1
+    assert ds["labeled_count"] == 1
+    assert ds["label_counts"] == {"pass": 1}
+    example = json.loads((out / "plan_examples.jsonl").read_text().splitlines()[0])
+    assert example["event_id"] == "tpe_split_001"
+    assert example["label"] == "pass"
+    assert example["label_source"] == "deterministic"
+
+
 def test_cpu_shadow_selector_trains_and_reports(tmp_path: Path):
     from src.bench.model_flywheel.plan_shadow import train_and_evaluate_shadow
 
