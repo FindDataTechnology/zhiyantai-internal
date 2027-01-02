@@ -445,7 +445,7 @@ def scan_abilities(
             "id": r["id"], "domain": r["domain"], "effective_owner": r["effective_owner"],
             "reason": r["owner_review_reason"], "owner_review_status": r["owner_review_status"],
         }
-        for r in abilities if r["requires_owner_review"]
+        for r in abilities if r["owner_review_status"] is not None
     ]
     permissions_counts = {
         "explicit_nonempty": sum(1 for r in abilities if r["permissions_present"] and r["permissions_count"] > 0),
@@ -517,7 +517,7 @@ def scan_abilities(
                 "sources": verification_sources,
             },
             "owner_review": {
-                "required_count": len(review_rows),
+                "required_count": sum(1 for r in review_rows if r.get("owner_review_status") != "approved"),
                 "approved_count": sum(1 for r in review_rows if r.get("owner_review_status") == "approved"),
                 "required": review_rows,
             },

@@ -231,3 +231,20 @@ def test_scan_summarizes_owner_permission_and_verification_policy(tmp_path: Path
     assert summary["verification"]["tiers"] == {"deterministic": 1, "manual": 1, "unknown": 0}
     assert summary["owner_policy"]["domain_owner_fallback"] == 1
     assert summary["owner_policy"]["manifest_owner"] == 1
+
+
+def test_approved_high_risk_review_clears_gate_and_counts_in_summary(tmp_path: Path):
+    doc = _complete_doc(id="meeting", domain="serious-social")
+    _write(tmp_path / "abilities/meeting/ability.json", doc)
+    policy = {
+        "high_risk_abilities": {
+            "meeting": {"reason": "recording + send", "review_status": "approved"}
+        }
+    }
+    report = scan_abilities(tmp_path, domain_owners={"serious-social": "finddata/serious-social"}, contract_policy=policy)
+    record = report["abilities"][0]
+    assert record["requires_owner_review"] is False
+    assert record["owner_review_status"] == "approved"
+    assert record["status"] == "published_candidate"
+    assert report["summary"]["owner_review"]["required_count"] == 0
+    assert report["summary"]["owner_review"]["approved_count"] == 1

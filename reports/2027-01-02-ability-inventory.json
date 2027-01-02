@@ -1,7 +1,7 @@
 {
   "schema": "facet.ability-inventory/1",
   "catalog_version": "v0.1-draft",
-  "catalog_digest": "086b9640403068ec0c624b93d0be008def688ed689f0ae2156819c7503be5d08",
+  "catalog_digest": "b1dea66b450af88f414b4b1a71839dc2c193806e9880cd33e7756c22f87afa6f",
   "summary": {
     "total": 104,
     "manifests": 104,
@@ -11,8 +11,7 @@
     "known_abilities": 104,
     "statuses": {
       "deprecated": 2,
-      "draft": 7,
-      "published_candidate": 95
+      "published_candidate": 102
     },
     "domains": {
       "bench": 1,
@@ -37,9 +36,7 @@
       "wanxing": 2,
       "yizuo-platform": 2
     },
-    "missing_reasons": {
-      "owner_review_required": 7
-    },
+    "missing_reasons": {},
     "owner_policy": {
       "domain_registry_provided": true,
       "manifest_owner": 76,
@@ -88,57 +85,57 @@
       }
     },
     "owner_review": {
-      "required_count": 7,
-      "approved_count": 0,
+      "required_count": 0,
+      "approved_count": 7,
       "required": [
         {
           "id": "browser-control",
           "domain": "facet",
           "effective_owner": "finddata/facet",
           "reason": "浏览器会话控制、页面操作与证据留存",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         },
         {
           "id": "connector",
           "domain": "facet",
           "effective_owner": "finddata/facet",
           "reason": "外部系统凭据托管与受控 MCP 调用",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         },
         {
           "id": "market-supply",
           "domain": "facet",
           "effective_owner": "finddata/facet",
           "reason": "在市场安装、校验并发布 pack 版本",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         },
         {
           "id": "pack.distribute",
           "domain": "facet",
           "effective_owner": "finddata/facet",
           "reason": "生成公开分发页并可真实发布到 fd-pages",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         },
         {
           "id": "site-publishing",
           "domain": "fd-pages",
           "effective_owner": "finddata/fd-pages",
           "reason": "发布静态站点、管理版本/域名与部署令牌",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         },
         {
           "id": "model-training-job",
           "domain": "model-training",
           "effective_owner": "finddata/model-training",
           "reason": "调用外部 trainer 命令并记录训练产物",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         },
         {
           "id": "meeting",
           "domain": "serious-social",
           "effective_owner": "finddata/serious-social",
           "reason": "会议录音采集与显式发送纪要",
-          "owner_review_status": "required"
+          "owner_review_status": "approved"
         }
       ]
     }
@@ -1144,8 +1141,8 @@
         "deterministic_verifier"
       ],
       "deterministic_gold": true,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "浏览器会话控制、页面操作与证据留存",
       "permissions_present": true,
       "permissions_count": 1,
@@ -1167,10 +1164,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "connector",
@@ -1213,8 +1208,8 @@
         "human"
       ],
       "deterministic_gold": false,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "外部系统凭据托管与受控 MCP 调用",
       "permissions_present": true,
       "permissions_count": 0,
@@ -1236,10 +1231,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "facet-artifact-ledger",
@@ -2136,7 +2129,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "market-supply/ability.json",
-      "manifest_sha256": "d4d38d6cf27e3c89259da5d4a63ad248f1cfea7bc095173f86ac5669d35373d1",
+      "manifest_sha256": "70e84b6d9d6d309818649f9c9ed000ed3d604ae8d2795a2cb90808f366063789",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2160,8 +2153,8 @@
         "deterministic_verifier"
       ],
       "deterministic_gold": true,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "在市场安装、校验并发布 pack 版本",
       "permissions_present": true,
       "permissions_count": 1,
@@ -2183,10 +2176,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "pack.distribute",
@@ -2229,8 +2220,8 @@
         "deterministic_verifier"
       ],
       "deterministic_gold": true,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "生成公开分发页并可真实发布到 fd-pages",
       "permissions_present": true,
       "permissions_count": 0,
@@ -2252,10 +2243,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "site-publishing",
@@ -2294,8 +2283,8 @@
         "human"
       ],
       "deterministic_gold": false,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "发布静态站点、管理版本/域名与部署令牌",
       "permissions_present": true,
       "permissions_count": 0,
@@ -2317,10 +2306,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "policy-transmission-analysis",
@@ -2524,7 +2511,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "corporate-investment-advice.ability.json",
-      "manifest_sha256": "9216dc4d103a417c7d9bbf90b0e995e8ad1a4d1830498b2f2f353493fe086ec2",
+      "manifest_sha256": "583a4e0edd7731faadf4e727509e29140b1345846bfd3c8e74e13f97092b196f",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -2965,7 +2952,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "macro-region-analysis.ability.json",
-      "manifest_sha256": "fe5ec04c3dc40203af450ff35c7336d6d203f1645cee2ebcba353a9135bba7c9",
+      "manifest_sha256": "fe8073f5219fd9add71fc2484815c33d814a282912299e5d6bc4bd4415b2f21f",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3343,7 +3330,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "store-business-checkup.ability.json",
-      "manifest_sha256": "f7ab0d4e4af8bc04b2e37c924395a509e6e1b93d3c2b31fbaea5011e03476393",
+      "manifest_sha256": "45f60de6d8e23e905541d1cc8fc5c1d13582fc606b3d273e93a917f37e69e016",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3406,7 +3393,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "batch-review.ability.json",
-      "manifest_sha256": "f0b63d471e61adcd9cc53c2382b563446179479409cc85e821ca1c5cceb3d977",
+      "manifest_sha256": "bbd5c785dc354f503b28eb81eb6fb475e536e97773600c2020a647c5b87c48de",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3469,7 +3456,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "deliverable-export.ability.json",
-      "manifest_sha256": "1787ec07a0b6df57df67c7bf09848e83c5f6db893141c2a945697fc6a6e67c49",
+      "manifest_sha256": "1600cd87f4543429762368d9f14630346ad3a14fe4bc8c89bbe5be48aed47d87",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3595,7 +3582,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "review-table-provenance.ability.json",
-      "manifest_sha256": "ff8930034a3a431cecc7f1835fcb09a1b781c7db0d38807f9ac57e49d6f1087b",
+      "manifest_sha256": "6b6488fe9315ea32ba07c3b5f43eb70e8e1651c85e9e7e35c83121b1fcf8fb26",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -3658,7 +3645,7 @@
       "deprecated": false,
       "superseded_by": null,
       "source_file": "vertical-packs.ability.json",
-      "manifest_sha256": "41390693a624e834b1619948d1175c8c2f0046f8dbb5e604c73991a4de4a526e",
+      "manifest_sha256": "31ad0d2c6b24c981807c7195e930c5677cb3e1f239a7ed722409b9e3c49b114f",
       "contract": {
         "has_input": true,
         "has_output": true,
@@ -4438,8 +4425,8 @@
         "human"
       ],
       "deterministic_gold": false,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "调用外部 trainer 命令并记录训练产物",
       "permissions_present": true,
       "permissions_count": 0,
@@ -4461,10 +4448,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "model-training-lineage",
@@ -5269,8 +5254,8 @@
         "deterministic_verifier"
       ],
       "deterministic_gold": true,
-      "requires_owner_review": true,
-      "owner_review_status": "required",
+      "requires_owner_review": false,
+      "owner_review_status": "approved",
       "owner_review_reason": "会议录音采集与显式发送纪要",
       "permissions_present": true,
       "permissions_count": 4,
@@ -5292,10 +5277,8 @@
         "has_verifier": true,
         "has_permissions": true
       },
-      "status": "draft",
-      "status_reasons": [
-        "owner_review_required"
-      ]
+      "status": "published_candidate",
+      "status_reasons": []
     },
     {
       "id": "meeting-presence",
@@ -7473,7 +7456,7 @@
       "note": "duplicate manifest in extra source ignored; primary manifest kept"
     }
   ],
-  "generated_at": "2027-01-02T04:44:39Z",
+  "generated_at": "2027-01-02T04:49:54Z",
   "source": {
     "path": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities",
     "extra_dirs": [
@@ -7483,7 +7466,7 @@
     "domain_owners_file": "/Users/chengsishi/finddata/paas-task-plan-wt/abilities/domain-owners.json",
     "contract_policy_file": "/Users/chengsishi/finddata/paas-task-plan-wt/docs/ability-portfolio/ability-contract-policy.json",
     "repo": "FindDataTechnology/platform",
-    "commit": "57bdab7833"
+    "commit": "bcaf4eff29"
   },
   "consumer_refs": {
     "schema": "facet.ability-consumer-refs/1",

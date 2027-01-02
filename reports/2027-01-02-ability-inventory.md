@@ -1,9 +1,9 @@
 # Ability Inventory & Catalog v0.1-draft
 
 - schema: `facet.ability-inventory/1`
-- catalog_digest: `086b9640403068ec0c624b93d0be008def688ed689f0ae2156819c7503be5d08`
-- generated_at: `2027-01-02T04:44:39Z`
-- source: `FindDataTechnology/platform` @ `57bdab7833`
+- catalog_digest: `b1dea66b450af88f414b4b1a71839dc2c193806e9880cd33e7756c22f87afa6f`
+- generated_at: `2027-01-02T04:49:54Z`
+- source: `FindDataTechnology/platform` @ `bcaf4eff29`
 
 ## Summary
 
@@ -12,15 +12,14 @@
 - catalog-only (no manifest): **0**
 - known abilities (manifest ∪ catalog): **104**
 - deprecated: **2**
-- draft: **7**
-- published_candidate: **95**
+- published_candidate: **102**
 
 ### Contract policy
 
 - owner: manifest **76**, domain-registry fallback **28**, missing **0**
 - permissions: explicit non-empty **23**, explicit empty `[]` **81**, missing **0**
 - verification tiers: deterministic **27**, manual **76**, unknown **1**
-- owner review: required **7** (approved **0**)
+- owner review: required **0** (approved **7**)
 
 ### Domains
 
@@ -50,9 +49,7 @@
 
 ### Missing reasons
 
-| reason | count |
-|---|---:|
-| owner_review_required | 7 |
+None.
 
 ## Abilities
 
@@ -73,8 +70,8 @@
 | lesson-preparation | education | 1.1.0 | finddata/education | deterministic | published_candidate | — |
 | erp-ledger-core | erp | 1.1.0 | finddata/erp | deterministic | published_candidate | — |
 | warehouse-count | erp | 1.1.0 | finddata/erp | deterministic | published_candidate | — |
-| browser-control | facet | 1.0.0 | finddata/facet | deterministic | draft | owner_review_required |
-| connector | facet | 1.1.1 | finddata/facet | manual | draft | owner_review_required |
+| browser-control | facet | 1.0.0 | finddata/facet | deterministic | published_candidate | — |
+| connector | facet | 1.1.1 | finddata/facet | manual | published_candidate | — |
 | facet-artifact-ledger | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | facet-ciyuan-hub | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | facet-connector-hub | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
@@ -89,9 +86,9 @@
 | facet-runtime-observability | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | facet-tide-sprint | facet | 1.0.0 | finddata/facet | manual | published_candidate | — |
 | fleet-forging | facet | 1.1.0 | finddata/facet | deterministic | published_candidate | — |
-| market-supply | facet | 1.1.1 | finddata/facet | deterministic | draft | owner_review_required |
-| pack.distribute | facet | 1.5.0 | finddata/facet | deterministic | draft | owner_review_required |
-| site-publishing | fd-pages | 1.1.1 | finddata/fd-pages | manual | draft | owner_review_required |
+| market-supply | facet | 1.1.1 | finddata/facet | deterministic | published_candidate | — |
+| pack.distribute | facet | 1.5.0 | finddata/facet | deterministic | published_candidate | — |
+| site-publishing | fd-pages | 1.1.1 | finddata/fd-pages | manual | published_candidate | — |
 | policy-transmission-analysis | gov-politics | 1.1.0 | finddata/gov-politics | deterministic | published_candidate | — |
 | source-readiness-monitoring | gov-politics | 1.0.1 | finddata/gov-politics | manual | published_candidate | — |
 | artifact-building | investment-research | 1.1.1 | finddata/investment-research | manual | published_candidate | — |
@@ -125,7 +122,7 @@
 | model-training-eval-gate | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-eval-report | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-eval-set | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
-| model-training-job | model-training | 1.1.1 | finddata/model-training | manual | draft | owner_review_required |
+| model-training-job | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-lineage | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-loop-api | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
 | model-training-package | model-training | 1.1.1 | finddata/model-training | manual | published_candidate | — |
@@ -138,7 +135,7 @@
 | quant-compute-core | securities-trading | 1.0.1 | finddata/securities-trading | manual | published_candidate | — |
 | intro-corpus | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
 | live-stage | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
-| meeting | serious-social | 1.1.1 | finddata/serious-social | deterministic | draft | owner_review_required |
+| meeting | serious-social | 1.1.1 | finddata/serious-social | deterministic | published_candidate | — |
 | meeting-presence | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |
 | meeting-stt | serious-social | 2.0.2 | finddata/serious-social | unknown | deprecated | deprecated |
 | stage-present | serious-social | 1.0.2 | finddata/serious-social | deterministic | published_candidate | — |

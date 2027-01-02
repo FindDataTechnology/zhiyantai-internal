@@ -151,7 +151,7 @@ export task_plan_events → build-plan-dataset → dataset_manifest (hash) → f
 - [x] 准备 `train_sft.py verify --fixture`（无需下载 tokenizer 的合成 fixture）与 pytest（`scripts/finetune/train_sft.py`、`tests/test_train_sft_fixture.py`，2027-01-02）；
 - [x] 写 8B/27B 训练配置模板、硬件 smoke 清单、模型卡/回滚清单（`scripts/finetune/configs/qwen3-8b-qlora.json`、`scripts/finetune/configs/qwen3.8-27b-qlora.json`、`docs/model-training-model-card-and-rollback.md`，2027-01-02）；
 - [x] 写自动采集/导出/告警的 launchd/systemd 运行手册（`docs/model-training-host-runbook.md`、`scripts/finetune/deploy/*`、`scripts/finetune/run_flywheel_cycle.sh`，2027-01-02；systemd 模板未在 Linux 实机验证）；
-- [x] 生成当前能力目录盘点、三边对账与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}` + `reports/2027-01-02-ability-catalog-reconciliation.{json,md}` + `reports/2027-01-02-ability-manifest-backfill.{json,md}`：104 manifests / 73 catalog 全覆盖 / known 104；catalog-only 0；owner 0 缺口、permissions 0 缺口、verifier 缺失 0（deterministic 27 / manual 76 / unknown 1 已弃用）；仅余 7 个高风险 owner_review 待人工签字；40 个 catalog-only 已补 25 live 恢复 + 6 pack skills + 9 board-ops）。
+- [x] 生成当前能力目录盘点、三边对账与 `coverage_gap` backlog（`reports/2027-01-02-ability-inventory.{json,md}` + `reports/2027-01-02-ability-catalog-reconciliation.{json,md}` + `reports/2027-01-02-ability-manifest-backfill.{json,md}`：104 manifests / 73 catalog 全覆盖 / known 104；catalog-only 0；owner/permissions/verifier/contract 缺口均 0（deterministic 27 / manual 76 / unknown 1 已弃用；published_candidate 102 / deprecated 2）；7 个高风险已按用户委托完成代理复核（approved 7 / required 0）；40 个 catalog-only 已补 25 live 恢复 + 6 pack skills + 9 board-ops）。
 
 ### 硬件到位后立刻做（按顺序）
 

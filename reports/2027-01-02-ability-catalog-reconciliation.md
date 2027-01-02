@@ -1,7 +1,7 @@
 # Ability Catalog-Only Reconciliation
 
 - schema: `facet.ability-catalog-reconciliation/1`
-- generated_at: `2027-01-02T04:44:40Z`
+- generated_at: `2027-01-02T04:49:55Z`
 - api_base: `https://facet.finddatatech.cloud`
 - live_probe_performed: `False`
 
