@@ -17,6 +17,7 @@
   - `openChatWorkStore(process.env)` → `opened:true, backend:"postgres", path:"postgresql://facet:***@10.43.52.25:5432/facet"`，`ledgerNow()` 正常返回，`work_*` 表初始化完成，`task_plan` 行数 0。
   - 生产库真实写入探针（`recordChatTaskPlanEvent`，2-capability pack，prompt「来了一个新需求，帮我派任务」）→ `skipped:null, persisted:true, candidateCount:3, selectorSource:"rule"`；`listRecords("task_plan")` 读到 1 行 `task_plan_event/1`、3 个候选（rule 单能力/两能力组合）。
   - 探针随后从 `work_records` 删除并复核，生产库恢复干净（无伪造训练样本残留）。
+- 真实 CLI 采集路径也做了本地端到端实证（2027-01-02，临时 `FACET_ROOT=/tmp/facet-capture-verify`、`FACET_ALLOW_LOCAL_WORK_STORE=1`、临时 pack 带 `capabilities[{id:triage,triggers:[任务分诊]}]`）：运行 `node facet/cli/facet.js chat --prompt "请帮我做任务分诊" --pack ... --json`，在模型回合超时前已由 CLI 真实调用 `recordChatTaskPlanEvent` 并写入 `work.sqlite` 的 `records(kind=task_plan)`：`task_plan_event/1`、`source=facet.chat`、`domain=chat`、goal「请帮我做任务分诊」、`candidates` 1 个（`generation_source=rule`）、`decision.plan_id=p_d87599363edf`、`fallback_required=false`。该条只是运维探针，不作为训练样本，也不替代真实数据。
 - 仍未产出真实 `task_plan_event` 数据集：需要真实 chat 决策持续发生（或运行真实 pack 的 `facet chat` CLI）；采集配置与读写路径已就绪，但生产 facet 精简镜像内 CLI 依赖的 `/app/agent-runner/harness/acp.js` 不在镜像中，`facet chat` 只能在装齐 CLI 的运行环境使用。
 
 ## 3. 候选召回第四源 `embedding` 接线（lawbench `b064624`）
