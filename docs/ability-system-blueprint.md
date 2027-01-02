@@ -222,7 +222,7 @@ draft → contract_validated → smoke_tested → published → deprecated
 
 1. 7 个高风险 ability 已按用户 2027-01-02 委托完成代理复核并记为 `approved`（`docs/ability-portfolio/high-risk-owner-review-checklist.md`）；这是用户委托的代理复核记录，逐项保留条件已在清单列明，后续变更仍需重审。
 2. `manual` 档只能用 `human` 或 `ai_reviewer` 标签（AI 标签为 silver），不能算确定性真值；`unknown`（已弃用 `meeting-stt`）不产生 gold labels。
-3. 线上 registry 已在 2027-01-02 按 platform@6c15f817ec 同步（`reports/2027-01-02-ability-registry-sync.{json,md}`）：同步前 61 → 同步后 105，发布 102 个版本（44 missing + 58 newer，全部 validate 通过、0 失败），线上抽检 `/api/abilities/content-production-team`、`model-training-job` 均为 200；发布前备份 `/tmp/prod-ability-backup-20270102.sql`（sha256 `f47e570b…`）。保留例外：`legal-research` 线上 1.2.1 高于仓库 canonical 1.1.2（portfolio 重复快照），未降级；线上多出 `erp-ledger` 未删除。当前 facet 镜像 `facet-p5data` 已含 `lib/chat-task-plan.js` 与 `lib/ability-owner-registry.js`；治理 JSON 文件不进 runtime 镜像，manifest 以 registry 入库为准。
+3. 线上 registry 已在 2027-01-02 按 platform@6c15f817ec 同步（`reports/2027-01-02-ability-registry-sync.{json,md}`）：同步前 61 → 同步后 105，发布 102 个版本（44 missing + 58 newer，全部 validate 通过、0 失败），线上抽检 `/api/abilities/content-production-team`、`model-training-job` 均为 200；发布前备份 `/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-sync.sql`（sha256 `f47e570b…`）。保留例外：`legal-research` 线上 1.2.1 高于仓库 canonical 1.1.2（portfolio 重复快照），未降级；线上多出 `erp-ledger` 未删除。当前 facet 镜像 `facet-p5data` 已含 `lib/chat-task-plan.js` 与 `lib/ability-owner-registry.js`；治理 JSON 文件不进 runtime 镜像，manifest 以 registry 入库为准。
 
 ## 13. 契约政策执行约定（2027-01-02 之后的稳定规则）
 

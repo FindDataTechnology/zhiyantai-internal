@@ -21,7 +21,7 @@
 
 发布前对 `packs.ability_*` + `packs.abilities` 做了 `pg_dump`：
 
-- 本地备份：`/tmp/prod-ability-backup-20270102.sql`（8,114,976 bytes，sha256 `f47e570b472f7efeb74ace1669df96c034f2edb2a236ec839b5d6298cecc5e74`）
+- 本地备份：`/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-sync.sql`（8,114,976 bytes，sha256 `f47e570b472f7efeb74ace1669df96c034f2edb2a236ec839b5d6298cecc5e74`；生成时路径为 `/tmp/prod-ability-backup-20270102.sql`）
 - 回滚：以备份恢复 `packs.ability_*` / `packs.abilities`（或对单条 ability 走 channel rollback 到旧稳定版本）。
 
 ## 运行时代码面

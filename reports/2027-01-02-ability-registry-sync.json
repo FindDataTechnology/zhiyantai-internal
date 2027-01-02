@@ -8,7 +8,8 @@
   "actor": "ability-sync-main-20270102",
   "channel": "stable",
   "backup": {
-    "path": "/tmp/prod-ability-backup-20270102.sql",
+    "path": "/Users/chengsishi/finddata/ability-registry-backups/2027-01-02-prod-ability-before-sync.sql",
+    "original_tmp_path": "/tmp/prod-ability-backup-20270102.sql",
     "bytes": 8114976,
     "sha256": "f47e570b472f7efeb74ace1669df96c034f2edb2a236ec839b5d6298cecc5e74",
     "command": "kubectl --context cheap -n postgres exec postgres-0 -- pg_dump -U app -d facet -t 'packs.ability_*' -t 'packs.abilities'"
